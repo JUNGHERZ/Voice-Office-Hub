@@ -118,3 +118,55 @@ test("GET /api/tts/providers: Fish Audio erscheint erst nach Drittland-Freigabe"
     config.fishAudio.enabled = prev;
   }
 });
+
+test("POST /api/tts/preview: ohne Auth abgewiesen", async () => {
+  await withServer(async (app) => {
+    const res = await app.inject({ method: "POST", url: "/api/tts/preview", payload: { provider: "deepgram", text: "Hallo" } });
+    assert.equal(res.statusCode, 401);
+  });
+});
+
+test("POST /api/tts/preview: unbekannter oder nicht freigegebener Provider → 400", async () => {
+  await withServer(async (app) => {
+    for (const provider of ["gibtsnicht", "fish_audio"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/tts/preview",
+        headers: { "x-api-key": "test-admin-key" },
+        payload: { provider, text: "Hallo" },
+      });
+      assert.equal(res.statusCode, 400, provider);
+    }
+  });
+});
+
+test("POST /api/tts/preview: fehlender Server-Key → 422 mit dem Namen des Keys, ohne Synthese", async () => {
+  const prev = config.mistral.apiKey;
+  config.mistral.apiKey = "";
+  try {
+    await withServer(async (app) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/tts/preview",
+        headers: { "x-api-key": "test-admin-key" },
+        payload: { provider: "mistral", text: "Hallo" },
+      });
+      assert.equal(res.statusCode, 422);
+      assert.match((res.json() as { error: string }).error, /MISTRAL_API_KEY/);
+    });
+  } finally {
+    config.mistral.apiKey = prev;
+  }
+});
+
+test("POST /api/tts/preview: zu langer Text wird vom Schema abgewiesen", async () => {
+  await withServer(async (app) => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/tts/preview",
+      headers: { "x-api-key": "test-admin-key" },
+      payload: { provider: "deepgram", text: "x".repeat(301) },
+    });
+    assert.equal(res.statusCode, 400);
+  });
+});

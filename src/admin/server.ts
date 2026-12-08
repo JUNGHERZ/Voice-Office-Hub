@@ -19,6 +19,7 @@ import { clearSession, passwordValid, requireAuth, setSession } from "./auth.js"
 import { agentRoutes } from "./routes/agents.js";
 import { ambienceRoutes } from "./routes/ambience.js";
 import { requestRoutes } from "./routes/requests.js";
+import { statsRoutes } from "./routes/stats.js";
 import { toolRoutes } from "./routes/tools.js";
 import { ttsRoutes } from "./routes/tts.js";
 import { widgetRoutes } from "./routes/widget.js";
@@ -46,7 +47,8 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
       tags: [
         { name: "auth", description: "Login / Session" },
         { name: "agents", description: "Agent-Verwaltung (CRUD)" },
-        { name: "requests", description: "Anrufe / Requests (read-only) + Aufnahme" },
+        { name: "requests", description: "Anrufe / Requests: Liste, Detail, Aufnahme, laufenden Anruf beenden" },
+        { name: "stats", description: "Kennzahlen für Dashboard und Agenten (read-only)" },
         { name: "tools", description: "Verfügbare eingebaute Tools (read-only)" },
         { name: "ambience", description: "Hintergrundatmosphäre — Presets (read-only)" },
         { name: "tts", description: "TTS-Provider-Katalog inkl. DSGVO-Einstufung (read-only)" },
@@ -61,7 +63,6 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
   const vendor = (sub: string, prefix: string) =>
     app.register(fastifyStatic, { root: path.join(ROOT, "node_modules", sub), prefix, decorateReply: false });
   await vendor("@jungherz-de/glasskit", "/vendor/glasskit/");
-  await vendor("@jungherz-de/glasskit-elements/dist", "/vendor/glasskit-elements/");
   await vendor("hybrids/src", "/vendor/hybrids/");
   // sip.js ist natives Browser-ESM (lib/-Baum mit .js-Imports) → buildless einbindbar.
   await vendor("sip.js/lib", "/vendor/sipjs/");
@@ -105,6 +106,7 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
   // Ressourcen
   await app.register(agentRoutes, { prefix: "/api/agents" });
   await app.register(requestRoutes, { prefix: "/api/requests" });
+  await app.register(statsRoutes, { prefix: "/api/stats" });
   await app.register(toolRoutes, { prefix: "/api/tools" });
   await app.register(ambienceRoutes, { prefix: "/api/ambience" });
   await app.register(ttsRoutes, { prefix: "/api/tts" });

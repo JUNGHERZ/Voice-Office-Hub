@@ -1,29 +1,58 @@
 /*
- * Agent-Formular (Anlegen/Bearbeiten). Felder: name, targetNumbers (Komma→Array),
- * mode, voiceProvider, language, listen.model (nova-3/flux + eot-Felder), greeting,
- * greetingPrompt, prompt, speak.model, Tools (Built-in-Toggles + Custom-HTTP-Tools mit Modal-Editor,
- * inkl. optionaler Per-Tool-Filler-Phrase), transferFailedAnnouncement, fillers (Timer-
- * Filler bei Tool-Wartezeiten), idlePrompts (Nachfassen bei Stille, optional mit
- * Auflegen), summary.enabled, enabled. Speichern → POST/PATCH,
- * Löschen → Bestätigung via <glk-modal>.
+ * Agent anlegen und bearbeiten (0.19.0, nach dem Mockup).
  *
- * Wichtig: PATCH ersetzt Subdokumente komplett ($set) — deshalb tragen _listen/_speak
- * das geladene Original-Subobjekt mit und toBody() schreibt es vollständig zurück
- * (sonst verlöre jeder UI-Save z. B. listen.keyterms oder speak.voice).
+ * Aufbau je Gerät (layout.js):
+ *  - Desktop: Blocknavigation links, rechts genau ein Block; Überblick als Spalte, sobald die
+ *    Fläche reicht, sonst als Sheet. Im Breitbild zusätzlich die Agentenleiste als Spalte.
+ *  - Tablet und Telefon: dieselben acht Blöcke als Akkordeon, Überblick als Sheet; die
+ *    Agentenleiste öffnet am Tablet ein Popover, am Telefon führt „Agents" zurück zur Liste.
  *
- * Attribut "agent-id" steuert den Modus: leer = neu, gesetzt = bearbeiten.
+ * Wichtig: PATCH ersetzt Subdokumente komplett ($set) — deshalb tragen _listen/_speak/… das
+ * geladene Original-Subobjekt mit und toBody() schreibt es vollständig zurück (sonst verlöre
+ * jeder Save z. B. listen.keyterms oder speak.voice). Widget-Key und Web-Durchwahl vergibt der
+ * Server; die Durchwahl steht deshalb als eigener Chip neben den Rufnummern und ist nur lesbar.
+ *
+ * Das Element bleibt beim Wechsel zwischen Agenten stehen (app.js setzt nur agentId neu):
+ * Leiste, gewählter Block und Überblick bleiben, das Formular lädt neu.
  */
 import { define, html } from "hybrids";
 
-import { api } from "../api.js";
+import {
+  dailyOf,
+  loadAgentStats,
+  loadTtsCatalog,
+  pathLabel,
+  railSubtitle,
+  stripParen,
+  TTS_SHORT,
+  voiceLine,
+} from "../agent-meta.js";
+import { api, ApiError, UnauthorizedError } from "../api.js";
+import { layoutProperty } from "../layout.js";
+import {
+  callerLabel,
+  columnsView,
+  confirmDialog,
+  copyText,
+  dismissable,
+  fmtCallDuration,
+  fmtDec,
+  fmtInt,
+  fmtSec2,
+  ICON,
+  icon,
+  langLabel,
+  menuKeys,
+  modeOf,
+  navigate,
+  statusOf,
+  toast,
+  whenLabel,
+} from "../ui.js";
 
-function navigate(host, view, id) {
-  host.dispatchEvent(
-    new CustomEvent("navigate", { detail: { view, id }, bubbles: true, composed: true }),
-  );
-}
+// ---- Kataloge und Rückfälle ---------------------------------------------------
 
-// Kurzlabels für die Built-in-Toggles (Fallback: erster Satz der Registry-Beschreibung).
+// Kurzlabels für die eingebauten Tools (Rückfall: erster Satz der Registry-Beschreibung).
 const TOOL_LABELS = {
   transfer_call: "Weiterleitung an Mensch/Durchwahl",
   end_call: "Gespräch selbst beenden (auflegen)",
@@ -35,23 +64,22 @@ function toolLabel(b) {
   return short ? `${b.name} · ${short}` : b.name;
 }
 
-// Fallback, falls /api/tools nicht erreichbar ist (Formular bleibt benutzbar).
+// Rückfall, falls /api/tools nicht erreichbar ist (Formular bleibt benutzbar).
 const FALLBACK_BUILTINS = [
   { name: "transfer_call", description: "" },
   { name: "end_call", description: "" },
   { name: "get_weather", description: "" },
 ];
 
-// Fallback, falls /api/ambience nicht erreichbar ist (Labels wie im Server-Manifest).
+// Rückfall, falls /api/ambience nicht erreichbar ist (Labels wie im Server-Manifest).
 const FALLBACK_AMBIENCE = [
   { id: "office", label: "Büroatmosphäre (Raumklang + Tippen)" },
   { id: "room", label: "Neutraler Raumklang" },
   { id: "rain", label: "Regen" },
 ];
 
-// Fallback, falls /api/tts/providers nicht erreichbar ist. Bewusst knapp: das
-// Formular soll bedienbar bleiben, die Feinheiten (Stimmlisten, DSGVO-Hinweise)
-// liefert der Server.
+// Rückfall, falls /api/tts/providers nicht erreichbar ist. Bewusst knapp: Stimmlisten und
+// DSGVO-Hinweise liefert der Server.
 const FALLBACK_TTS_PROVIDERS = [
   {
     id: "deepgram",
@@ -71,42 +99,16 @@ const FALLBACK_TTS_PROVIDERS = [
   },
 ];
 
-// Kurztext + Farbe des DSGVO-Badges neben der Provider-Auswahl.
-const RESIDENCY_LABELS = {
-  eu: { text: "EU-Verarbeitung", variant: "success" },
-  "eu-optional": { text: "EU-Endpoint möglich", variant: "success" },
-  us: { text: "USA — SCC/DPF nötig", variant: "warning" },
-  "third-country": { text: "Drittland", variant: "danger" },
+// DSGVO-Badge neben der Provider-Auswahl.
+const RESIDENCY = {
+  eu: ["EU-Verarbeitung", "glass-badge--success"],
+  "eu-optional": ["EU-Endpoint möglich", "glass-badge--success"],
+  us: ["USA — SCC/DPF nötig", "glass-badge--warning"],
+  "third-country": ["Drittland", "glass-badge--error"],
 };
 
-// Nur Provider, die im gewählten voiceProvider-Pfad tatsächlich laufen. Ausgrauen
-// wäre erklärungsbedürftig — die Hinweiszeile darunter sagt stattdessen, warum
-// die Liste kurz ist.
-function providersForPath(providers, voiceProvider) {
-  // `duplex` ist dieselbe Kaskade wie `native`, nur mit Gesprächsführung davor — es
-  // muss deshalb dieselbe TTS-Auswahl bekommen. Ohne diese Zeile bekäme ein
-  // Duplex-Agent die kurze Voice-Agent-Liste angeboten.
-  const path = voiceProvider === "native" || voiceProvider === "duplex" ? "native" : "deepgram";
-  return (providers || []).filter((p) => (p.paths || []).indexOf(path) !== -1);
-}
-
-function providerById(providers, id) {
-  return (providers || []).filter((p) => p.id === id)[0];
-}
-
-// Stimmen sind teils ans Modell gebunden (Speechify: die *_32-Stimmen gehören zu 3.2).
-function voicesForModel(provider, modelId) {
-  if (!provider) return [];
-  return (provider.voices || []).filter((v) => !v.models || v.models.indexOf(modelId) !== -1);
-}
-
-function knobActive(provider, knob) {
-  return Boolean(provider && (provider.knobs || []).indexOf(knob) !== -1);
-}
-
-// Auswahl für „Sprache der Ansagen". Deckt die Sprachen ab, die der serverseitige
-// Stopwort-Scorer erkennt (src/llm/languageScorer.ts) — nur für die kann die automatische
-// Ermittlung überhaupt ein Ergebnis liefern.
+// Sprachen für „Sprache der Ansagen" — die, die der serverseitige Stopwort-Scorer erkennt
+// (src/llm/languageScorer.ts); nur für die kann die automatische Ermittlung etwas liefern.
 const CONTENT_LANGUAGES = [
   { code: "de", label: "Deutsch" },
   { code: "en", label: "Englisch" },
@@ -119,11 +121,50 @@ const CONTENT_LANGUAGES = [
   { code: "tr", label: "Türkisch" },
 ];
 
-// Leeres Formularmodell (Defaults wie im Mongoose-Schema).
+/** Die acht Blöcke: Schlüssel, Titel in der Navigation, Icon, Einleitung, Titel im Block. */
+const BLOCKS = [
+  ["ident", "Identität & Nummern", ICON.user, "Name, Rufnummern, Modus und Sprachpfad.", "Identität & Nummern", "Identität und Nummern"],
+  ["greet", "Begrüßung & Sprache", ICON.msg, "Erster Satz, Sprache der Ansagen und Spracherkennung.", "Begrüßung & Sprache", "Begrüßung und Sprache"],
+  ["prompt", "System-Prompt", ICON.file, "Rolle, Gesprächsablauf und Grenzen des Agenten.", "System-Prompt", "System-Prompt"],
+  ["voice", "Stimme", ICON.mic, "Sprachausgabe (TTS), Tempo und Hintergrundatmosphäre.", "Stimme", "Stimme"],
+  ["ann", "Ansagen", ICON.speaker, "Was der Agent bei Wartezeit, Stille und fehlgeschlagener Weiterleitung sagt.", "Ansagen", "Ansagen"],
+  ["tools", "Weiterleitung & Tools", ICON.tool, "Eingebaute Tools, eigene HTTP-Tools und MCP-Server.", "Weiterleitung & Tools", "Weiterleitung und Tools"],
+  ["widget", "Web-Widget", ICON.code, "Einbettbares Browser-Softphone für die Website des Kunden.", "Web-Widget", "Web-Widget"],
+  ["mem", "Gedächtnis & Aufnahme", ICON.db, "Was nach dem Anruf bleibt.", "Anrufer-Gedächtnis & Aufnahme", "Anrufer-Gedächtnis und Aufnahme"],
+];
+
+// Nur Provider, die im gewählten Sprachpfad laufen. `duplex` ist dieselbe Kaskade wie
+// `native`, nur mit Gesprächsführung davor — es bekommt deshalb dieselbe TTS-Auswahl.
+function providersForPath(providers, voiceProvider) {
+  const path = voiceProvider === "native" || voiceProvider === "duplex" ? "native" : "deepgram";
+  return (providers || []).filter((p) => (p.paths || []).indexOf(path) !== -1);
+}
+
+function providerById(providers, id) {
+  return (providers || []).find((p) => p.id === id);
+}
+
+// Stimmen sind teils ans Modell gebunden (Speechify: die *_32-Stimmen gehören zu 3.2).
+function voicesForModel(provider, modelId) {
+  if (!provider) return [];
+  return (provider.voices || []).filter((v) => !v.models || v.models.indexOf(modelId) !== -1);
+}
+
+function knobActive(provider, knob) {
+  return Boolean(provider && (provider.knobs || []).indexOf(knob) !== -1);
+}
+
+function isFluxModel(model) {
+  return typeof model === "string" && model.indexOf("flux") === 0;
+}
+
+// ---- Formularmodell -----------------------------------------------------------
+
+/** Leeres Formular (Defaults wie im Mongoose-Schema). */
 function emptyForm() {
   return {
     name: "",
-    targetNumbers: "",
+    targetNumbers: [],
     mode: "agent",
     voiceProvider: "deepgram",
     passthroughTarget: "",
@@ -135,12 +176,11 @@ function emptyForm() {
     greetingPrompt: "",
     prompt: "",
     speakProvider: "deepgram",
-    // Modell und Stimme je Provider getrennt halten: beim Umschalten geht kein
-    // Wert verloren, und es braucht keine Heuristik über Modellnamen mehr.
-    // In der DB landet immer nur der Wert des AKTIVEN Providers.
+    // Modell und Stimme je Provider getrennt: Beim Umschalten geht kein Wert verloren. In der
+    // DB landet immer nur der Wert des AKTIVEN Providers.
     modelBy: {},
     voiceBy: {},
-    // ElevenLabs voice_settings (leer = Voice-Default aus dem Dashboard).
+    // ElevenLabs voice_settings und Tempo (leer = Voice-Default).
     speakStability: "",
     speakSimilarity: "",
     speakSpeed: "",
@@ -148,7 +188,7 @@ function emptyForm() {
     ambiencePreset: "office",
     ambienceVolume: "25",
     widgetEnabled: false,
-    widgetOrigins: "",
+    widgetOrigins: [],
     widgetShowTranscript: true,
     transferFailedAnnouncement: "",
     fillersEnabled: false,
@@ -160,7 +200,7 @@ function emptyForm() {
     idlePhrases: "",
     idleHangupAfter: false,
     idleHangupAnnouncement: "",
-    // Leer = "Automatisch erkennen"; der Server trägt beim Speichern den erkannten Code ein.
+    // Leer = „Automatisch erkennen"; der Server trägt beim Speichern den erkannten Code ein.
     contentLanguage: "",
     callerMemoryLanguage: false,
     tools: ["transfer_call", "end_call"],
@@ -170,7 +210,7 @@ function emptyForm() {
     summaryEnabled: false,
     recordingEnabled: true,
     enabled: true,
-    // Carry-along: komplette Subdokumente des geladenen Agents (siehe Kopfkommentar).
+    // Carry-along: komplette Subdokumente des geladenen Agenten (siehe Kopfkommentar).
     _listen: {},
     _speak: {},
     _ambience: {},
@@ -181,16 +221,17 @@ function emptyForm() {
   };
 }
 
-// API-Agent → Formularmodell.
+/** API-Agent → Formular. */
 function toForm(a) {
   const listen = a.listen || {};
   const ambience = a.ambience || {};
   const widget = a.widget || {};
   const fillers = a.fillers || {};
   const idle = a.idlePrompts || {};
+  const provider = (a.speak && a.speak.provider) || "deepgram";
   return {
     name: a.name || "",
-    targetNumbers: (a.targetNumbers || []).join(", "),
+    targetNumbers: [...(a.targetNumbers || [])],
     mode: a.mode || "agent",
     voiceProvider: a.voiceProvider || "deepgram",
     passthroughTarget: a.passthroughTarget || "",
@@ -202,11 +243,10 @@ function toForm(a) {
     greeting: a.greeting || "",
     greetingPrompt: a.greetingPrompt || "",
     prompt: a.prompt || "",
-    speakProvider: (a.speak && a.speak.provider) || "deepgram",
-    // Der gespeicherte Wert gehört per Definition dem aktiven Provider — damit
-    // entfällt das alte Raten über Modellpräfixe.
-    modelBy: { [(a.speak && a.speak.provider) || "deepgram"]: (a.speak && a.speak.model) || "" },
-    voiceBy: { [(a.speak && a.speak.provider) || "deepgram"]: (a.speak && a.speak.voice) || "" },
+    speakProvider: provider,
+    // Der gespeicherte Wert gehört per Definition dem aktiven Provider.
+    modelBy: { [provider]: (a.speak && a.speak.model) || "" },
+    voiceBy: { [provider]: (a.speak && a.speak.voice) || "" },
     speakStability: a.speak && a.speak.stability != null ? String(a.speak.stability) : "",
     speakSimilarity: a.speak && a.speak.similarityBoost != null ? String(a.speak.similarityBoost) : "",
     speakSpeed: a.speak && a.speak.speed != null ? String(a.speak.speed) : "",
@@ -214,7 +254,7 @@ function toForm(a) {
     ambiencePreset: ambience.preset || "office",
     ambienceVolume: String(Math.round((ambience.volume != null ? ambience.volume : 0.25) * 100)),
     widgetEnabled: !!widget.enabled,
-    widgetOrigins: (widget.allowedOrigins || []).join("\n"),
+    widgetOrigins: [...(widget.allowedOrigins || [])],
     widgetShowTranscript: widget.showTranscript !== false,
     transferFailedAnnouncement: a.transferFailedAnnouncement || "",
     fillersEnabled: !!fillers.enabled,
@@ -233,8 +273,7 @@ function toForm(a) {
     mcpServers: (a.mcpServers || []).map((s) => ({ ...s })),
     useTransferCallerId: !!a.useTransferCallerId,
     summaryEnabled: !!(a.summary && a.summary.enabled),
-    // Fehlendes Feld = aufnehmen: Agents von vor 0.10.0 kennen es nicht, und ein
-    // ausgeschalteter Schalter wäre dort schlicht falsch.
+    // Fehlendes Feld = aufnehmen: Agents von vor 0.10.0 kennen es nicht.
     recordingEnabled: !(a.recording && a.recording.enabled === false),
     enabled: a.enabled !== false,
     _listen: { ...listen },
@@ -247,30 +286,35 @@ function toForm(a) {
   };
 }
 
-function isFluxModel(model) {
-  return typeof model === "string" && model.indexOf("flux") === 0;
+/** Zahl aus einem Formularwert; Komma als Dezimaltrenner zulassen („0,5"). */
+function num(v) {
+  const s = String(v == null ? "" : v).trim().replace(",", ".");
+  return s !== "" && Number.isFinite(Number(s)) ? Number(s) : undefined;
 }
 
-// Formularmodell → API-Body.
+const lines = (text) =>
+  String(text || "")
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+/** Formular → API-Body. */
 function toBody(f) {
   const isFlux = isFluxModel(f.listenModel);
-  const num = (v) => (v !== "" && Number.isFinite(Number(v)) ? Number(v) : undefined);
+  // Der Widget-Key ist server-verwaltet (Client-Werte zählen nie) und bleibt deshalb draußen.
+  const { key: _key, ...widget } = f._widget || {};
   return {
     name: f.name.trim(),
-    targetNumbers: f.targetNumbers
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
+    targetNumbers: f.targetNumbers.map((s) => String(s).trim()).filter(Boolean),
     mode: f.mode,
     voiceProvider: f.voiceProvider,
-    // passthroughTarget nur im passthrough-Modus mitsenden.
+    // passthroughTarget nur im Passthrough-Modus mitsenden.
     passthroughTarget: f.mode === "passthrough" ? f.passthroughTarget.trim() || undefined : undefined,
     language: f.language.trim() || undefined,
     greeting: f.greeting,
     greetingPrompt: f.greetingPrompt.trim(),
     prompt: f.prompt,
-    // Subdokumente vollständig zurückschreiben (Merge über _listen/_speak); eot_* nur bei
-    // Flux — undefined lässt JSON.stringify die Keys fallen (Rückwechsel auf nova-3 räumt auf).
+    // eot_* nur bei Flux — undefined lässt JSON.stringify die Keys fallen (Rückwechsel räumt auf).
     listen: {
       ...f._listen,
       model: f.listenModel,
@@ -282,11 +326,9 @@ function toBody(f) {
       provider: f.speakProvider,
       model: (f.modelBy[f.speakProvider] || "").trim() || undefined,
       voice: (f.voiceBy[f.speakProvider] || "").trim() || undefined,
-      // voice_settings: leeres Feld löscht den Wert (→ Voice-Default); Komma als
-      // Dezimaltrenner zulassen ("0,5").
-      stability: num(String(f.speakStability).replace(",", ".")),
-      similarityBoost: num(String(f.speakSimilarity).replace(",", ".")),
-      speed: num(String(f.speakSpeed).replace(",", ".")),
+      stability: num(f.speakStability),
+      similarityBoost: num(f.speakSimilarity),
+      speed: num(f.speakSpeed),
     },
     tools: f.tools,
     customTools: f.customTools,
@@ -300,15 +342,11 @@ function toBody(f) {
       preset: f.ambiencePreset,
       volume: Math.max(0, Math.min(1, Number(f.ambienceVolume) / 100 || 0)),
     },
-    // widget.key UND widget.exten werden server-seitig verwaltet (exten kommt
-    // per Carry-along mit; beim ersten Aktivieren vergibt sie der Server).
+    // widget.exten kommt per Carry-along mit; beim ersten Aktivieren vergibt sie der Server.
     widget: {
-      ...f._widget,
+      ...widget,
       enabled: f.widgetEnabled,
-      allowedOrigins: f.widgetOrigins
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean),
+      allowedOrigins: [...f.widgetOrigins],
       showTranscript: f.widgetShowTranscript,
     },
     transferFailedAnnouncement: f.transferFailedAnnouncement.trim() || undefined,
@@ -316,20 +354,14 @@ function toBody(f) {
       ...f._fillers,
       enabled: f.fillersEnabled,
       delayMs: num(f.fillersDelayMs) ?? 2000,
-      phrases: f.fillersPhrases
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean),
+      phrases: lines(f.fillersPhrases),
     },
     idlePrompts: {
       ...f._idlePrompts,
       enabled: f.idleEnabled,
       timeoutMs: num(f.idleTimeoutMs) ?? 8000,
       maxPrompts: num(f.idleMaxPrompts) ?? 2,
-      phrases: f.idlePhrases
-        .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean),
+      phrases: lines(f.idlePhrases),
       hangupAfter: f.idleHangupAfter,
       hangupAnnouncement: f.idleHangupAnnouncement.trim() || undefined,
     },
@@ -340,59 +372,142 @@ function toBody(f) {
   };
 }
 
-async function load(host) {
-  host.error = "";
-  host.loading = true;
+/** Stand, mit dem „ungespeichert" verglichen wird. */
+function snapshot(f) {
+  return f ? JSON.stringify(toBody(f)) : "";
+}
+
+function isDirty(host) {
+  return Boolean(host.form && host.saved !== undefined && snapshot(host.form) !== host.saved);
+}
+
+/** Web-Durchwahl, solange das Widget an ist. */
+function webExten(f) {
+  return f.widgetEnabled && f._widget && f._widget.exten ? String(f._widget.exten) : "";
+}
+
+/** Stimme aus Formular und Katalog: was die Auswahlfelder zeigen. */
+function voiceInfo(f, providers) {
+  const provider = providerById(providers, f.speakProvider);
+  // Leeres Modell heißt beim Anlegen „noch nichts gewählt" — dann zeigt die Auswahl den
+  // Provider-Default, damit nicht versehentlich ohne Modell gespeichert wird.
+  const rawModel = f.modelBy[f.speakProvider] || "";
+  const activeModel = rawModel || (provider && !provider.modelFreeText ? provider.defaultModel : "");
+  const activeVoice = f.voiceBy[f.speakProvider] || "";
+  const modelVoices = voicesForModel(provider, activeModel || (provider && provider.defaultModel));
+  const voiceEntry = modelVoices.find((v) => v.id === activeVoice);
+  const modelEntry = provider && (provider.models || []).find((m) => m.id === (activeModel || provider.defaultModel));
+  const short = TTS_SHORT[f.speakProvider] || (provider && provider.label) || f.speakProvider;
+  const voiceShort = stripParen(voiceEntry ? voiceEntry.label : modelEntry ? modelEntry.label : rawModel || activeVoice);
+  return { provider, rawModel, activeModel, activeVoice, modelVoices, short, voiceShort };
+}
+
+// ---- Laden ------------------------------------------------------------------
+
+function unauthorized(host) {
+  host.dispatchEvent(new CustomEvent("unauthorized", { bubbles: true }));
+}
+
+function errorText(err) {
+  return String((err && err.message) || err);
+}
+
+/** Fehler einer Aktion: abgelaufene Sitzung zur Anmeldung, sonst als Meldung. */
+function report(host, err, prefix) {
+  if (err instanceof UnauthorizedError) unauthorized(host);
+  else toast(`${prefix}: ${errorText(err)}`, "error");
+}
+
+/** Kataloge (eingebaute Tools, Ambience, TTS) — einmal je Element. */
+async function loadCatalogs(host) {
+  if (host.builtins && host.ambiencePresets && host.ttsProviders) return;
+  const [tools, ambience, tts] = await Promise.all([
+    api.listTools().catch(() => null),
+    api.listAmbiencePresets().catch(() => null),
+    loadTtsCatalog().catch(() => null),
+  ]);
+  host.builtins = (tools && tools.builtin) || FALLBACK_BUILTINS;
+  host.ambiencePresets = (ambience && ambience.presets) || FALLBACK_AMBIENCE;
+  host.ttsProviders = tts && tts.length ? tts : FALLBACK_TTS_PROVIDERS;
+}
+
+/** Agentenliste (Leiste) und Kennzahlen der letzten sieben Tage. */
+async function loadSide(host) {
   try {
-    const res = await api.listTools();
-    host.builtins = (res && res.builtin) || FALLBACK_BUILTINS;
+    const [res, stats] = await Promise.all([api.listAgents(), loadAgentStats().catch(() => null)]);
+    host.agents = (res && res.agents) || [];
+    if (stats) host.stats = stats;
   } catch (e) {
-    host.builtins = FALLBACK_BUILTINS;
-  }
-  try {
-    const res = await api.listAmbiencePresets();
-    host.ambiencePresets = (res && res.presets) || FALLBACK_AMBIENCE;
-  } catch (e) {
-    host.ambiencePresets = FALLBACK_AMBIENCE;
-  }
-  try {
-    const res = await api.listTtsProviders();
-    host.ttsProviders = (res && res.providers) || FALLBACK_TTS_PROVIDERS;
-  } catch (e) {
-    host.ttsProviders = FALLBACK_TTS_PROVIDERS;
-  }
-  if (!host.agentId) {
-    host.form = emptyForm();
-    host.loading = false;
-    return;
-  }
-  try {
-    const res = await api.getAgent(host.agentId);
-    host.form = toForm(res.agent);
-  } catch (e) {
-    host.error = "Agent konnte nicht geladen werden.";
-    host.form = emptyForm();
-  } finally {
-    host.loading = false;
+    if (e instanceof UnauthorizedError) unauthorized(host);
   }
 }
 
-// Feld-Setter: erzeugt eine neue Form-Kopie (Hybrids erkennt so die Änderung).
+async function load(host) {
+  const seq = (host._seq = (host._seq || 0) + 1);
+  const id = host.agentId;
+  stopPreview(host);
+  host.loading = true;
+  host.error = "";
+  host.notFound = false;
+  host.translations = undefined;
+  host.translationsError = "";
+  host.recent = undefined;
+  host.menuOpen = false;
+  host.railPop = false;
+  host.ddiDraft = "";
+  host.orgDraft = "";
+  if (host.modal) host.modal = "";
+  try {
+    await loadCatalogs(host);
+    const agent = id ? (await api.getAgent(id)).agent : null;
+    if (seq !== host._seq) return;
+    const form = agent ? toForm(agent) : emptyForm();
+    host.form = form;
+    host.saved = snapshot(form);
+    host.meta = agent ? { externalRef: agent.externalRef || "", updatedAt: agent.updatedAt } : undefined;
+  } catch (e) {
+    if (seq !== host._seq) return;
+    if (e instanceof UnauthorizedError) unauthorized(host);
+    else if (e instanceof ApiError && e.status === 404) host.notFound = true;
+    else host.error = "Agent konnte nicht geladen werden.";
+    host.form = undefined;
+  } finally {
+    if (seq === host._seq) host.loading = false;
+  }
+  if (seq === host._seq && id && host.form) {
+    loadTranslations(host);
+    loadRecent(host, seq);
+  }
+}
+
+/** Die letzten drei beendeten Anrufe des Agenten (Überblick). */
+async function loadRecent(host, seq) {
+  try {
+    const res = await api.listRequests({ agentId: host.agentId, status: "ended", limit: 3 });
+    if (seq === host._seq) host.recent = res.items || [];
+  } catch (e) {
+    if (e instanceof UnauthorizedError) unauthorized(host);
+    else if (seq === host._seq) host.recent = [];
+  }
+}
+
+// ---- Felder -----------------------------------------------------------------
+
+/** Neue Kopie des Formulars (Hybrids erkennt die Änderung nur an einem neuen Objekt). */
 function setField(host, key, value) {
   host.form = { ...host.form, [key]: value };
 }
 
-// Setter für die providergebundenen Maps (modelBy/voiceBy).
+/** Modell oder Stimme des aktiven Providers setzen. */
 function setByProvider(host, map, value) {
   const f = host.form;
   host.form = { ...f, [map]: { ...f[map], [f.speakProvider]: value } };
 }
 
 /**
- * Voice-Provider wechseln. Der Deepgram-Voice-Agent reicht nur eigene Stimmen und
- * ElevenLabs durch — steht dort ein nativ-only-TTS (z. B. Voxtral), fällt die
- * Auswahl mit zurück auf Deepgram. Sonst zeigte das Formular einen Provider, den
- * der Anruf gar nicht nutzen könnte.
+ * Sprachpfad wechseln. Der Deepgram-Voice-Agent reicht nur eigene Stimmen und ElevenLabs
+ * durch — steht dort ein nativ-only-TTS (z. B. Voxtral), fällt die Auswahl auf Deepgram
+ * zurück. Sonst zeigte das Formular einen Provider, den der Anruf gar nicht nutzen könnte.
  */
 function selectVoiceProvider(host, value) {
   const allowed = providersForPath(host.ttsProviders, value).map((p) => p.id);
@@ -401,12 +516,27 @@ function selectVoiceProvider(host, value) {
   host.form = { ...f, voiceProvider: value, speakProvider: speak };
 }
 
-// Provider wechseln: Modell des neuen Providers vorbelegen, falls dort noch nichts steht.
-function selectProvider(host, providers, id) {
-  const entry = providerById(providers, id);
+/**
+ * TTS-Provider wechseln: Modell des neuen Providers vorbelegen und — wo der Katalog Stimmen
+ * führt — die erste Stimme in der Sprache des Agenten. Ohne passende Stimme bleibt das Feld
+ * leer; eine englische Stimme für einen deutschen Agenten wäre schlechter als keine.
+ */
+function selectProvider(host, id) {
+  const entry = providerById(host.ttsProviders, id);
   const f = host.form;
   const model = f.modelBy[id] || (entry && entry.defaultModel) || "";
-  host.form = { ...f, speakProvider: id, modelBy: { ...f.modelBy, [id]: model } };
+  let voice = f.voiceBy[id] || "";
+  if (!voice && entry) {
+    const lang = (f.contentLanguage || f.language || "de").toLowerCase().split(/[-_]/)[0];
+    const fit = voicesForModel(entry, model).find((v) => !v.languages || v.languages.indexOf(lang) !== -1);
+    if (fit) voice = fit.id;
+  }
+  host.form = {
+    ...f,
+    speakProvider: id,
+    modelBy: { ...f.modelBy, [id]: model },
+    voiceBy: { ...f.voiceBy, [id]: voice },
+  };
 }
 
 function toggleBuiltinTool(host, name, checked) {
@@ -416,7 +546,74 @@ function toggleBuiltinTool(host, name, checked) {
   setField(host, "tools", [...current]);
 }
 
-// ── Custom-Tool-Editor (Modal) ──────────────────────────────────────────────
+// Chip-Felder: Enter oder Komma übernimmt, Backspace im leeren Feld entfernt den letzten Chip.
+
+function commitChip(host, draftKey, add) {
+  const parts = String(host[draftKey] || "")
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  host[draftKey] = "";
+  if (parts.length) add(host, parts);
+}
+
+function chipKey(host, e, draftKey, values, add, remove) {
+  if (e.key === "Enter" || e.key === ",") {
+    e.preventDefault();
+    commitChip(host, draftKey, add);
+  } else if (e.key === "Backspace" && !e.target.value && values.length) {
+    remove(host, values[values.length - 1]);
+  }
+}
+
+function addNumbers(host, parts) {
+  const next = [...host.form.targetNumbers];
+  for (const p of parts) if (!next.includes(p)) next.push(p);
+  setField(host, "targetNumbers", next);
+}
+
+function removeNumber(host, value) {
+  setField(host, "targetNumbers", host.form.targetNumbers.filter((n) => n !== value));
+}
+
+function addOrigins(host, parts) {
+  const next = [...host.form.widgetOrigins];
+  for (const p of parts) {
+    const origin = p.replace(/\/+$/, "");
+    if (origin && !next.includes(origin)) next.push(origin);
+  }
+  setField(host, "widgetOrigins", next);
+}
+
+function removeOrigin(host, value) {
+  setField(host, "widgetOrigins", host.form.widgetOrigins.filter((o) => o !== value));
+}
+
+// ---- Dialoge ----------------------------------------------------------------
+
+function openModal(host, name) {
+  closeMenus(host);
+  host.modal = name;
+}
+
+/** Dialog ausblenden und danach entfernen; der Browser gibt den Fokus an den Auslöser zurück. */
+function closeModal(host) {
+  const dlg = host.querySelector("dialog.vo-modal");
+  const which = host.modal;
+  if (!dlg) {
+    host.modal = "";
+    return;
+  }
+  dlg.classList.remove("is-active");
+  setTimeout(() => {
+    // Inzwischen ein anderer Dialog geöffnet: der übernimmt das Element, nichts schließen.
+    if (host.modal !== which) return;
+    if (dlg.open) dlg.close();
+    host.modal = "";
+  }, 200);
+}
+
+// HTTP-Tool-Editor
 
 function emptyToolDraft() {
   return {
@@ -449,22 +646,25 @@ function openToolEditor(host, index) {
         headers: Object.entries((t.endpoint && t.endpoint.headers) || {}).map(([k, v]) => ({ k, v })),
       }
     : emptyToolDraft();
-  host.toolModalOpen = true;
+  openModal(host, "tool");
 }
 
 function setDraft(host, key, value) {
   host.toolDraft = { ...host.toolDraft, [key]: value };
 }
 
-function setDraftHeader(host, index, key, value) {
-  const headers = host.toolDraft.headers.map((row, i) =>
-    i === index ? { ...row, [key]: value } : row,
-  );
-  setDraft(host, "headers", headers);
+function headersFrom(rows) {
+  const headers = {};
+  for (const row of rows) {
+    const k = row.k.trim();
+    if (k) headers[k] = row.v;
+  }
+  return headers;
 }
 
-function removeDraftHeader(host, index) {
-  setDraft(host, "headers", host.toolDraft.headers.filter((_, i) => i !== index));
+function clampTimeout(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(30000, Math.max(500, n)) : 8000;
 }
 
 function saveToolDraft(host) {
@@ -474,14 +674,12 @@ function saveToolDraft(host) {
     host.toolError = "Name: kleinbuchstaben_mit_unterstrichen (a–z, 0–9, _), max. 64 Zeichen.";
     return;
   }
-  const builtins = host.builtins || FALLBACK_BUILTINS;
-  if (builtins.some((b) => b.name === name)) {
-    host.toolError = `„${name}" ist ein eingebautes Tool — bitte anderen Namen wählen.`;
+  if ((host.builtins || FALLBACK_BUILTINS).some((b) => b.name === name)) {
+    host.toolError = `„${name}“ ist ein eingebautes Tool — bitte anderen Namen wählen.`;
     return;
   }
-  const duplicate = host.form.customTools.some((t, i) => t.name === name && i !== host.toolEditIndex);
-  if (duplicate) {
-    host.toolError = `Es gibt bereits ein Tool „${name}".`;
+  if (host.form.customTools.some((t, i) => t.name === name && i !== host.toolEditIndex)) {
+    host.toolError = `Es gibt bereits ein Tool „${name}“.`;
     return;
   }
   if (!d.description.trim()) {
@@ -503,22 +701,11 @@ function saveToolDraft(host) {
     host.toolError = "Parameters muss ein JSON-Objekt (Schema) sein.";
     return;
   }
-  const headers = {};
-  for (const row of d.headers) {
-    const k = row.k.trim();
-    if (k) headers[k] = row.v;
-  }
-  const timeoutMs = Number(d.timeoutMs);
   const tool = {
     name,
     description: d.description.trim(),
     parameters,
-    endpoint: {
-      url: d.url.trim(),
-      method: d.method,
-      headers,
-      timeoutMs: Number.isFinite(timeoutMs) ? Math.min(30000, Math.max(500, timeoutMs)) : 8000,
-    },
+    endpoint: { url: d.url.trim(), method: d.method, headers: headersFrom(d.headers), timeoutMs: clampTimeout(d.timeoutMs) },
     enabled: d.enabled,
     fillerPhrase: (d.fillerPhrase || "").trim() || undefined,
   };
@@ -526,37 +713,20 @@ function saveToolDraft(host) {
   if (host.toolEditIndex >= 0) list[host.toolEditIndex] = tool;
   else list.push(tool);
   setField(host, "customTools", list);
-  host.toolModalOpen = false;
+  closeModal(host);
 }
 
 function removeCustomTool(host) {
   if (host.toolEditIndex >= 0) {
-    setField(
-      host,
-      "customTools",
-      host.form.customTools.filter((_, i) => i !== host.toolEditIndex),
-    );
+    setField(host, "customTools", host.form.customTools.filter((_, i) => i !== host.toolEditIndex));
   }
-  host.toolModalOpen = false;
+  closeModal(host);
 }
 
-function customToolSubtitle(t) {
-  const method = (t.endpoint && t.endpoint.method) || "POST";
-  const url = (t.endpoint && t.endpoint.url) || "";
-  return `${method} ${url}`;
-}
-
-// ── MCP-Server-Editor (Modal) ───────────────────────────────────────────────
+// MCP-Server-Editor
 
 function emptyMcpDraft() {
-  return {
-    name: "",
-    url: "",
-    timeoutMs: "8000",
-    enabled: true,
-    toolFilter: "", // Komma-getrennt; leer = alle Tools des Servers
-    headers: [], // [{k, v}] — Werte dürfen ${ENV:NAME}-Platzhalter enthalten
-  };
+  return { name: "", url: "", timeoutMs: "8000", enabled: true, toolFilter: "", headers: [] };
 }
 
 function openMcpEditor(host, index) {
@@ -573,22 +743,11 @@ function openMcpEditor(host, index) {
         headers: Object.entries(s.headers || {}).map(([k, v]) => ({ k, v })),
       }
     : emptyMcpDraft();
-  host.mcpModalOpen = true;
+  openModal(host, "mcp");
 }
 
 function setMcpDraft(host, key, value) {
   host.mcpDraft = { ...host.mcpDraft, [key]: value };
-}
-
-function setMcpHeader(host, index, key, value) {
-  const headers = host.mcpDraft.headers.map((row, i) =>
-    i === index ? { ...row, [key]: value } : row,
-  );
-  setMcpDraft(host, "headers", headers);
-}
-
-function removeMcpHeader(host, index) {
-  setMcpDraft(host, "headers", host.mcpDraft.headers.filter((_, i) => i !== index));
 }
 
 function saveMcpDraft(host) {
@@ -598,82 +757,60 @@ function saveMcpDraft(host) {
     host.mcpError = "Name: kleinbuchstaben_mit_unterstrichen (a–z, 0–9, _), max. 32 Zeichen.";
     return;
   }
-  const duplicate = host.form.mcpServers.some((s, i) => s.name === name && i !== host.mcpEditIndex);
-  if (duplicate) {
-    host.mcpError = `Es gibt bereits einen MCP-Server „${name}".`;
+  if (host.form.mcpServers.some((s, i) => s.name === name && i !== host.mcpEditIndex)) {
+    host.mcpError = `Es gibt bereits einen MCP-Server „${name}“.`;
     return;
   }
   if (!/^https?:\/\//i.test(d.url.trim())) {
     host.mcpError = "URL muss mit http:// oder https:// beginnen.";
     return;
   }
-  const headers = {};
-  for (const row of d.headers) {
-    const k = row.k.trim();
-    if (k) headers[k] = row.v;
-  }
-  const timeoutMs = Number(d.timeoutMs);
   const server = {
     name,
     url: d.url.trim(),
-    headers,
+    headers: headersFrom(d.headers),
     enabled: d.enabled,
     toolFilter: d.toolFilter
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
-    timeoutMs: Number.isFinite(timeoutMs) ? Math.min(30000, Math.max(500, timeoutMs)) : 8000,
+    timeoutMs: clampTimeout(d.timeoutMs),
   };
   const list = [...host.form.mcpServers];
   if (host.mcpEditIndex >= 0) list[host.mcpEditIndex] = server;
   else list.push(server);
   setField(host, "mcpServers", list);
-  host.mcpModalOpen = false;
+  closeModal(host);
 }
 
 function removeMcpServer(host) {
   if (host.mcpEditIndex >= 0) {
-    setField(
-      host,
-      "mcpServers",
-      host.form.mcpServers.filter((_, i) => i !== host.mcpEditIndex),
-    );
+    setField(host, "mcpServers", host.form.mcpServers.filter((_, i) => i !== host.mcpEditIndex));
   }
-  host.mcpModalOpen = false;
+  closeModal(host);
 }
 
-function mcpSubtitle(s) {
-  const filter = s.toolFilter && s.toolFilter.length ? ` · Filter: ${s.toolFilter.join(", ")}` : "";
-  return `${s.url || ""}${filter}`;
-}
-
-/** Kurzfassung der ElevenLabs-voice_settings für die Zeile neben dem Modal-Button. */
+/** Kurzfassung der ElevenLabs-voice_settings neben dem Knopf. */
 function voiceSettingsSummary(f) {
   const parts = [];
   if (f.speakStability !== "") parts.push(`Stabilität ${f.speakStability}`);
   if (f.speakSimilarity !== "") parts.push(`Ähnlichkeit ${f.speakSimilarity}`);
-  if (f.speakSpeed !== "") parts.push(`Tempo ${f.speakSpeed}`);
   return parts.length ? parts.join(" · ") : "Voice-Defaults aus dem ElevenLabs-Dashboard";
 }
 
-// ── Vorübersetzte Ansagen ────────────────────────────────────────────────────
+// ---- Vorübersetzte Ansagen ------------------------------------------------------
 
-/**
- * Zeile neben dem Modal-Button: welche Sprachen es gibt und ob sie zum aktuellen Original
- * passen. „veraltet" erscheint, sobald jemand oben eine Ansage geändert hat, und verschwindet
- * von selbst, wenn die Neuerzeugung durch ist.
- */
-function translationSummary(agentId, translations) {
-  if (!agentId) return "verfügbar, sobald der Agent gespeichert ist";
-  if (!translations) return "noch nicht geladen";
-  const langs = translations.languages || [];
-  if (!langs.length) return "noch keine — entsteht beim ersten fremdsprachigen Anruf oder per „Sprache anlegen“";
-  return langs
-    .map((l) => {
-      const stale = (l.entries || []).filter((e) => e.stale).length;
-      return stale ? `${l.lang.toUpperCase()} ⚠ ${stale} offen` : `${l.lang.toUpperCase()} ✓`;
-    })
-    .join(" · ");
+/** Sprachen mit offenen (fehlenden oder veralteten) Einträgen. */
+function staleOf(l) {
+  return (l.entries || []).filter((e) => e.stale).length;
+}
+
+/** Kurzform für das Menü: „TR 1 offen", bei mehreren Sprachen die Summe; alles aktuell = nichts. */
+function translationTrailing(translations) {
+  const open = ((translations && translations.languages) || []).filter((l) => staleOf(l));
+  if (!open.length) return "";
+  if (open.length === 1) return `${open[0].lang.toUpperCase()} ${staleOf(open[0])} offen`;
+  return `${open.reduce((n, l) => n + staleOf(l), 0)} offen`;
 }
 
 /** Sprachen, die sich vorab anlegen lassen: die des Erkenners ohne Ausgangs- und vorhandene Sprachen. */
@@ -682,106 +819,6 @@ function addableLanguages(translations, f) {
   const have = new Set(((translations && translations.languages) || []).map((l) => l.lang));
   return CONTENT_LANGUAGES.filter((l) => l.code !== src && !have.has(l.code));
 }
-
-/**
- * „Sprache anlegen": übersetzt den Katalog vorab, damit schon der ERSTE Anruf in dieser Sprache
- * passend begrüßt wird — ohne Vorlage entsteht die Übersetzung erst nach so einem Anruf.
- */
-function renderAddLanguage(translations, f, newLang, busy) {
-  const options = addableLanguages(translations, f);
-  if (!options.length) return "";
-  const chosen = options.some((l) => l.code === newLang) ? newLang : options[0].code;
-  return html`
-    <div class="tr-add">
-      <glk-select
-        label="Sprache anlegen"
-        value="${chosen}"
-        onglk-change="${(host, e) => {
-          host.translationNewLang = e.detail.value;
-        }}"
-      >
-        ${options.map((l) => html`<option value="${l.code}">${l.label} (${l.code})</option>`)}
-      </glk-select>
-      <glk-button
-        size="sm auto"
-        variant="secondary"
-        disabled="${busy}"
-        onclick="${(host) => addTranslationLanguage(host, chosen)}"
-      >${busy ? "Übersetze…" : "Anlegen"}</glk-button>
-    </div>
-  `;
-}
-
-/**
- * Inhalt des Modals: Original und Übersetzung untereinander (Ansagen sind Sätze, keine
- * Tabellenzellen). Ein FEHLENDER Eintrag wird als leeres Feld gezeigt statt weggelassen —
- * ein Übersetzungs-Fehlschlag soll auffallen, statt lautlos zu verschwinden.
- *
- * Die Übersetzung ist direkt korrigierbar und wird beim Verlassen des Feldes gespeichert.
- * Gebunden ist bewusst der Serverwert: Nach dem Speichern lädt das Modal neu, und der Wert
- * steht dann ohnehin so da, wie er getippt wurde.
- */
-function renderTranslations(translations, lang, f, newLang, busy) {
-  if (!translations) return html`<div class="empty-hint">Wird geladen…</div>`;
-  const langs = translations.languages || [];
-  if (!langs.length) {
-    return html`
-      <div class="empty-hint">
-        Für diesen Agenten gibt es noch keine Übersetzungen. Sie entstehen automatisch, sobald
-        jemand in einer anderen Sprache angerufen hat — oder hier vorab, damit schon der erste
-        Anruf in dieser Sprache passend begrüßt wird.
-      </div>
-      ${renderAddLanguage(translations, f, newLang, busy)}
-    `;
-  }
-  const current = langs.find((l) => l.lang === lang) || langs[0];
-  const src = (translations.contentLanguage || f.contentLanguage || "de").toUpperCase();
-  return html`
-    <glk-select
-      label="Sprache"
-      value="${current.lang}"
-      onglk-change="${(host, e) => {
-        host.translationLang = e.detail.value;
-      }}"
-    >
-      ${langs.map((l) => html`<option value="${l.lang}">${l.lang.toUpperCase()}</option>`)}
-    </glk-select>
-    ${renderAddLanguage(translations, f, newLang, busy)}
-    ${(current.entries || []).map(
-      (e) => html`
-        <div class="tr-entry">
-          <div class="tr-head">
-            <strong>${e.label}</strong>
-            ${e.stale
-              ? html`<glk-badge variant="warning">${e.translation ? "veraltet" : "fehlt"}</glk-badge>`
-              : ""}
-          </div>
-          <div class="tr-line"><span class="tr-lang">${src}</span> ${e.source}</div>
-          <div class="tr-line tr-line--edit">
-            <span class="tr-lang">${current.lang.toUpperCase()}</span>
-            <glk-textarea
-              class="tr-edit"
-              rows="2"
-              value="${e.translation}"
-              placeholder="— fehlt —"
-              onfocusout="${(host, ev) =>
-                saveTranslationEntry(host, current.lang, e.key, e.translation, ev.currentTarget.value)}"
-            ></glk-textarea>
-          </div>
-          ${e.stale
-            ? html`<div class="empty-hint">
-                ${e.translation
-                  ? "Das Original wurde geändert. Bis zur Neuerzeugung spricht der Agent hier die Standardsprache."
-                  : "Noch nicht übersetzt — bis dahin spricht der Agent hier die Standardsprache."}
-              </div>`
-            : ""}
-        </div>
-      `,
-    )}
-  `;
-}
-
-const errorText = (err) => String((err && err.message) || err);
 
 /**
  * Übersetzungs-Aktionen laufen nacheinander. Eine Korrektur wird beim Verlassen des Feldes
@@ -796,23 +833,26 @@ function enqueueTranslationOp(host, op) {
 }
 
 async function loadTranslations(host) {
-  if (!host.agentId) return;
+  const id = host.agentId;
+  if (!id) return;
   try {
-    const res = await api.getTranslations(host.agentId);
+    const res = await api.getTranslations(id);
+    if (id !== host.agentId) return;
     host.translations = res;
     const langs = (res.languages || []).map((l) => l.lang);
     // Gewählte Sprache halten, solange es sie noch gibt.
     if (!langs.includes(host.translationLang)) host.translationLang = langs[0] || "";
   } catch (err) {
-    host.translationsError = `Übersetzungen nicht geladen: ${errorText(err)}`;
+    if (err instanceof UnauthorizedError) unauthorized(host);
+    else host.translationsError = `Übersetzungen nicht geladen: ${errorText(err)}`;
   }
 }
 
-async function openTranslations(host) {
+function openTranslations(host) {
   host.translationsError = "";
   host.translationsNotice = "";
-  host.translationsOpen = true;
-  await loadTranslations(host);
+  openModal(host, "translations");
+  loadTranslations(host);
 }
 
 function saveTranslationEntry(host, lang, key, before, after) {
@@ -848,6 +888,10 @@ function regenerateTranslation(host) {
   });
 }
 
+/**
+ * „Sprache anlegen": übersetzt den Katalog vorab, damit schon der ERSTE Anruf in dieser Sprache
+ * passend begrüßt wird — ohne Vorlage entsteht die Übersetzung erst nach so einem Anruf.
+ */
 function addTranslationLanguage(host, lang) {
   if (host.translationsBusy || !lang) return;
   host.translationsBusy = true;
@@ -862,8 +906,7 @@ function addTranslationLanguage(host, lang) {
         host.translationNewLang = "";
         host.translationsNotice = `${lang.toUpperCase()} angelegt — prüfen und bei Bedarf direkt korrigieren.`;
       } else {
-        // Der Server meldet „ok" auch dann, wenn das Modell nichts Brauchbares lieferte —
-        // dann gibt es die Sprache schlicht noch nicht.
+        // Der Server meldet „ok" auch dann, wenn das Modell nichts Brauchbares lieferte.
         host.translationsError = `Die Übersetzung nach ${lang.toUpperCase()} kam nicht zustande. Bitte erneut versuchen.`;
       }
     } catch (err) {
@@ -874,57 +917,197 @@ function addTranslationLanguage(host, lang) {
   });
 }
 
-/**
- * Agent duplizieren: legt die aktuelle Konfiguration als NEUEN Agenten an und öffnet ihn.
- *
- * Zwei Dinge werden bewusst nicht mitkopiert, weil sie einen Agenten eindeutig identifizieren
- * und sonst kollidieren würden:
- *  - `targetNumbers` — zwei Agenten auf derselben DDI: der Anruf landete beim erstbesten
- *    Treffer, und welcher das ist, wäre Zufall. Die Kopie startet ohne Rufnummer.
- *  - `widget.exten`/`widget.key` — die Pseudo-Durchwahl ist ebenfalls eine Nummer, und der
- *    Embed-Key ist ein Geheimnis. Beides vergibt der Server für die Kopie neu.
- */
-async function cloneAgent(host) {
-  if (host.busy || !host.agentId) return;
-  host.error = "";
-  host.busy = true;
+// ---- Hörprobe -----------------------------------------------------------------
+
+const players = new WeakMap();
+
+function stopPreview(host) {
+  const p = players.get(host);
+  if (p) {
+    p.audio.pause();
+    URL.revokeObjectURL(p.url);
+    players.delete(host);
+  }
+  if (host.preview) host.preview = "";
+}
+
+/** Begrüßung (bzw. ein Standardsatz) mit der eingestellten Stimme — auch ungespeichert. */
+async function playPreview(host) {
+  if (host.preview === "playing") return stopPreview(host);
+  if (host.preview === "loading" || !host.form) return;
+  const f = host.form;
+  const v = voiceInfo(f, host.ttsProviders);
+  const text = (f.greeting.trim() || "Guten Tag! Wie kann ich Ihnen helfen?").slice(0, 300);
+  host.preview = "loading";
   try {
-    const body = toBody(host.form);
-    body.name = `${body.name} (Kopie)`;
-    body.targetNumbers = [];
-    if (body.widget) {
-      delete body.widget.exten;
-      delete body.widget.key;
-    }
-    const res = await api.createAgent(body);
-    const id = res && res.agent && (res.agent._id || res.agent.id);
-    if (!id) throw new Error("Server lieferte keine ID für die Kopie");
-    navigate(host, "agent", String(id));
-  } catch (err) {
-    host.error = `Duplizieren fehlgeschlagen: ${String((err && err.message) || err)}`;
-  } finally {
-    host.busy = false;
+    const blob = await api.ttsPreview({
+      provider: f.speakProvider,
+      model: v.activeModel || undefined,
+      voice: v.activeVoice || undefined,
+      language: f._speak.language || undefined,
+      speed: num(f.speakSpeed),
+      stability: num(f.speakStability),
+      similarityBoost: num(f.speakSimilarity),
+      text,
+    });
+    if (host.preview !== "loading") return; // inzwischen abgebrochen oder Agent gewechselt
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    players.set(host, { audio, url });
+    audio.addEventListener("ended", () => stopPreview(host));
+    host.preview = "playing";
+    await audio.play();
+  } catch (e) {
+    stopPreview(host);
+    report(host, e, "Hörprobe nicht möglich");
   }
 }
 
+// ---- Aktionen -----------------------------------------------------------------
+
+function closeMenus(host) {
+  if (host.menuOpen) host.menuOpen = false;
+  if (host.railPop) host.railPop = false;
+}
+
+/** Vor dem Verlassen: ungespeicherte Änderungen bestätigen lassen. */
+/**
+ * Darf das Formular verlassen werden? Bei ungespeicherten Änderungen fragt es nach; wer
+ * verwirft, hinterlässt ein „sauberes" Formular, damit keine zweite Nachfrage folgt. Die
+ * App-Shell fragt darüber auch vor Tab-Wechsel, Abmelden und Zurück (siehe mayLeave).
+ */
+async function confirmLeave(host) {
+  closeMenus(host);
+  if (!isDirty(host)) return true;
+  const ok = await confirmDialog({
+    title: "Änderungen verwerfen?",
+    text: `Die Änderungen an „${host.form.name.trim() || "Neuer Agent"}“ sind noch nicht gespeichert.`,
+    ok: "Verwerfen",
+    danger: true,
+  });
+  if (ok) host.saved = snapshot(host.form);
+  return ok;
+}
+
+async function leave(host, go) {
+  if (await confirmLeave(host)) go();
+}
+
+function pickAgent(host, id) {
+  if (id === host.agentId) {
+    closeMenus(host);
+    return;
+  }
+  leave(host, () => navigate(host, "agent", id));
+}
+
+/** Block öffnen (Desktop: auswählen, sonst aufklappen). */
+function showBlock(host, key) {
+  if (host.layout.desk) {
+    host.block = key;
+    const body = host.querySelector(".glass-split__main > .glass-split__body");
+    if (body) body.scrollTop = 0;
+  } else {
+    host.openMap = { ...host.openMap, [key]: true };
+  }
+}
+
+function toggleBlock(host, key) {
+  host.openMap = { ...host.openMap, [key]: !host.openMap[key] };
+}
+
 async function save(host) {
-  if (host.busy) return;
-  host.error = "";
+  if (host.busy || !host.form) return;
+  commitChip(host, "ddiDraft", addNumbers);
+  commitChip(host, "orgDraft", addOrigins);
   if (!host.form.name.trim()) {
-    host.error = "Name ist erforderlich.";
+    showBlock(host, "ident");
+    toast("Name ist erforderlich", "error");
+    requestAnimationFrame(() => {
+      const el = host.querySelector("#f-name");
+      if (el) el.focus();
+    });
     return;
   }
   host.busy = true;
   try {
     const body = toBody(host.form);
-    if (host.agentId) {
-      await api.updateAgent(host.agentId, body);
-    } else {
-      await api.createAgent(body);
+    const res = host.agentId ? await api.updateAgent(host.agentId, body) : await api.createAgent(body);
+    const agent = res && res.agent;
+    toast(`Gespeichert: ${body.name}`);
+    loadSide(host);
+    if (!host.agentId && agent && agent._id) {
+      host.saved = snapshot(host.form);
+      navigate(host, "agent", String(agent._id), { replace: true });
+      return;
     }
+    if (agent) {
+      host.form = toForm(agent);
+      host.saved = snapshot(host.form);
+      host.meta = { externalRef: agent.externalRef || "", updatedAt: agent.updatedAt };
+    }
+    // Der Server erneuert geänderte Übersetzungen im Hintergrund — kurz danach erneut lesen.
+    loadTranslations(host);
+    setTimeout(() => host.isConnected && loadTranslations(host), 6000);
+  } catch (e) {
+    report(host, e, "Speichern fehlgeschlagen");
+  } finally {
+    host.busy = false;
+  }
+}
+
+/**
+ * Als neuen Agenten duplizieren und öffnen. Rufnummern, Web-Durchwahl und Widget-Key kommen
+ * nicht mit — sie identifizieren einen Agenten und würden kollidieren. Die Kopie startet
+ * inaktiv und ohne Widget, bis jemand ihr Nummern gibt.
+ */
+async function cloneAgent(host) {
+  closeMenus(host);
+  if (host.busy || !host.agentId || !host.form) return;
+  host.busy = true;
+  try {
+    const body = toBody(host.form);
+    body.name = `${body.name} (Kopie)`;
+    body.targetNumbers = [];
+    body.enabled = false;
+    if (body.widget) {
+      delete body.widget.exten;
+      body.widget.enabled = false;
+    }
+    const res = await api.createAgent(body);
+    const id = res && res.agent && (res.agent._id || res.agent.id);
+    if (!id) throw new Error("Server lieferte keine ID für die Kopie");
+    toast("Als neuen Agenten dupliziert – Rufnummern neu vergeben");
+    // Die Kopie trägt die aktuellen Änderungen — kein Verwerfen-Dialog für das Original.
+    host.saved = snapshot(host.form);
+    loadSide(host);
+    navigate(host, "agent", String(id));
+  } catch (e) {
+    report(host, e, "Duplizieren fehlgeschlagen");
+  } finally {
+    host.busy = false;
+  }
+}
+
+async function deleteAgent(host) {
+  closeMenus(host);
+  if (!host.agentId) return;
+  const name = (host.form && host.form.name.trim()) || "Dieser Agent";
+  const ok = await confirmDialog({
+    title: "Agent löschen?",
+    text: `„${name}“ wird gelöscht. Das lässt sich nicht rückgängig machen.`,
+    ok: "Löschen",
+    danger: true,
+  });
+  if (!ok) return;
+  host.busy = true;
+  try {
+    await api.deleteAgent(host.agentId);
+    toast("Agent gelöscht");
+    host.saved = snapshot(host.form);
     navigate(host, "agents");
   } catch (e) {
-    host.error = e && e.message ? `Speichern fehlgeschlagen: ${e.message}` : "Speichern fehlgeschlagen.";
+    report(host, e, "Löschen fehlgeschlagen");
   } finally {
     host.busy = false;
   }
@@ -932,1029 +1115,1307 @@ async function save(host) {
 
 async function rotateWidgetKey(host) {
   if (!host.agentId) return;
+  const ok = await confirmDialog({
+    title: "Schlüssel rotieren?",
+    text: "Bestehende Einbettungen funktionieren erst wieder mit dem neuen Snippet.",
+    ok: "Rotieren",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const res = await api.rotateWidgetKey(host.agentId);
     host.form = { ...host.form, _widget: { ...host.form._widget, key: res.key } };
+    toast("Schlüssel rotiert – alte Einbettungen brauchen das neue Snippet", "warning");
   } catch (e) {
-    host.error = "Key-Rotation fehlgeschlagen.";
+    report(host, e, "Rotieren fehlgeschlagen");
   }
 }
 
-function copyWidgetSnippet(host) {
-  const key = host.form._widget && host.form._widget.key;
-  if (!key) return;
-  const snippet = `<script src="${location.origin}/widget.js" data-widget-key="${key}" async></script>`;
-  navigator.clipboard && navigator.clipboard.writeText(snippet);
+function widgetSnippet(key) {
+  return `<script src="${location.origin}/widget.js" data-widget-key="${key}" async></script>`;
 }
 
-async function confirmDelete(host) {
-  host.confirmOpen = false;
-  if (!host.agentId) return;
-  host.busy = true;
-  try {
-    await api.deleteAgent(host.agentId);
-    navigate(host, "agents");
-  } catch (e) {
-    host.error = "Löschen fehlgeschlagen.";
-  } finally {
-    host.busy = false;
+function openDemo(key) {
+  window.open(`/widget-demo.html?key=${encodeURIComponent(key)}`, "_blank", "noopener");
+}
+
+/** Testanruf im Browser: über die Demo-Seite des Web-Widgets (braucht ein gespeichertes Widget). */
+function testCall(host) {
+  closeMenus(host);
+  const f = host.form;
+  const key = f && f._widget && f._widget.key;
+  if (!f || !f.widgetEnabled || !key || (host.saved !== undefined && !JSON.parse(host.saved).widget.enabled)) {
+    toast("Für den Testanruf das Web-Widget aktivieren und speichern", "warning");
+    showBlock(host, "widget");
+    return;
   }
+  openDemo(key);
+}
+
+function toggleOverview(host) {
+  closeMenus(host);
+  if (host.layout.asideColumn) host.asideOpen = !host.asideOpen;
+  else host.ovSheet = !host.ovSheet;
+}
+
+function closeOverview(host) {
+  if (host.layout.asideColumn) host.asideOpen = false;
+  else host.ovSheet = false;
+}
+
+function toggleMenu(host) {
+  host.railPop = false;
+  host.menuOpen = !host.menuOpen;
+  if (host.menuOpen) {
+    requestAnimationFrame(() => {
+      const first = host.querySelector('.vo-menu [role="menuitem"]');
+      if (first) first.focus();
+    });
+  }
+}
+
+function toggleRailPop(host) {
+  host.menuOpen = false;
+  host.railPop = !host.railPop;
+  if (host.railPop) {
+    requestAnimationFrame(() => {
+      const el = host.querySelector(".vo-railpop .is-selected") || host.querySelector(".vo-railpop .glass-list__item");
+      if (el) el.focus();
+    });
+  }
+}
+
+// ---- Bausteine der Darstellung ----------------------------------------------------
+
+const opt = (value, label, current) => html`<option value="${value}" selected="${value === current}">${label}</option>`;
+
+function toggle(label, checked, onchange) {
+  return html`
+    <label class="glass-toggle glass-toggle--label-start glass-toggle--full">
+      <input class="glass-toggle__input" type="checkbox" role="switch" checked="${checked}" onchange="${onchange}" />
+      <span class="glass-toggle__track"><span class="glass-toggle__thumb"></span></span>
+      <span class="glass-toggle__label">${label}</span>
+    </label>
+  `;
+}
+
+/** Schalter für ein boolesches Formularfeld. */
+const flag = (f, key, label) => toggle(label, f[key], (host, e) => setField(host, key, e.target.checked));
+
+/** Textfeld bzw. -bereich für ein Formularfeld; jede Eingabe landet sofort im Formular. */
+const onField = (key) => (host, e) => setField(host, key, e.target.value);
+
+function chipField(host, { id, label, values, tone, draftKey, add, remove, placeholder, hint, type = "text", extra = "" }) {
+  return html`
+    <div class="glass-input-group vo-span">
+      <label class="glass-label" for="${id}">${label}</label>
+      <div class="glass-input glass-chip-field">
+        <div class="glass-chip-field__chips">
+          <div class="glass-chip-field__values" role="list" aria-label="${`${label}, ${values.length} gewählt`}">
+            ${values.map((v) =>
+              html`<span class="glass-chip glass-badge glass-badge--tone ${tone}" role="listitem">
+                <span class="glass-chip__label"><span class="glass-chip__text">${v}</span></span>
+                <button class="glass-chip__remove" type="button" aria-label="${`Entfernen: ${v}`}" onclick="${(h) => remove(h, v)}">${icon(ICON.close)}</button>
+              </span>`.key(v),
+            )}
+            ${extra}
+          </div>
+          <input
+            class="glass-chip-field__input"
+            id="${id}"
+            type="${type}"
+            placeholder="${placeholder}"
+            aria-describedby="${`h-${id}`}"
+            value="${host[draftKey]}"
+            oninput="${(h, e) => {
+              h[draftKey] = e.target.value;
+            }}"
+            onkeydown="${(h, e) => chipKey(h, e, draftKey, values, add, remove)}"
+            onchange="${(h) => commitChip(h, draftKey, add)}"
+          />
+        </div>
+      </div>
+      <span class="glass-hint" id="${`h-${id}`}">${hint}</span>
+    </div>
+  `;
+}
+
+// ---- Blöcke -------------------------------------------------------------------
+
+function identBlock(host, f) {
+  const web = webExten(f);
+  const ddis = f.targetNumbers.filter((n) => n !== web);
+  return html`
+    <div class="vo-fields">
+      <div class="glass-input-group vo-span">
+        <label class="glass-label" for="f-name">Name</label>
+        <input class="glass-input" id="f-name" type="text" value="${f.name}" oninput="${onField("name")}" />
+      </div>
+      ${chipField(host, {
+        id: "f-ddi",
+        label: "Zielrufnummern (DDI)",
+        values: ddis,
+        tone: "vo-tone-primary",
+        draftKey: "ddiDraft",
+        add: addNumbers,
+        remove: removeNumber,
+        placeholder: "Nummer + Enter",
+        hint: "Enter übernimmt eine Nummer; in Prod E.164 (+49 …). Bei aktivem Web-Widget ergänzt der Server die interne Web-Durchwahl automatisch.",
+        extra:
+          web &&
+          html`<span class="glass-chip glass-badge glass-badge--tone vo-tone-web" role="listitem" title="Vom Server ergänzt">
+            <span class="glass-chip__label"><span class="glass-chip__text">Web ${web}</span></span>
+          </span>`,
+      })}
+      <div class="glass-input-group">
+        <span class="glass-label" id="l-mode">Modus</span>
+        <div class="glass-segmented glass-segmented--full" role="group" aria-labelledby="l-mode">
+          <button class="glass-segmented__item" type="button" aria-pressed="${f.mode === "agent" ? "true" : "false"}" onclick="${(h) => setField(h, "mode", "agent")}">Agent</button>
+          <button class="glass-segmented__item" type="button" aria-pressed="${f.mode === "passthrough" ? "true" : "false"}" onclick="${(h) => setField(h, "mode", "passthrough")}">Passthrough</button>
+        </div>
+      </div>
+      ${f.mode === "agent"
+        ? html`<div class="glass-input-group">
+            <label class="glass-label" for="f-path">Voice-Provider</label>
+            <select class="glass-select" id="f-path" onchange="${(h, e) => selectVoiceProvider(h, e.target.value)}">
+              ${opt("deepgram", "Deepgram Voice Agent", f.voiceProvider)}
+              ${opt("native", "Native (STT→LLM→TTS-Kaskade, Flux + Aura)", f.voiceProvider)}
+              ${opt("duplex", "Duplex — experimentell (Native + Gesprächsführung)", f.voiceProvider)}
+            </select>
+          </div>`
+        : html`<div class="glass-input-group">
+            <label class="glass-label" for="f-pass">Zielrufnummer (Passthrough)</label>
+            <input class="glass-input" id="f-pass" type="tel" placeholder="z. B. 101 oder +49 …" value="${f.passthroughTarget}" oninput="${onField("passthroughTarget")}" />
+          </div>`}
+      <div class="vo-span">${flag(f, "enabled", "Aktiv – der Agent nimmt Anrufe an")}</div>
+    </div>
+  `;
+}
+
+function greetBlock(host, f) {
+  const flux = isFluxModel(f.listenModel);
+  const eotLabel = f.eotThreshold !== "" && num(f.eotThreshold) !== undefined ? fmtDec(num(f.eotThreshold), 2) : "Standard";
+  return html`
+    <div class="vo-fields">
+      <div class="glass-input-group vo-span">
+        <label class="glass-label" for="f-greet">${f.greetingPrompt.trim() ? "Begrüßung (Rückfall)" : "Begrüßung"}</label>
+        <textarea class="glass-textarea" id="f-greet" rows="3" aria-describedby="h-greet" value="${f.greeting}" oninput="${onField("greeting")}"></textarea>
+        ${f.greetingPrompt.trim() &&
+        html`<span class="glass-hint" id="h-greet">Wird nur gesprochen, wenn die Erzeugung nach dem Begrüßungs-Prompt scheitert oder zu lange braucht.</span>`}
+      </div>
+      <div class="glass-input-group vo-span">
+        <label class="glass-label" for="f-gprompt">Begrüßungs-Prompt (optional)</label>
+        <textarea
+          class="glass-textarea"
+          id="f-gprompt"
+          rows="2"
+          placeholder="z. B. Begrüße mit der Tageszeit und nenne den Namen der Praxis."
+          aria-describedby="h-gprompt"
+          value="${f.greetingPrompt}"
+          oninput="${onField("greetingPrompt")}"
+        ></textarea>
+        <span class="glass-hint" id="h-gprompt">Ist er gesetzt, formuliert das Modell die Begrüßung bei jedem Anruf nach dieser Vorgabe – in der Sprache des Anrufers, noch während es klingelt.</span>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="f-annlang">Sprache der Ansagen</label>
+        <select class="glass-select" id="f-annlang" aria-describedby="h-annlang" onchange="${(h, e) => setField(h, "contentLanguage", e.target.value)}">
+          ${opt("", "Automatisch erkennen", f.contentLanguage)}
+          ${CONTENT_LANGUAGES.map((l) => opt(l.code, `${l.label} (${l.code})`, f.contentLanguage))}
+        </select>
+        <span class="glass-hint" id="h-annlang">In welcher Sprache Begrüßung und Ansagen geschrieben sind – die Ausgangssprache jeder Übersetzung. „Automatisch“ ermittelt sie beim Speichern.</span>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="f-lang">Sprache</label>
+        <input class="glass-input" id="f-lang" type="text" aria-describedby="h-lang" value="${f.language}" oninput="${onField("language")}" />
+        <span class="glass-hint" id="h-lang">z. B. de, en, multi</span>
+      </div>
+    </div>
+    <h3 class="vo-sub">Spracherkennung</h3>
+    <div class="vo-fields">
+      <div class="glass-input-group">
+        <label class="glass-label" for="f-stt">STT-Modell (listen.model)</label>
+        <select class="glass-select" id="f-stt" onchange="${(h, e) => setField(h, "listenModel", e.target.value)}">
+          ${opt("nova-3", "nova-3", f.listenModel)}
+          ${opt("flux-general-multi", "flux-general-multi (mehrsprachig, Turn-Detection)", f.listenModel)}
+          ${opt("flux-general-en", "flux-general-en (Englisch, Turn-Detection)", f.listenModel)}
+        </select>
+      </div>
+      ${flux &&
+      html`<div class="glass-input-group">
+          <label class="glass-label" for="f-eotms">End-of-Turn-Timeout (eot_timeout_ms)</label>
+          <input class="glass-input" id="f-eotms" type="number" min="500" step="100" placeholder="z. B. 3000" aria-describedby="h-eotms" value="${f.eotTimeoutMs}" oninput="${onField("eotTimeoutMs")}" />
+          <span class="glass-hint" id="h-eotms">Millisekunden; leer = Deepgram-Default</span>
+        </div>
+        <div class="glass-range-group vo-span">
+          <div class="glass-range-header">
+            <label class="glass-label" for="f-eot">End-of-Turn-Schwelle (eot_threshold)</label>
+            <span class="glass-range-value">${eotLabel}</span>
+          </div>
+          <input class="glass-range" id="f-eot" type="range" min="0.5" max="0.9" step="0.05" value="${f.eotThreshold || "0.7"}" oninput="${onField("eotThreshold")}" />
+        </div>`}
+      ${!flux && html`<p class="glass-hint vo-span">End-of-Turn-Schwelle und -Timeout gibt es nur bei den Flux-Modellen.</p>`}
+    </div>
+  `;
+}
+
+function promptBlock(host, f) {
+  return html`
+    <div class="glass-input-group glass-input-group--label-end">
+      <label class="glass-label" for="f-prompt">System-Prompt</label>
+      <span class="glass-input-group__label-end glass-input-group__counter" id="c-prompt">${fmtInt(f.prompt.length)} Zeichen</span>
+      <textarea class="glass-textarea vo-tall" id="f-prompt" aria-describedby="c-prompt h-prompt" value="${f.prompt}" oninput="${onField("prompt")}"></textarea>
+      <span class="glass-hint" id="h-prompt">Tool-Namen wie termin_buchen dürfen vorkommen; die Beschreibung der Tools liefert ihre Definition.</span>
+    </div>
+  `;
+}
+
+function voiceBlock(host, f, v) {
+  const { provider, rawModel, activeModel, activeVoice, modelVoices, voiceShort } = v;
+  let pathProviders = providersForPath(host.ttsProviders, f.voiceProvider);
+  // Ein gespeicherter Provider außerhalb des Pfads bleibt sichtbar, statt still zu wechseln.
+  if (provider && !pathProviders.includes(provider)) pathProviders = [...pathProviders, provider];
+  const res = provider && RESIDENCY[provider.residency];
+  const modelSel = provider && provider.models.some((m) => m.id === activeModel) ? activeModel : "";
+  const voiceSel = modelVoices.some((x) => x.id === activeVoice) ? activeVoice : "";
+  const speedLabel = f.speakSpeed !== "" && num(f.speakSpeed) !== undefined ? fmtDec(num(f.speakSpeed), 2) : "Standard";
+  const greeting = f.greeting.trim() || "Guten Tag! Wie kann ich Ihnen helfen?";
+  const sample = `Hörprobe mit ${voiceShort || v.short}: „${greeting.slice(0, 48)}${greeting.length > 48 ? " …" : ""}“`;
+  const notes = provider ? [provider.residencyNote, provider.costNote].filter(Boolean).join(" ") : "";
+  return html`
+    <div class="vo-fields">
+      <div class="glass-input-group vo-span">
+        <div class="vo-label-row">
+          <label class="glass-label" for="f-tts">TTS-Provider (speak.provider)</label>
+          ${res && html`<span class="glass-badge ${res[1]}">${res[0]}</span>`}
+        </div>
+        <select class="glass-select" id="f-tts" onchange="${(h, e) => selectProvider(h, e.target.value)}">
+          ${pathProviders.map((p) => opt(p.id, p.label, f.speakProvider))}
+        </select>
+        ${notes && html`<span class="glass-hint">${notes}</span>`}
+        ${provider &&
+        !provider.configured &&
+        html`<span class="glass-hint glass-hint--error">${provider.envKey} ist auf dem Server nicht gesetzt – Anrufe fallen mit Warnung auf die Deepgram-Stimme zurück.</span>`}
+        ${f.voiceProvider === "deepgram" &&
+        html`<span class="glass-hint">Der Deepgram-Voice-Agent reicht nur eigene Stimmen und ElevenLabs durch. Für Voxtral und die übrigen Engines den Voice-Provider auf „Native“ stellen.</span>`}
+      </div>
+      ${provider &&
+      html`<div class="glass-input-group">
+        <label class="glass-label" for="f-model">Modell (speak.model)</label>
+        <select class="glass-select" id="f-model" onchange="${(h, e) => setByProvider(h, "modelBy", e.target.value)}">
+          ${provider.modelFreeText && opt("", "— eigenes Modell —", modelSel)}
+          ${provider.models.map((m) => opt(m.id, m.label, modelSel))}
+        </select>
+      </div>`}
+      ${provider && modelVoices.length
+        ? html`<div class="glass-input-group">
+            <label class="glass-label" for="f-voice">Stimme (speak.voice)</label>
+            <select class="glass-select" id="f-voice" onchange="${(h, e) => setByProvider(h, "voiceBy", e.target.value)}">
+              ${(provider.voiceFreeText || !voiceSel) && opt("", provider.voiceFreeText ? "— eigene Stimm-ID —" : "Standardstimme", voiceSel)}
+              ${modelVoices.map((x) => opt(x.id, x.label, voiceSel))}
+            </select>
+          </div>`
+        : ""}
+      ${provider && !modelVoices.length && !provider.voiceFreeText
+        ? html`<div class="glass-input-group">
+            <label class="glass-label" for="f-voice">Stimme (speak.voice)</label>
+            <select class="glass-select" id="f-voice" disabled><option>Im Modell enthalten</option></select>
+          </div>`
+        : ""}
+      ${provider &&
+      provider.modelFreeText &&
+      html`<div class="glass-input-group">
+        <label class="glass-label" for="f-model-free">Eigene Modell-ID (optional)</label>
+        <input class="glass-input" id="f-model-free" type="text" placeholder="${provider.defaultModel}" aria-describedby="h-model-free" value="${rawModel}" oninput="${(h, e) => setByProvider(h, "modelBy", e.target.value)}" />
+        <span class="glass-hint" id="h-model-free">Überschreibt die Auswahl – der Katalog listet nur eine Auswahl.</span>
+      </div>`}
+      ${provider &&
+      provider.voiceFreeText &&
+      html`<div class="glass-input-group">
+        <label class="glass-label" for="f-voice-free">${modelVoices.length ? "Eigene/geklonte Stimm-ID" : "Stimm-ID (speak.voice)"}</label>
+        <input
+          class="glass-input"
+          id="f-voice-free"
+          type="text"
+          placeholder="${f.speakProvider === "eleven_labs" ? "z. B. 21m00Tcm4TlvDq8ikWAM" : "ID einer eigenen oder geklonten Stimme"}"
+          aria-describedby="h-voice-free"
+          value="${activeVoice}"
+          oninput="${(h, e) => setByProvider(h, "voiceBy", e.target.value)}"
+        />
+        <span class="glass-hint" id="h-voice-free">Der API-Key kommt aus der Server-Umgebung – nie aus der Datenbank.</span>
+      </div>`}
+      ${knobActive(provider, "speed") &&
+      html`<div class="glass-range-group vo-span">
+        <div class="glass-range-header">
+          <label class="glass-label" for="f-speed">Sprechtempo (0,7–1,2)</label>
+          <span class="glass-range-value">${speedLabel}</span>
+        </div>
+        <input class="glass-range" id="f-speed" type="range" min="0.7" max="1.2" step="0.05" value="${f.speakSpeed || "1"}" oninput="${onField("speakSpeed")}" />
+      </div>`}
+      ${knobActive(provider, "stability") &&
+      html`<div class="vo-span vo-row">
+        <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => openModal(h, "voice")}">Erweiterte Stimm-Einstellungen …</button>
+        <span class="vo-note">${voiceSettingsSummary(f)}</span>
+      </div>`}
+      <div class="vo-span vo-row">
+        <button
+          class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto"
+          type="button"
+          disabled="${host.preview === "loading"}"
+          onclick="${playPreview}"
+        >
+          ${icon(host.preview === "playing" ? ICON.pause : ICON.play)}${host.preview === "loading" ? "Lädt …" : host.preview === "playing" ? "Stopp" : "Hörprobe"}
+        </button>
+        <span class="vo-note">${sample}</span>
+      </div>
+    </div>
+    <h3 class="vo-sub">Hintergrundatmosphäre</h3>
+    <div class="vo-stack">
+      ${flag(f, "ambienceEnabled", "Hintergrundatmosphäre (Ambience)")}
+      ${f.ambienceEnabled &&
+      html`<div class="vo-fields">
+        <div class="glass-input-group">
+          <label class="glass-label" for="f-amb">Preset</label>
+          <select class="glass-select" id="f-amb" onchange="${(h, e) => setField(h, "ambiencePreset", e.target.value)}">
+            ${(host.ambiencePresets || FALLBACK_AMBIENCE).map((p) => opt(p.id, p.label, f.ambiencePreset))}
+          </select>
+        </div>
+        <div class="glass-range-group">
+          <div class="glass-range-header">
+            <label class="glass-label" for="f-ambvol">Lautstärke (%)</label>
+            <span class="glass-range-value">${f.ambienceVolume} %</span>
+          </div>
+          <input class="glass-range" id="f-ambvol" type="range" min="0" max="100" step="5" value="${f.ambienceVolume}" oninput="${onField("ambienceVolume")}" />
+        </div>
+        <p class="glass-hint vo-span">Leise Dauerschleife, die der Anrufer das ganze Gespräch über hört. Landet mit in der Aufnahme; pausiert bei der Übergabe an einen Menschen.</p>
+      </div>`}
+    </div>
+  `;
+}
+
+function annBlock(host, f) {
+  const seg = host.annSeg;
+  const segBtn = (key, label) =>
+    html`<button class="glass-segmented__item" type="button" aria-pressed="${seg === key ? "true" : "false"}" onclick="${(h) => {
+      h.annSeg = key;
+    }}">${label}</button>`;
+  const t = host.translations;
+  const langs = (t && t.languages) || [];
+  return html`
+    <div class="vo-stack">
+      <div class="glass-segmented glass-segmented--full" role="group" aria-label="Art der Ansage">
+        ${segBtn("filler", "Wartezeit")}${segBtn("idle", "Stille")}${segBtn("xfer", "Weiterleitung")}
+      </div>
+      ${seg === "filler" &&
+      html`<div class="vo-fields">
+        <div class="vo-span">${flag(f, "fillersEnabled", "Filler-Ansagen bei Tool-Wartezeiten (nur native)")}</div>
+        <div class="glass-input-group">
+          <label class="glass-label" for="f-fdelay">Verzögerung bis zur Ansage (ms)</label>
+          <input class="glass-input" id="f-fdelay" type="number" min="0" step="100" value="${f.fillersDelayMs}" oninput="${onField("fillersDelayMs")}" />
+        </div>
+        <div class="glass-input-group vo-span">
+          <label class="glass-label" for="f-fillers">Filler-Ansagen (eine pro Zeile)</label>
+          <textarea class="glass-textarea" id="f-fillers" rows="3" placeholder="Einen Moment bitte." aria-describedby="h-fillers" value="${f.fillersPhrases}" oninput="${onField("fillersPhrases")}"></textarea>
+          <span class="glass-hint" id="h-fillers">Kurze Ansage, wenn ein langsames Tool sonst zu Stille führt – rotierend aus dem Pool. Nur in der Standardsprache pflegen; die Übersetzung passiert zur Laufzeit.</span>
+        </div>
+      </div>`}
+      ${seg === "idle" &&
+      html`<div class="vo-fields">
+        <div class="vo-span">${flag(f, "idleEnabled", "Nachfassen, wenn der Anrufer schweigt")}</div>
+        <div class="glass-input-group">
+          <label class="glass-label" for="f-silms">Stille bis zur ersten Ansage (ms)</label>
+          <input class="glass-input" id="f-silms" type="number" min="3000" max="60000" step="500" aria-describedby="h-silms" value="${f.idleTimeoutMs}" oninput="${onField("idleTimeoutMs")}" />
+          <span class="glass-hint" id="h-silms">3000–60000; spätere Stufen warten automatisch länger</span>
+        </div>
+        <div class="glass-input-group">
+          <label class="glass-label" for="f-silcount">Ansagen pro Stille-Phase</label>
+          <input class="glass-input" id="f-silcount" type="number" min="1" max="5" aria-describedby="h-silcount" value="${f.idleMaxPrompts}" oninput="${onField("idleMaxPrompts")}" />
+          <span class="glass-hint" id="h-silcount">1–5; spricht der Anrufer, beginnt die Leiter von vorn</span>
+        </div>
+        <div class="glass-input-group vo-span">
+          <label class="glass-label" for="f-sils">Stille-Ansagen (eine pro Zeile = Eskalationsstufe)</label>
+          <textarea class="glass-textarea" id="f-sils" rows="3" placeholder="Sind Sie noch da?" aria-describedby="h-sils" value="${f.idlePhrases}" oninput="${onField("idlePhrases")}"></textarea>
+          <span class="glass-hint" id="h-sils">Zeile 1 ist die erste, sanfte Nachfrage, Zeile 2 die nächste Stufe. Schweigt während einer Tool-Wartezeit oder Weiterleitung; die Übersetzung passiert zur Laufzeit.</span>
+        </div>
+        <div class="vo-span">${flag(f, "idleHangupAfter", "Nach der letzten Ansage auflegen")}</div>
+        <div class="glass-input-group vo-span">
+          <label class="glass-label" for="f-bye">Abschiedsansage vor dem Auflegen</label>
+          <input class="glass-input" id="f-bye" type="text" placeholder="Ich melde mich dann ab. Rufen Sie gern noch einmal an." aria-describedby="h-bye" value="${f.idleHangupAnnouncement}" oninput="${onField("idleHangupAnnouncement")}" />
+          <span class="glass-hint" id="h-bye">Leer = Standardtext; wird zu Ende gesprochen, bevor die Leitung fällt. Beendet liegengelassene Anrufe statt sie offen zu halten.</span>
+        </div>
+      </div>`}
+      ${seg === "xfer" &&
+      html`<div class="glass-input-group">
+        <label class="glass-label" for="f-xfail">Ansage bei fehlgeschlagener Weiterleitung</label>
+        <textarea
+          class="glass-textarea"
+          id="f-xfail"
+          rows="2"
+          placeholder="Ich konnte leider niemanden erreichen. Wir machen zusammen weiter."
+          aria-describedby="h-xfail"
+          value="${f.transferFailedAnnouncement}"
+          oninput="${onField("transferFailedAnnouncement")}"
+        ></textarea>
+        <span class="glass-hint" id="h-xfail">Leer lassen für den Standardtext. Bei mehrsprachigen Agenten (STT „multi“) automatisch in die Sprache des Anrufers übersetzt.</span>
+      </div>`}
+    </div>
+    <h3 class="vo-sub">Übersetzungen</h3>
+    <div class="vo-row">
+      ${!host.agentId
+        ? html`<span class="vo-note">Verfügbar, sobald der Agent gespeichert ist.</span>`
+        : !t
+          ? html`<span class="vo-note">${host.translationsError ? "Nicht geladen" : "Lädt …"}</span>`
+          : !langs.length
+            ? html`<span class="vo-note">Noch keine – sie entstehen beim ersten fremdsprachigen Anruf oder vorab per „Sprache anlegen“.</span>`
+            : langs.map((l) =>
+                staleOf(l)
+                  ? html`<span class="glass-badge glass-badge--warning">${l.lang.toUpperCase()} · ${staleOf(l)} offen</span>`
+                  : html`<span class="glass-badge glass-badge--success">${l.lang.toUpperCase()} aktuell</span>`,
+              )}
+      <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--auto" type="button" disabled="${!host.agentId}" onclick="${openTranslations}">Übersetzte Ansagen ansehen …</button>
+    </div>
+  `;
+}
+
+function toolsBlock(host, f) {
+  return html`
+    <div class="vo-stack">
+      ${(host.builtins || FALLBACK_BUILTINS).map((b) =>
+        toggle(toolLabel(b), f.tools.indexOf(b.name) !== -1, (h, e) => toggleBuiltinTool(h, b.name, e.target.checked)),
+      )}
+      ${flag(f, "useTransferCallerId", "Anrufer-Nr. bei externem Transfer (CLIP no screening)")}
+    </div>
+    <h3 class="vo-sub">Eigene HTTP-Tools</h3>
+    <div class="glass-list">
+      ${f.customTools.map(
+        (t, i) => html`<button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => openToolEditor(h, i)}">
+          <span class="glass-list__leading">${icon(ICON.link)}</span>
+          <span class="glass-list__content">
+            <span class="glass-list__title">${t.name}${t.enabled === false ? " (inaktiv)" : ""}</span>
+            <span class="glass-list__subtitle">${(t.endpoint && t.endpoint.method) || "POST"} ${(t.endpoint && t.endpoint.url) || ""}</span>
+          </span>
+        </button>`,
+      )}
+      ${!f.customTools.length &&
+      html`<div class="glass-list__item"><span class="glass-list__content"><span class="glass-list__subtitle">Noch keine eigenen Tools.</span></span></div>`}
+    </div>
+    <div class="vo-row vo-row--after">
+      <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => openToolEditor(h, -1)}">${icon(ICON.plus)}Tool</button>
+    </div>
+    <h3 class="vo-sub">MCP-Server (Tool-Quellen)</h3>
+    <div class="glass-list">
+      ${f.mcpServers.map(
+        (s, i) => html`<button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => openMcpEditor(h, i)}">
+          <span class="glass-list__leading">${icon(ICON.server)}</span>
+          <span class="glass-list__content">
+            <span class="glass-list__title">${s.name}${s.enabled === false ? " (inaktiv)" : ""}</span>
+            <span class="glass-list__subtitle">${s.url || ""}${s.toolFilter && s.toolFilter.length ? ` · Filter: ${s.toolFilter.join(", ")}` : ""}</span>
+          </span>
+        </button>`,
+      )}
+      ${!f.mcpServers.length &&
+      html`<div class="glass-list__item"><span class="glass-list__content"><span class="glass-list__subtitle">Kein MCP-Server verbunden.</span></span></div>`}
+    </div>
+    <div class="vo-row vo-row--after">
+      <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => openMcpEditor(h, -1)}">${icon(ICON.plus)}Server</button>
+    </div>
+  `;
+}
+
+function widgetBlock(host, f) {
+  const key = f._widget && f._widget.key;
+  const exten = (f._widget && f._widget.exten) || "";
+  return html`
+    <div class="vo-stack">
+      ${flag(f, "widgetEnabled", "Web-Widget (einbettbares Browser-Softphone)")}
+      ${f.widgetEnabled &&
+      html`<div class="vo-fields">
+        <div class="glass-input-group">
+          <label class="glass-label" for="f-webext">Interne Web-Durchwahl</label>
+          <input class="glass-input" id="f-webext" type="text" inputmode="numeric" readonly placeholder="Vergibt der Server beim Speichern" aria-describedby="h-webext" value="${exten}" />
+          <span class="glass-hint" id="h-webext">Automatisch verwaltet – dorthin routet der Web-Anruf.</span>
+        </div>
+        <div class="glass-input-group">
+          <span class="glass-label">Anzeige</span>
+          ${flag(f, "widgetShowTranscript", "Live-Transkript im Widget anzeigen")}
+        </div>
+        ${chipField(host, {
+          id: "f-org",
+          label: "Erlaubte Websites",
+          values: f.widgetOrigins,
+          tone: "vo-tone-teal",
+          draftKey: "orgDraft",
+          add: addOrigins,
+          remove: removeOrigin,
+          placeholder: "https://kunde.de + Enter",
+          type: "url",
+          hint: "Eine Origin je Chip; nur diese Seiten dürfen das Widget laden (die eigene Domain ist immer erlaubt). https://*.kunde.de deckt Unterdomänen ab, nicht die Domain selbst.",
+        })}
+        ${key
+          ? html`<figure class="glass-code glass-code--inline vo-span">
+                <figcaption class="glass-code__caption">Widget-Key (server-verwaltet)</figcaption>
+                <button class="glass-code__copy" type="button" aria-label="Kopieren: Widget-Key" onclick="${() => copyText(key, "Widget-Key kopiert")}">${icon(ICON.copy)}</button>
+                <pre class="glass-code__pre">${key}</pre>
+              </figure>
+              <figure class="glass-code glass-code--wrap vo-span">
+                <figcaption class="glass-code__caption">Embed-Snippet</figcaption>
+                <button class="glass-code__copy" type="button" aria-label="Kopieren: Embed-Snippet" onclick="${() => copyText(widgetSnippet(key), "Embed-Snippet kopiert")}">${icon(ICON.copy)}</button>
+                <pre class="glass-code__pre">${widgetSnippet(key)}</pre>
+              </figure>
+              <div class="vo-span vo-row">
+                <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${() => openDemo(key)}">${icon(ICON.external)}Demo öffnen</button>
+                <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--auto" type="button" onclick="${rotateWidgetKey}">${icon(ICON.rotate)}Schlüssel rotieren</button>
+              </div>`
+          : html`<p class="glass-hint vo-span">Der Widget-Key entsteht beim Speichern – danach erscheinen hier Embed-Snippet und Demo.</p>`}
+      </div>`}
+    </div>
+  `;
+}
+
+function memBlock(host, f) {
+  return html`
+    <div class="vo-stack">
+      ${flag(f, "callerMemoryLanguage", "Sprache des Anrufers merken")}
+      <p class="glass-hint">Gespeichert wird nur ein pseudonymisierter Hash der Rufnummer mit der zuletzt gesprochenen Sprache; der Eintrag läuft ab. Beim nächsten Anruf beginnt der Agent direkt in dieser Sprache.</p>
+      ${flag(f, "summaryEnabled", "Post-Call-Summary")}
+      ${flag(f, "recordingEnabled", "Gespräch aufzeichnen")}
+      <p class="glass-hint">
+        ${f.recordingEnabled
+          ? "Zusammenfassung und Aufnahme erscheinen im Anrufdetail."
+          : "Ohne Aufnahme entsteht kein Mitschnitt. Im Passthrough-Modus entfällt damit auch das Transkript – es wird dort aus der Aufnahme erzeugt."}
+      </p>
+    </div>
+  `;
+}
+
+const BLOCK_VIEWS = {
+  ident: identBlock,
+  greet: greetBlock,
+  prompt: promptBlock,
+  voice: voiceBlock,
+  ann: annBlock,
+  tools: toolsBlock,
+  widget: widgetBlock,
+  mem: memBlock,
+};
+
+/** Kurzfassung je Block (Navigation und Akkordeon). */
+function summaries(host, f, v) {
+  const web = webExten(f);
+  const numbers = [...f.targetNumbers.filter((n) => n !== web), ...(web ? [`Web ${web}`] : [])].join(" · ") || "Keine Nummer";
+  const origins = f.widgetOrigins.length;
+  return {
+    ident: f.mode === "passthrough" ? `Passthrough · ${numbers}` : numbers,
+    greet: `Sprache ${f.language || "–"} · Ansagen ${f.contentLanguage ? langLabel(f.contentLanguage) : "automatisch"}`,
+    prompt: `${fmtInt(f.prompt.length)} Zeichen`,
+    voice: v.voiceShort ? `${v.short} · ${v.voiceShort}` : v.short,
+    ann: `${f.fillersEnabled ? "Wartezeit an" : "Wartezeit aus"} · ${
+      f.idleEnabled ? `Stille nach ${Math.round((num(f.idleTimeoutMs) || 0) / 1000)} s` : "Stille aus"
+    }`,
+    tools: `${f.tools.length} eingebaut · ${f.customTools.length} HTTP · ${f.mcpServers.length} MCP`,
+    widget: f.widgetEnabled ? `Aktiv · ${origins} ${origins === 1 ? "Website" : "Websites"}` : "Aus",
+    mem: `${f.callerMemoryLanguage ? "Sprache merken" : "Sprache nicht merken"} · ${f.recordingEnabled ? "Aufnahme an" : "Aufnahme aus"}`,
+  };
+}
+
+function block(host, def, sum, f, v) {
+  const [key, , , lead, title, aria] = def;
+  const desk = host.layout.desk;
+  const open = desk ? host.block === key : !!host.openMap[key];
+  const cls = desk ? (open ? "is-open" : "vo-blk--off") : open ? "is-open" : "";
+  return html`
+    <section class="glass-accordion__item vo-blk ${cls}" aria-label="${aria}">
+      ${!desk &&
+      html`<h2 class="vo-acc-h">
+        <button class="glass-accordion__trigger" type="button" aria-expanded="${open ? "true" : "false"}" onclick="${(h) => toggleBlock(h, key)}">
+          <span>${title}</span>
+          <span class="glass-accordion__summary">${sum}</span>
+          <span class="glass-accordion__trigger-icon">${icon(ICON.chevronDown)}</span>
+        </button>
+      </h2>`}
+      ${open &&
+      html`<div class="glass-accordion__content"><div class="glass-accordion__body">
+        ${desk && html`<header class="vo-blk__head"><h2 class="vo-blk__title">${title}</h2><p class="vo-blk__lead">${lead}</p></header>`}
+        ${BLOCK_VIEWS[key](host, f, v)}
+      </div></div>`}
+    </section>
+  `.key(key);
+}
+
+function secnav(host, sums) {
+  return html`
+    <nav class="vo-secnav" aria-label="Blöcke des Agenten">
+      <div class="glass-list glass-list--bare">
+        ${BLOCKS.map(([key, title, ic]) => {
+          const cur = host.block === key;
+          return html`<button
+            class="glass-list__item glass-list__item--interactive ${cur ? "is-selected" : ""}"
+            type="button"
+            aria-current="${cur ? "true" : null}"
+            onclick="${(h) => showBlock(h, key)}"
+          >
+            <span class="glass-list__leading">${icon(ic)}</span>
+            <span class="glass-list__content">
+              <span class="glass-list__title">${title}</span>
+              <span class="glass-list__subtitle">${sums[key]}</span>
+            </span>
+          </button>`.key(key);
+        })}
+      </div>
+    </nav>
+  `;
+}
+
+// ---- Kopf, Agentenleiste, Überblick ---------------------------------------------------
+
+function railNav(host) {
+  return html`
+    <nav class="glass-split__nav" aria-label="Agents">
+      <div class="glass-split__list">
+        <div class="glass-list glass-list--bare">
+          ${(host.agents || []).map((a) => {
+            const cur = a._id === host.agentId;
+            return html`<button
+              class="glass-list__item glass-list__item--interactive ${cur ? "is-selected" : ""}"
+              type="button"
+              aria-current="${cur ? "true" : null}"
+              onclick="${(h) => pickAgent(h, a._id)}"
+            >
+              <span class="glass-list__leading"><span class="vo-agicon">${icon(a.mode === "passthrough" ? ICON.pass : ICON.agent)}</span></span>
+              <span class="glass-list__content">
+                <span class="glass-list__title">${a.name || "Ohne Namen"}</span>
+                <span class="glass-list__subtitle">${railSubtitle(a, host.ttsProviders)}</span>
+              </span>
+            </button>`.key(a._id);
+          })}
+        </div>
+      </div>
+      <div class="glass-split__foot">
+        <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => leave(h, () => navigate(h, "agents"))}">Alle Agents als Karten</button>
+      </div>
+    </nav>
+  `;
+}
+
+function railPane(host) {
+  return html`
+    <div class="glass-split__pane glass-split__rail">
+      <div class="glass-split__head">
+        <span class="vo-grow vo-panel__t">Agents</span>
+        <span class="glass-badge">${(host.agents || []).length}</span>
+        <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--icon" type="button" aria-label="Neuer Agent" onclick="${(h) => leave(h, () => navigate(h, "agent-new"))}">${icon(ICON.plus)}</button>
+      </div>
+      ${railNav(host)}
+    </div>
+  `;
+}
+
+function railButton(host) {
+  return html`
+    <div class="glass-popover-anchor">
+      <button class="glass-split__railbutton" type="button" aria-haspopup="true" aria-expanded="${host.railPop ? "true" : "false"}" aria-label="Agent wechseln" onclick="${toggleRailPop}">
+        ${icon(ICON.list, "glass-split__railbutton-icon")}
+        <span class="glass-split__railbutton-label">Agents</span>
+        ${icon(ICON.chevronDown, "glass-split__railbutton-chevron")}
+      </button>
+      ${host.railPop && html`<div class="glass-popover is-open vo-pop vo-railpop">${railNav(host)}</div>`}
+    </div>
+  `;
+}
+
+function menu(host) {
+  const open = host.menuOpen;
+  const item = (ic, label, onclick, trailing = "") =>
+    html`<button class="glass-menu__item" type="button" role="menuitem" onclick="${onclick}">
+      <span class="glass-menu__icon">${icon(ic)}</span>
+      <span class="glass-menu__label">${label}</span>
+      ${trailing && html`<span class="glass-menu__trailing">${trailing}</span>`}
+    </button>`;
+  return html`
+    <div class="vo-menu-anchor">
+      <button
+        class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--icon"
+        type="button"
+        data-menu-btn
+        aria-haspopup="menu"
+        aria-expanded="${open ? "true" : "false"}"
+        aria-label="Weitere Aktionen"
+        onclick="${toggleMenu}"
+      >${icon(ICON.more)}</button>
+      ${open &&
+      html`<div class="glass-menu vo-menu" role="menu" aria-label="Weitere Aktionen" onkeydown="${(h, e) => menuKeys(e)}">
+        ${item(ICON.copy, "Klonen", cloneAgent)}
+        ${item(ICON.globe, "Übersetzte Ansagen", openTranslations, translationTrailing(host.translations))}
+        ${item(ICON.mic, "Testanruf im Browser", testCall)}
+        <hr class="glass-menu__separator" />
+        <button class="glass-menu__item glass-menu__item--danger" type="button" role="menuitem" onclick="${deleteAgent}">
+          <span class="glass-menu__icon">${icon(ICON.trash)}</span>
+          <span class="glass-menu__label">Löschen …</span>
+        </button>
+      </div>`}
+    </div>
+  `;
+}
+
+function overviewOpen(host) {
+  return host.layout.asideColumn ? host.asideOpen : host.ovSheet;
+}
+
+function head(host) {
+  const { layout, form: f, agentId, meta } = host;
+  const name = f ? f.name.trim() || (agentId ? "Ohne Namen" : "Neuer Agent") : agentId ? "Agent" : "Neuer Agent";
+  const [modeLabel, modeCls] = modeOf(f ? f.mode : "agent");
+  return html`
+    <div class="glass-split__head vo-head">
+      ${!layout.wide && !layout.phone && railButton(host)}
+      <div class="vo-head__titles">
+        ${layout.phone &&
+        html`<button class="vo-back" type="button" onclick="${(h) => leave(h, () => navigate(h, "agents"))}">${icon(ICON.back)}Agents</button>`}
+        <h1 class="vo-h1">${name}</h1>
+        ${f &&
+        html`<div class="vo-head__meta">
+          <span class="glass-badge ${modeCls}">${modeLabel}</span>
+          ${!f.enabled && html`<span class="glass-badge">Inaktiv</span>`}
+          <span class="glass-badge">${pathLabel(f.mode, f.voiceProvider)}</span>
+          ${meta &&
+          meta.externalRef &&
+          html`<span class="glass-badge" title="${`Kennung des anlegenden Systems: ${meta.externalRef}`}">${meta.externalRef}</span>`}
+        </div>`}
+      </div>
+      <div class="vo-head__actions">
+        ${agentId &&
+        html`<button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" aria-pressed="${overviewOpen(host) ? "true" : "false"}" onclick="${toggleOverview}">${icon(ICON.sidebar)}Überblick</button>`}
+        <button class="glass-btn glass-btn--primary glass-btn--sm glass-btn--auto" type="button" disabled="${!f || host.busy}" onclick="${save}">${host.busy ? "Speichert …" : "Speichern"}</button>
+        ${agentId && f && menu(host)}
+      </div>
+    </div>
+  `;
+}
+
+function foot(host) {
+  const at = host.meta && host.meta.updatedAt;
+  const saved = !host.agentId
+    ? "Noch nicht gespeichert"
+    : at
+      ? `Zuletzt gespeichert: ${whenLabel(at).replace(/^(Heute|Gestern)/, (m) => m.toLowerCase())}`
+      : "";
+  return html`
+    <div class="glass-split__foot vo-foot">
+      <span>${isDirty(host) ? "Ungespeicherte Änderungen" : saved}</span>
+      ${host.agentId && html`<span>Agent-ID ${host.agentId}</span>`}
+    </div>
+  `;
+}
+
+function overview(host, f, v) {
+  const { layout } = host;
+  const col = layout.asideColumn;
+  const outer = col
+    ? "glass-split__pane glass-split__aside"
+    : layout.phone
+      ? "glass-sheet-overlay glass-sheet-overlay--contained vo-float is-active"
+      : "glass-sheet-overlay glass-sheet-overlay--end glass-sheet-overlay--modeless glass-sheet-overlay--contained glass-split__sheet is-active";
+  const row = host.stats && host.stats.agents ? host.stats.agents[host.agentId] : undefined;
+  const daily = dailyOf(host.stats, host.agentId);
+  const sum = daily.reduce((x, y) => x + y, 0);
+  const pct = row && row.answeredPct != null ? row.answeredPct : null;
+  const range = host.stats ? host.stats.range : "letzte 7 Tage";
+  const pseudo = { mode: f.mode, speak: { provider: f.speakProvider, model: v.activeModel, voice: v.activeVoice } };
+  const recent = host.recent;
+  return html`
+    <section class="${outer}" role="${col ? "region" : "dialog"}" aria-label="Überblick" onclick="${(h, e) => {
+      if (!col && e.target === e.currentTarget) closeOverview(h);
+    }}">
+      <div class="${col ? "vo-contents" : "glass-sheet"}">
+        ${!col && html`<div class="glass-sheet__grip" aria-hidden="true"></div>`}
+        <div class="${col ? "glass-split__head glass-sheet__head" : "glass-sheet__head"}">
+          <div class="glass-sheet__heading">
+            <span class="glass-sheet__eyebrow">Überblick</span>
+            <h2 class="glass-sheet__title">${f.name.trim() || "Ohne Namen"}</h2>
+          </div>
+          <button class="glass-sheet__close" type="button" aria-label="Überblick schließen" onclick="${closeOverview}">${icon(ICON.close)}</button>
+        </div>
+        <div class="${col ? "glass-split__body" : "glass-sheet__body"}">
+          <div class="vo-sheet-body">
+            <div class="vo-row">
+              <span class="glass-badge">${f.mode === "passthrough" ? `→ ${f.passthroughTarget || "–"}` : voiceLine(pseudo, host.ttsProviders)}</span>
+              ${f.language && html`<span class="glass-badge">${langLabel(f.language)}</span>`}
+              ${f.widgetEnabled && html`<span class="glass-badge glass-badge--primary">Web-Widget</span>`}
+            </div>
+            <section>
+              <h3 class="vo-h3">Letzte 7 Tage</h3>
+              <div class="vo-tile__foot">
+                <div class="glass-figure-line">
+                  <span class="glass-figure-line__value">${fmtInt(sum)}</span>
+                  <span class="glass-figure-line__label">${sum === 1 ? "Anruf" : "Anrufe"}</span>
+                </div>
+                ${columnsView(daily, `Anrufe pro Tag, ${range}: ${daily.join(", ")}`)}
+              </div>
+            </section>
+            <section class="vo-stack">
+              <div class="glass-figure-line glass-figure-line--split">
+                <span class="glass-figure-line__value">${pct == null ? "–" : `${pct} %`}</span>
+                <span class="glass-figure-line__label">Angenommen</span>
+              </div>
+              <div class="glass-meter glass-meter--success" role="meter" aria-label="Angenommene Anrufe" aria-valuenow="${pct == null ? 0 : pct}" aria-valuemin="0" aria-valuemax="100">
+                <div class="glass-meter__fill" style="${{ width: `${pct == null ? 0 : pct}%` }}"></div>
+              </div>
+              <div class="glass-figure-line glass-figure-line--split">
+                <span class="glass-figure-line__value">${fmtSec2(row && row.firstAvgMs)}</span>
+                <span class="glass-figure-line__label">Ø Erste Antwort</span>
+              </div>
+              <div class="glass-figure-line glass-figure-line--split">
+                <span class="glass-figure-line__value">${fmtSec2(row && row.latencyAvgMs)}</span>
+                <span class="glass-figure-line__label">Ø Antwortzeit</span>
+              </div>
+            </section>
+            <section>
+              <h3 class="vo-h3">Letzte Anrufe</h3>
+              <div class="glass-list glass-list--bare">
+                ${(recent || []).map((r) => {
+                  const [stLabel, stCls] = statusOf(r);
+                  return html`<button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => leave(h, () => navigate(h, "request", r._id))}">
+                    <span class="glass-list__content">
+                      <span class="glass-list__title">${callerLabel(r)}</span>
+                      <span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${fmtCallDuration(r)}</span>
+                    </span>
+                    <span class="glass-list__trailing"><span class="glass-badge ${stCls}">${stLabel}</span></span>
+                  </button>`.key(r._id);
+                })}
+                ${recent && !recent.length && html`<p class="vo-note">Noch keine Anrufe.</p>`}
+                ${!recent && html`<p class="vo-note">Lädt …</p>`}
+              </div>
+            </section>
+          </div>
+        </div>
+        <div class="${col ? "glass-split__foot" : "glass-sheet__actions"}">
+          <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${testCall}">${icon(ICON.mic)}Testanruf im Browser</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+// ---- Dialoge (Darstellung) ------------------------------------------------------
+
+function modalShell(title, body, actions) {
+  return html`
+    <dialog
+      class="glass-modal-overlay vo-modal"
+      aria-labelledby="m-title"
+      oncancel="${(h, e) => {
+        e.preventDefault();
+        closeModal(h);
+      }}"
+      onpointerdown="${(h, e) => {
+        h._downOnBackdrop = e.target === e.currentTarget;
+      }}"
+      onclick="${(h, e) => {
+        if (e.target === e.currentTarget && h._downOnBackdrop) closeModal(h);
+      }}"
+    >
+      <div class="glass-modal">
+        <div class="glass-modal__header"><h2 class="glass-modal__title" id="m-title">${title}</h2></div>
+        <div class="glass-modal__body vo-modal__body">${body}</div>
+        <div class="glass-modal__footer">${actions}</div>
+      </div>
+    </dialog>
+  `;
+}
+
+function headerRows(rows, set, remove, add, placeholder) {
+  return html`
+    <div class="vo-stack vo-stack--tight">
+      <span class="glass-label">HTTP-Header – Werte dürfen \${ENV:NAME} enthalten (Secret aus der Server-Umgebung)</span>
+      ${rows.map(
+        (row, i) => html`<div class="vo-hdr-row">
+          <input class="glass-input" type="text" placeholder="authorization" aria-label="${`Header ${i + 1}: Name`}" value="${row.k}" oninput="${(h, e) => set(h, i, "k", e.target.value)}" />
+          <input class="glass-input" type="text" placeholder="${placeholder}" aria-label="${`Header ${i + 1}: Wert`}" value="${row.v}" oninput="${(h, e) => set(h, i, "v", e.target.value)}" />
+          <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--icon" type="button" aria-label="Header entfernen" onclick="${(h) => remove(h, i)}">${icon(ICON.close)}</button>
+        </div>`,
+      )}
+      <div class="vo-row">
+        <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${add}">${icon(ICON.plus)}Header</button>
+      </div>
+    </div>
+  `;
+}
+
+function toolModal(host) {
+  const d = host.toolDraft;
+  const editing = host.toolEditIndex >= 0;
+  const setHeader = (h, i, k, value) => setDraft(h, "headers", h.toolDraft.headers.map((r, j) => (j === i ? { ...r, [k]: value } : r)));
+  return modalShell(
+    editing ? "HTTP-Tool bearbeiten" : "Neues HTTP-Tool",
+    html`
+      ${host.toolError && html`<div class="glass-hint glass-hint--error" role="alert">${host.toolError}</div>`}
+      <div class="glass-hint">Fachliche Funktionen (CRM-Abfrage, Termine …) als externer HTTP-Endpoint – Kontrakt siehe docs/tools.md.</div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="t-name">Name</label>
+        <input class="glass-input" id="t-name" type="text" placeholder="crm_lookup" aria-describedby="h-t-name" value="${d.name}" oninput="${(h, e) => setDraft(h, "name", e.target.value)}" />
+        <span class="glass-hint" id="h-t-name">a–z, 0–9, _ – unter diesem Namen ruft das LLM das Tool auf</span>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="t-desc">Beschreibung</label>
+        <input class="glass-input" id="t-desc" type="text" aria-describedby="h-t-desc" value="${d.description}" oninput="${(h, e) => setDraft(h, "description", e.target.value)}" />
+        <span class="glass-hint" id="h-t-desc">Wann soll das LLM dieses Tool nutzen?</span>
+      </div>
+      <div class="vo-fields">
+        <div class="glass-input-group">
+          <label class="glass-label" for="t-method">Methode</label>
+          <select class="glass-select" id="t-method" onchange="${(h, e) => setDraft(h, "method", e.target.value)}">
+            ${opt("POST", "POST (JSON-Envelope)", d.method)}
+            ${opt("GET", "GET (Query-Parameter)", d.method)}
+          </select>
+        </div>
+        <div class="glass-input-group">
+          <label class="glass-label" for="t-timeout">Timeout (ms)</label>
+          <input class="glass-input" id="t-timeout" type="number" min="500" max="30000" step="100" aria-describedby="h-t-timeout" value="${d.timeoutMs}" oninput="${(h, e) => setDraft(h, "timeoutMs", e.target.value)}" />
+          <span class="glass-hint" id="h-t-timeout">500–30000; während des Aufrufs herrscht Stille</span>
+        </div>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="t-url">Endpoint-URL</label>
+        <input class="glass-input" id="t-url" type="url" placeholder="https://api.example.com/voice-tools/crm-lookup" value="${d.url}" oninput="${(h, e) => setDraft(h, "url", e.target.value)}" />
+      </div>
+      ${headerRows(
+        d.headers,
+        setHeader,
+        (h, i) => setDraft(h, "headers", h.toolDraft.headers.filter((_, j) => j !== i)),
+        (h) => setDraft(h, "headers", [...h.toolDraft.headers, { k: "", v: "" }]),
+        "Bearer ${ENV:CRM_API_KEY}",
+      )}
+      <div class="glass-input-group">
+        <label class="glass-label" for="t-params">Parameters (JSON-Schema der Argumente)</label>
+        <textarea class="glass-textarea vo-mono" id="t-params" rows="6" spellcheck="false" value="${d.parametersText}" oninput="${(h, e) => setDraft(h, "parametersText", e.target.value)}"></textarea>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="t-filler">Filler-Ansage (optional, nur native)</label>
+        <input class="glass-input" id="t-filler" type="text" placeholder="Ich werfe einen Blick in den Kalender …" aria-describedby="h-t-filler" value="${d.fillerPhrase}" oninput="${(h, e) => setDraft(h, "fillerPhrase", e.target.value)}" />
+        <span class="glass-hint" id="h-t-filler">Wird gesprochen, wenn dieses Tool länger braucht; zur Laufzeit übersetzt. Leer = allgemeiner Filler-Pool.</span>
+      </div>
+      ${toggle("Aktiv", d.enabled, (h, e) => setDraft(h, "enabled", e.target.checked))}
+    `,
+    html`
+      ${editing && html`<button class="glass-modal__action glass-modal__action--danger" type="button" onclick="${removeCustomTool}">Entfernen</button>`}
+      <button class="glass-modal__action" type="button" onclick="${closeModal}">Abbrechen</button>
+      <button class="glass-modal__action glass-modal__action--primary" type="button" onclick="${saveToolDraft}">Übernehmen</button>
+    `,
+  );
+}
+
+function mcpModal(host) {
+  const d = host.mcpDraft;
+  const editing = host.mcpEditIndex >= 0;
+  const setHeader = (h, i, k, value) => setMcpDraft(h, "headers", h.mcpDraft.headers.map((r, j) => (j === i ? { ...r, [k]: value } : r)));
+  return modalShell(
+    editing ? "MCP-Server bearbeiten" : "Neuer MCP-Server",
+    html`
+      ${host.mcpError && html`<div class="glass-hint glass-hint--error" role="alert">${host.mcpError}</div>`}
+      <div class="glass-hint">Tools eines MCP-Servers erscheinen dem Agenten als server_toolname (Streamable HTTP, statische Auth-Header).</div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="m-name">Name (Tool-Präfix)</label>
+        <input class="glass-input" id="m-name" type="text" placeholder="crm" aria-describedby="h-m-name" value="${d.name}" oninput="${(h, e) => setMcpDraft(h, "name", e.target.value)}" />
+        <span class="glass-hint" id="h-m-name">Tools erscheinen als name_toolname (a–z, 0–9, _)</span>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="m-url">Server-URL (Streamable HTTP)</label>
+        <input class="glass-input" id="m-url" type="url" placeholder="https://mcp.example.com/mcp" value="${d.url}" oninput="${(h, e) => setMcpDraft(h, "url", e.target.value)}" />
+      </div>
+      <div class="vo-fields">
+        <div class="glass-input-group">
+          <label class="glass-label" for="m-filter">Tool-Filter (optional, Komma-getrennt)</label>
+          <input class="glass-input" id="m-filter" type="text" placeholder="leer = alle Tools des Servers" aria-describedby="h-m-filter" value="${d.toolFilter}" oninput="${(h, e) => setMcpDraft(h, "toolFilter", e.target.value)}" />
+          <span class="glass-hint" id="h-m-filter">Unpräfixierte Tool-Namen, z. B. search_customer, book_slot</span>
+        </div>
+        <div class="glass-input-group">
+          <label class="glass-label" for="m-timeout">Timeout (ms)</label>
+          <input class="glass-input" id="m-timeout" type="number" min="500" max="30000" step="100" aria-describedby="h-m-timeout" value="${d.timeoutMs}" oninput="${(h, e) => setMcpDraft(h, "timeoutMs", e.target.value)}" />
+          <span class="glass-hint" id="h-m-timeout">500–30000; gilt für Verbindung und Tool-Aufrufe</span>
+        </div>
+      </div>
+      ${headerRows(
+        d.headers,
+        setHeader,
+        (h, i) => setMcpDraft(h, "headers", h.mcpDraft.headers.filter((_, j) => j !== i)),
+        (h) => setMcpDraft(h, "headers", [...h.mcpDraft.headers, { k: "", v: "" }]),
+        "Bearer ${ENV:MCP_API_KEY}",
+      )}
+      ${toggle("Aktiv", d.enabled, (h, e) => setMcpDraft(h, "enabled", e.target.checked))}
+    `,
+    html`
+      ${editing && html`<button class="glass-modal__action glass-modal__action--danger" type="button" onclick="${removeMcpServer}">Entfernen</button>`}
+      <button class="glass-modal__action" type="button" onclick="${closeModal}">Abbrechen</button>
+      <button class="glass-modal__action glass-modal__action--primary" type="button" onclick="${saveMcpDraft}">Übernehmen</button>
+    `,
+  );
+}
+
+function voiceModal(host) {
+  const f = host.form;
+  return modalShell(
+    "ElevenLabs – erweiterte Stimm-Einstellungen",
+    html`
+      <div class="glass-hint">Leer = Voice-Default aus dem ElevenLabs-Dashboard. Die Werte wirken in der nativen Kaskade; im Deepgram-Agent-Modus gelten immer die Dashboard-Defaults.</div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="v-stab">Stabilität (0–1)</label>
+        <input class="glass-input" id="v-stab" type="text" inputmode="decimal" placeholder="z. B. 0,5" aria-describedby="h-v-stab" value="${f.speakStability}" oninput="${onField("speakStability")}" />
+        <span class="glass-hint" id="h-v-stab">Niedrig = lebendiger, hoch = gleichmäßiger</span>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="v-sim">Similarity Boost (0–1)</label>
+        <input class="glass-input" id="v-sim" type="text" inputmode="decimal" placeholder="z. B. 0,75" aria-describedby="h-v-sim" value="${f.speakSimilarity}" oninput="${onField("speakSimilarity")}" />
+        <span class="glass-hint" id="h-v-sim">Wie eng die Synthese am Original der Stimme bleibt</span>
+      </div>
+    `,
+    html`
+      <button class="glass-modal__action" type="button" onclick="${(h) => {
+        h.form = { ...h.form, speakStability: "", speakSimilarity: "" };
+      }}">Zurücksetzen</button>
+      <button class="glass-modal__action glass-modal__action--primary" type="button" onclick="${closeModal}">Fertig</button>
+    `,
+  );
+}
+
+function translationsModal(host) {
+  const f = host.form;
+  const t = host.translations;
+  const langs = (t && t.languages) || [];
+  const busy = host.translationsBusy;
+  const current = langs.find((l) => l.lang === host.translationLang) || langs[0];
+  const src = ((t && t.contentLanguage) || f.contentLanguage || "de").toUpperCase();
+  const options = addableLanguages(t, f);
+  const chosen = options.some((l) => l.code === host.translationNewLang) ? host.translationNewLang : options[0] && options[0].code;
+  const addRow =
+    t && options.length
+      ? html`<div class="vo-tr-add">
+          <div class="glass-input-group">
+            <label class="glass-label" for="tr-new">Sprache anlegen</label>
+            <select class="glass-select" id="tr-new" onchange="${(h, e) => {
+              h.translationNewLang = e.target.value;
+            }}">
+              ${options.map((l) => opt(l.code, `${l.label} (${l.code})`, chosen))}
+            </select>
+          </div>
+          <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" disabled="${busy}" onclick="${(h) => addTranslationLanguage(h, chosen)}">${busy ? "Übersetzt …" : "Anlegen"}</button>
+        </div>`
+      : "";
+  return modalShell(
+    "Übersetzte Ansagen",
+    html`
+      ${host.translationsError && html`<div class="glass-hint glass-hint--error" role="alert">${host.translationsError}</div>`}
+      ${host.translationsNotice && html`<div class="vo-tr-notice" role="status">${host.translationsNotice}</div>`}
+      ${!t && !host.translationsError && html`<div class="vo-note">Lädt …</div>`}
+      ${t &&
+      !langs.length &&
+      html`<div class="glass-hint">Für diesen Agenten gibt es noch keine Übersetzungen. Sie entstehen automatisch, sobald jemand in einer anderen Sprache angerufen hat – oder hier vorab, damit schon der erste Anruf in dieser Sprache passend begrüßt wird.</div>`}
+      ${current &&
+      html`<div class="glass-input-group">
+        <label class="glass-label" for="tr-lang">Sprache</label>
+        <select class="glass-select" id="tr-lang" onchange="${(h, e) => {
+          h.translationLang = e.target.value;
+        }}">
+          ${langs.map((l) => opt(l.lang, `${langLabel(l.lang)} (${l.lang})`, current.lang))}
+        </select>
+      </div>`}
+      ${addRow}
+      ${current &&
+      (current.entries || []).map(
+        (e) => html`<div class="vo-tr-entry">
+          <div class="vo-tr-head">
+            <strong>${e.label}</strong>
+            ${e.stale && html`<span class="glass-badge glass-badge--warning">${e.translation ? "veraltet" : "fehlt"}</span>`}
+          </div>
+          <div class="vo-tr-line"><span class="vo-tr-lang">${src}</span><span>${e.source}</span></div>
+          <div class="vo-tr-line">
+            <label class="vo-tr-lang" for="${`tr-${e.key}`}">${current.lang.toUpperCase()}</label>
+            <textarea
+              class="glass-textarea vo-tr-edit"
+              id="${`tr-${e.key}`}"
+              rows="2"
+              placeholder="– fehlt –"
+              value="${e.translation}"
+              onchange="${(h, ev) => saveTranslationEntry(h, current.lang, e.key, e.translation, ev.target.value)}"
+            ></textarea>
+          </div>
+          ${e.stale &&
+          html`<div class="glass-hint">${e.translation
+            ? "Das Original wurde geändert. Bis zur Neuerzeugung spricht der Agent hier die Standardsprache."
+            : "Noch nicht übersetzt – bis dahin spricht der Agent hier die Standardsprache."}</div>`}
+        </div>`.key(`${current.lang}:${e.key}`),
+      )}
+    `,
+    html`
+      <button class="glass-modal__action" type="button" disabled="${busy || !current}" onclick="${regenerateTranslation}">${busy ? "Erzeugt …" : "Neu erzeugen"}</button>
+      <button class="glass-modal__action glass-modal__action--primary" type="button" onclick="${closeModal}">Schließen</button>
+    `,
+  );
+}
+
+function modalView(host) {
+  if (!host.form) return "";
+  switch (host.modal) {
+    case "tool":
+      return host.toolDraft ? toolModal(host) : "";
+    case "mcp":
+      return host.mcpDraft ? mcpModal(host) : "";
+    case "voice":
+      return voiceModal(host);
+    case "translations":
+      return translationsModal(host);
+    default:
+      return "";
+  }
+}
+
+// ---- Ansicht ------------------------------------------------------------------
+
+function body(host, f, v) {
+  if (host.notFound) {
+    return html`<div class="glass-empty">
+      <p class="vo-panel__t">Diesen Agenten gibt es nicht mehr</p>
+      <p class="vo-note">Vielleicht wurde er gerade gelöscht.</p>
+      <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => navigate(h, "agents")}">Zur Übersicht</button>
+    </div>`;
+  }
+  if (!f) {
+    return host.error
+      ? html`<p class="vo-status vo-status--error" role="alert">${host.error}</p>`
+      : html`<p class="vo-status">Lädt …</p>`;
+  }
+  const desk = host.layout.desk;
+  const sums = summaries(host, f, v);
+  return html`
+    <div class="vo-form ${desk ? "vo-form--sec" : "vo-form--acc"}">
+      ${desk && secnav(host, sums)}
+      <div class="vo-blocks glass-accordion">${BLOCKS.map((def) => block(host, def, sums[def[0]], f, v))}</div>
+    </div>
+  `;
+}
+
+function render(host) {
+  const { layout, form: f, agentId, loading } = host;
+  const v = f ? voiceInfo(f, host.ttsProviders) : undefined;
+  const split = `glass-split ${layout.wide ? "" : "glass-split--rail-folded"} ${layout.asideColumn ? "" : "glass-split--aside-sheet"}`;
+  return html`
+    <div class="${split}">
+      ${layout.wide && railPane(host)}
+      <div class="glass-split__pane glass-split__main">
+        ${head(host)}
+        <div class="glass-split__body" inert="${Boolean(loading && f)}">${body(host, f, v)}</div>
+        ${layout.desk && f && foot(host)}
+      </div>
+      ${agentId && f && overviewOpen(host) && overview(host, f, v)}
+    </div>
+    ${host.modal && modalView(host)}
+  `;
 }
 
 export default define({
   tag: "agent-form-view",
-  agentId: "",
+  agentId: {
+    value: "",
+    observe(host) {
+      load(host);
+    },
+  },
+  layout: layoutProperty,
+  // Für die App-Shell: `await el.mayLeave()` vor einem Routenwechsel (true = weiter).
+  mayLeave: { value: (host) => () => confirmLeave(host) },
   loading: true,
   busy: false,
   error: "",
-  confirmOpen: false,
+  notFound: false,
   form: undefined,
+  saved: undefined,
+  meta: undefined,
   builtins: undefined,
   ambiencePresets: undefined,
   ttsProviders: undefined,
-  toolModalOpen: false,
+  agents: undefined,
+  stats: undefined,
+  recent: undefined,
+  // Darstellung: gewählter Block (Desktop), aufgeklappte Blöcke (Akkordeon), Ansagen-Reiter.
+  block: "ident",
+  // Objekt-Vorgaben friert Hybrids ein; Änderungen setzen deshalb immer ein neues Objekt.
+  openMap: { value: { ident: true } },
+  annSeg: "filler",
+  menuOpen: false,
+  railPop: false,
+  // Überblick: als Spalte anfangs offen, als Sheet anfangs zu (wie im Mockup).
+  asideOpen: true,
+  ovSheet: false,
+  ddiDraft: "",
+  orgDraft: "",
+  preview: "",
+  // Dialoge: höchstens einer offen ("tool" | "mcp" | "voice" | "translations").
+  modal: {
+    value: "",
+    observe(host, value) {
+      if (!value) return;
+      // Hybrids kann denselben <dialog> für den nächsten Dialog weiterverwenden — dann ist er
+      // schon offen und braucht nur die Einblendung zurück.
+      requestAnimationFrame(() => {
+        const dlg = host.querySelector("dialog.vo-modal");
+        if (!dlg) return;
+        if (!dlg.open) dlg.showModal();
+        requestAnimationFrame(() => dlg.classList.add("is-active"));
+      });
+    },
+  },
   toolEditIndex: -1,
   toolDraft: undefined,
   toolError: "",
-  mcpModalOpen: false,
   mcpEditIndex: -1,
   mcpDraft: undefined,
   mcpError: "",
-  voiceModalOpen: false,
-  // Vorübersetzte Ansagen: erst beim Öffnen geladen (eigener Endpoint, nicht Teil des Agenten).
-  translationsOpen: false,
+  // Vorübersetzte Ansagen (eigener Endpoint, nicht Teil des Agenten).
   translations: undefined,
   translationLang: "",
   translationsBusy: false,
-  // Sprache für „Sprache anlegen" und die Rückmeldungen im Modal (0.18.3).
   translationNewLang: "",
   translationsNotice: "",
   translationsError: "",
   render: {
-    value: ({ agentId, loading, busy, error, confirmOpen, form, builtins, ambiencePresets, ttsProviders, toolModalOpen, toolEditIndex, toolDraft, toolError, mcpModalOpen, mcpEditIndex, mcpDraft, mcpError, voiceModalOpen, translationsOpen, translations, translationLang, translationsBusy, translationNewLang, translationsNotice, translationsError }) => {
-      const f = form || emptyForm();
-      const title = agentId ? f.name || "Agent" : "Neuer Agent";
-      // TTS-Panel wird aus dem Server-Katalog gerendert — ein siebter Provider ist
-      // damit ein Katalogeintrag, kein neuer Zweig hier.
-      const pathProviders = providersForPath(ttsProviders, f.voiceProvider);
-      const ttsProvider = providerById(ttsProviders, f.speakProvider);
-      const residencyBadge =
-        (ttsProvider && RESIDENCY_LABELS[ttsProvider.residency]) || { text: "", variant: "" };
-      // Leeres Modellfeld heißt beim Anlegen „noch nichts gewählt" — dann zeigt das
-      // Select den Provider-Default, damit nicht versehentlich ohne Modell gespeichert wird.
-      const activeModel = f.modelBy[f.speakProvider] || (ttsProvider && !ttsProvider.modelFreeText ? ttsProvider.defaultModel : "");
-      const activeVoice = f.voiceBy[f.speakProvider] || "";
-      const modelVoices = voicesForModel(ttsProvider, activeModel || (ttsProvider && ttsProvider.defaultModel));
-      return html`
-        <div class="head">
-          <glk-button size="sm auto" variant="tertiary" onclick="${(host) => navigate(host, "agents")}">
-            ← Zurück
-          </glk-button>
-          <glk-title style="font-size:20px">${title}</glk-title>
-          ${agentId &&
-          html`
-            <glk-button
-              class="head-action"
-              size="sm icon"
-              variant="tertiary"
-              disabled="${busy}"
-              title="Als neuen Agenten duplizieren"
-              aria-label="Agent duplizieren"
-              onclick="${(host) => cloneAgent(host)}"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                style="width:18px;height:18px;display:block"
-              >
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-              </svg>
-            </glk-button>
-          `}
-        </div>
-
-        ${error && html`<glk-status message="${error}"></glk-status>`}
-
-        ${loading
-          ? html`<glk-status message="Lädt …"></glk-status>`
-          : html`
-              <div class="form">
-                <glk-input
-                  label="Name"
-                  value="${f.name}"
-                  onglk-input="${(host, e) => setField(host, "name", e.detail.value)}"
-                ></glk-input>
-
-                <glk-input
-                  label="Zielrufnummern (DDI)"
-                  value="${f.targetNumbers}"
-                  hint="Komma-getrennt; in Prod E.164 (+49…). Bei aktivem Web-Widget ergänzt der Server die interne Web-Durchwahl automatisch."
-                  onglk-input="${(host, e) => setField(host, "targetNumbers", e.detail.value)}"
-                ></glk-input>
-
-                <glk-select
-                  label="Modus"
-                  value="${f.mode}"
-                  onglk-change="${(host, e) => setField(host, "mode", e.detail.value)}"
-                >
-                  <option value="agent">agent</option>
-                  <option value="passthrough">passthrough</option>
-                </glk-select>
-
-                ${f.mode === "passthrough" &&
-                html`
-                  <glk-input
-                    label="Zielrufnummer (Passthrough)"
-                    value="${f.passthroughTarget}"
-                    placeholder="z. B. 101 oder +49…"
-                    onglk-input="${(host, e) => setField(host, "passthroughTarget", e.detail.value)}"
-                  ></glk-input>
-                `}
-
-                <glk-select
-                  label="Voice-Provider"
-                  value="${f.voiceProvider}"
-                  onglk-change="${(host, e) => selectVoiceProvider(host, e.detail.value)}"
-                >
-                  <option value="deepgram">Deepgram Voice Agent</option>
-                  <option value="native">Native (STT→LLM→TTS-Kaskade, Flux + Aura)</option>
-                  <option value="duplex">Duplex — experimentell (Native + Gesprächsführung)</option>
-                </glk-select>
-
-                <glk-input
-                  label="Sprache"
-                  value="${f.language}"
-                  placeholder="z. B. de, en, multi"
-                  onglk-input="${(host, e) => setField(host, "language", e.detail.value)}"
-                ></glk-input>
-
-                <glk-select
-                  label="STT-Modell (listen.model)"
-                  value="${f.listenModel}"
-                  onglk-change="${(host, e) => setField(host, "listenModel", e.detail.value)}"
-                >
-                  <option value="nova-3">nova-3</option>
-                  <option value="flux-general-multi">flux-general-multi (mehrsprachig, Turn-Detection)</option>
-                  <option value="flux-general-en">flux-general-en (Englisch, Turn-Detection)</option>
-                </glk-select>
-
-                ${isFluxModel(f.listenModel) &&
-                html`
-                  <glk-input
-                    label="End-of-Turn-Schwelle (eot_threshold)"
-                    type="number"
-                    value="${f.eotThreshold}"
-                    placeholder="z. B. 0.7"
-                    hint="0–1; leer = Deepgram-Default"
-                    onglk-input="${(host, e) => setField(host, "eotThreshold", e.detail.value)}"
-                  ></glk-input>
-
-                  <glk-input
-                    label="End-of-Turn-Timeout (eot_timeout_ms)"
-                    type="number"
-                    value="${f.eotTimeoutMs}"
-                    placeholder="z. B. 3000"
-                    hint="Millisekunden; leer = Deepgram-Default"
-                    onglk-input="${(host, e) => setField(host, "eotTimeoutMs", e.detail.value)}"
-                  ></glk-input>
-                `}
-
-                <glk-input
-                  label="${f.greetingPrompt.trim() ? "Begrüßung (Rückfall)" : "Begrüßung"}"
-                  value="${f.greeting}"
-                  onglk-input="${(host, e) => setField(host, "greeting", e.detail.value)}"
-                ></glk-input>
-                ${f.greetingPrompt.trim()
-                  ? html`<div class="empty-hint">
-                      Wird nur gesprochen, wenn die Erzeugung unten scheitert oder zu lange
-                      braucht.
-                    </div>`
-                  : ""}
-
-                <glk-textarea
-                  label="Begrüßungs-Prompt (optional)"
-                  rows="2"
-                  value="${f.greetingPrompt}"
-                  onglk-input="${(host, e) => setField(host, "greetingPrompt", e.detail.value)}"
-                ></glk-textarea>
-                <div class="empty-hint">
-                  Anweisung statt festem Text — für Eröffnungen, die nicht konstant sind
-                  (Tageszeit, wechselnde Angaben). Der Satz entsteht je Anruf, in der Sprache
-                  des Anrufers, noch während es klingelt. Leer lassen = feste Begrüßung oben.
-                </div>
-
-                <glk-select
-                  label="Sprache der Ansagen"
-                  value="${f.contentLanguage}"
-                  onglk-change="${(host, e) => setField(host, "contentLanguage", e.detail.value)}"
-                >
-                  <option value="">Automatisch erkennen</option>
-                  ${CONTENT_LANGUAGES.map(
-                    (l) => html`<option value="${l.code}">${l.label} (${l.code})</option>`,
-                  )}
-                </glk-select>
-                <div class="empty-hint">
-                  In welcher Sprache Begrüßung und Ansagen oben geschrieben sind — die
-                  Ausgangssprache jeder Übersetzung. „Automatisch erkennen" ermittelt sie beim
-                  Speichern aus Begrüßung und System-Prompt und trägt sie hier ein.
-                </div>
-
-                <glk-textarea
-                  label="System-Prompt"
-                  rows="4"
-                  value="${f.prompt}"
-                  onglk-input="${(host, e) => setField(host, "prompt", e.detail.value)}"
-                ></glk-textarea>
-
-                <glk-select
-                  label="TTS-Provider (speak.provider)"
-                  value="${f.speakProvider}"
-                  onglk-change="${(host, e) => selectProvider(host, host.ttsProviders, e.detail.value)}"
-                >
-                  ${pathProviders.map((p) => html`<option value="${p.id}">${p.label}</option>`)}
-                </glk-select>
-
-                ${ttsProvider &&
-                html`
-                  <div class="empty-hint">
-                    <strong>${residencyBadge.text}</strong> — ${ttsProvider.residencyNote}
-                    ${ttsProvider.costNote ? html` ${ttsProvider.costNote}` : ""}
-                  </div>
-                `}
-                ${ttsProvider && !ttsProvider.configured
-                  ? html`
-                      <div class="empty-hint">
-                        Achtung: <code>${ttsProvider.envKey}</code> ist auf dem Server nicht
-                        gesetzt — Anrufe fallen mit Warnung auf die Deepgram-Stimme zurück.
-                      </div>
-                    `
-                  : ""}
-                ${f.voiceProvider !== "native"
-                  ? html`
-                      <div class="empty-hint">
-                        Der Deepgram-Voice-Agent reicht nur eigene Stimmen und ElevenLabs durch.
-                        Für Mistral Voxtral und die übrigen Engines den Voice-Provider auf
-                        „Native" stellen.
-                      </div>
-                    `
-                  : ""}
-
-                ${ttsProvider &&
-                html`
-                  <glk-select
-                    label="Modell (speak.model)"
-                    value="${activeModel}"
-                    onglk-change="${(host, e) => setByProvider(host, "modelBy", e.detail.value)}"
-                  >
-                    ${ttsProvider.modelFreeText ? html`<option value="">— eigenes Modell —</option>` : ""}
-                    ${ttsProvider.models.map(
-                      (m) => html`<option value="${m.id}">${m.label}</option>`,
-                    )}
-                  </glk-select>
-                `}
-                ${ttsProvider && ttsProvider.modelFreeText
-                  ? html`
-                      <glk-input
-                        label="Eigene Modell-ID (optional)"
-                        value="${activeModel}"
-                        placeholder="${ttsProvider.defaultModel}"
-                        hint="Überschreibt die Auswahl oben — der Katalog listet nur eine Auswahl."
-                        onglk-input="${(host, e) => setByProvider(host, "modelBy", e.detail.value)}"
-                      ></glk-input>
-                    `
-                  : ""}
-
-                ${modelVoices.length
-                  ? html`
-                      <glk-select
-                        label="Stimme (speak.voice)"
-                        value="${activeVoice}"
-                        onglk-change="${(host, e) => setByProvider(host, "voiceBy", e.detail.value)}"
-                      >
-                        <option value="">— eigene Stimm-ID unten —</option>
-                        ${modelVoices.map(
-                          (v) => html`<option value="${v.id}">${v.label} · ${v.id}</option>`,
-                        )}
-                      </glk-select>
-                    `
-                  : ""}
-                ${ttsProvider && ttsProvider.voiceFreeText
-                  ? html`
-                      <glk-input
-                        label="${modelVoices.length ? "Eigene/geklonte Stimm-ID" : "Stimm-ID (speak.voice)"}"
-                        value="${activeVoice}"
-                        placeholder="${f.speakProvider === "eleven_labs"
-                          ? "z. B. 21m00Tcm4TlvDq8ikWAM"
-                          : "ID einer eigenen oder geklonten Stimme"}"
-                        hint="API-Key kommt aus dem Server-Env — nie aus der Datenbank."
-                        onglk-input="${(host, e) => setByProvider(host, "voiceBy", e.detail.value)}"
-                      ></glk-input>
-                    `
-                  : ""}
-
-                ${knobActive(ttsProvider, "stability") || knobActive(ttsProvider, "speed")
-                  ? html`
-                      <div class="group-head">
-                        <glk-button
-                          size="sm auto"
-                          variant="secondary"
-                          onclick="${(host) => {
-                            host.voiceModalOpen = true;
-                          }}"
-                        >
-                          Erweiterte Stimm-Einstellungen…
-                        </glk-button>
-                        <span class="empty-hint">${voiceSettingsSummary(f)}</span>
-                      </div>
-                    `
-                  : ""}
-
-                <glk-divider></glk-divider>
-
-                <glk-toggle
-                  label="Hintergrundatmosphäre (Ambience)"
-                  checked="${f.ambienceEnabled}"
-                  onglk-change="${(host, e) => setField(host, "ambienceEnabled", e.detail.checked)}"
-                ></glk-toggle>
-                ${f.ambienceEnabled &&
-                html`
-                  <glk-select
-                    label="Preset"
-                    value="${f.ambiencePreset}"
-                    onglk-change="${(host, e) => setField(host, "ambiencePreset", e.detail.value)}"
-                  >
-                    ${(ambiencePresets || FALLBACK_AMBIENCE).map(
-                      (p) => html`<option value="${p.id}">${p.label}</option>`,
-                    )}
-                  </glk-select>
-                  <glk-range
-                    label="Lautstärke (%)"
-                    min="0"
-                    max="100"
-                    step="5"
-                    value="${f.ambienceVolume}"
-                    onglk-input="${(host, e) => setField(host, "ambienceVolume", e.detail.value)}"
-                  ></glk-range>
-                  <div class="empty-hint">
-                    Leise Dauerschleife, die der Anrufer das ganze Gespräch über hört (auch in
-                    Sprechpausen). Landet mit in der Aufnahme; pausiert bei Übergabe an einen Menschen.
-                  </div>
-                `}
-
-                <glk-divider></glk-divider>
-
-                <glk-input
-                  label="Ansage bei fehlgeschlagener Weiterleitung"
-                  value="${f.transferFailedAnnouncement}"
-                  placeholder="Ich konnte leider niemanden erreichen. Wir machen zusammen weiter."
-                  onglk-input="${(host, e) => setField(host, "transferFailedAnnouncement", e.detail.value)}"
-                ></glk-input>
-                <div class="empty-hint">
-                  Wird gesprochen, wenn eine Weiterleitung niemanden erreicht. Leer = Standardtext. Bei
-                  mehrsprachigen Agenten (STT „multi") automatisch in die Anrufersprache übersetzt.
-                </div>
-
-                <glk-toggle
-                  label="Filler-Ansagen bei Tool-Wartezeiten (nur native)"
-                  checked="${f.fillersEnabled}"
-                  onglk-change="${(host, e) => setField(host, "fillersEnabled", e.detail.checked)}"
-                ></glk-toggle>
-                ${f.fillersEnabled &&
-                html`
-                  <glk-input
-                    label="Verzögerung bis zur Ansage (ms)"
-                    type="number"
-                    value="${f.fillersDelayMs}"
-                    onglk-input="${(host, e) => setField(host, "fillersDelayMs", e.detail.value)}"
-                  ></glk-input>
-                  <glk-textarea
-                    label="Filler-Ansagen (eine pro Zeile)"
-                    rows="3"
-                    value="${f.fillersPhrases}"
-                    placeholder="Einen Moment bitte."
-                    onglk-input="${(host, e) => setField(host, "fillersPhrases", e.detail.value)}"
-                  ></glk-textarea>
-                  <div class="empty-hint">
-                    Kurze Ansage, wenn ein langsames Tool (z. B. CRM-Abfrage) sonst zu Stille führt —
-                    rotierend aus dem Pool, nicht bei Auflegen/Weiterleitung. Nur in der Standardsprache
-                    pflegen; die Übersetzung in die Anrufersprache passiert automatisch zur Laufzeit.
-                  </div>
-                `}
-
-                <glk-toggle
-                  label="Nachfassen, wenn der Anrufer schweigt"
-                  checked="${f.idleEnabled}"
-                  onglk-change="${(host, e) => setField(host, "idleEnabled", e.detail.checked)}"
-                ></glk-toggle>
-                ${f.idleEnabled &&
-                html`
-                  <glk-input
-                    label="Stille bis zur ersten Ansage (ms)"
-                    type="number"
-                    value="${f.idleTimeoutMs}"
-                    hint="3000–60000; spätere Stufen warten automatisch länger"
-                    onglk-input="${(host, e) => setField(host, "idleTimeoutMs", e.detail.value)}"
-                  ></glk-input>
-                  <glk-input
-                    label="Ansagen pro Stille-Phase"
-                    type="number"
-                    value="${f.idleMaxPrompts}"
-                    hint="1–5; spricht der Anrufer, beginnt die Leiter wieder von vorn"
-                    onglk-input="${(host, e) => setField(host, "idleMaxPrompts", e.detail.value)}"
-                  ></glk-input>
-                  <glk-textarea
-                    label="Stille-Ansagen (eine pro Zeile = Eskalationsstufe)"
-                    rows="3"
-                    value="${f.idlePhrases}"
-                    placeholder="Sind Sie noch da?"
-                    onglk-input="${(host, e) => setField(host, "idlePhrases", e.detail.value)}"
-                  ></glk-textarea>
-                  <div class="empty-hint">
-                    Zeile 1 ist die erste, sanfte Nachfrage, Zeile 2 die nächste Stufe usw. Die Abstände
-                    wachsen dabei automatisch. Schweigt während einer Tool-Wartezeit oder Weiterleitung.
-                    Nur in der Standardsprache pflegen; die Übersetzung in die Anrufersprache passiert
-                    automatisch zur Laufzeit.
-                  </div>
-                  <glk-toggle
-                    label="Nach der letzten Ansage auflegen"
-                    checked="${f.idleHangupAfter}"
-                    onglk-change="${(host, e) => setField(host, "idleHangupAfter", e.detail.checked)}"
-                  ></glk-toggle>
-                  ${f.idleHangupAfter &&
-                  html`
-                    <glk-input
-                      label="Abschiedsansage vor dem Auflegen"
-                      value="${f.idleHangupAnnouncement}"
-                      placeholder="Ich melde mich dann ab. Rufen Sie gern noch einmal an."
-                      hint="Leer = Standardtext; wird zu Ende gesprochen, bevor die Leitung fällt"
-                      onglk-input="${(host, e) =>
-                        setField(host, "idleHangupAnnouncement", e.detail.value)}"
-                    ></glk-input>
-                    <div class="empty-hint">
-                      Beendet liegengelassene Anrufe (stummes Headset, Handy in der Tasche) statt sie
-                      bis zum Auflegen der Gegenseite laufen zu lassen.
-                    </div>
-                  `}
-                `}
-
-                <glk-toggle
-                  label="Sprache des Anrufers merken"
-                  checked="${f.callerMemoryLanguage}"
-                  onglk-change="${(host, e) =>
-                    setField(host, "callerMemoryLanguage", e.detail.checked)}"
-                ></glk-toggle>
-                <div class="empty-hint">
-                  Hält nach dem Gespräch fest, welche Sprache der Anrufer gesprochen hat — beim
-                  nächsten Anruf derselben Nummer beginnt der Agent direkt in dieser Sprache. Die
-                  Rufnummer wird dabei nur pseudonymisiert abgelegt (Hash) und verfällt automatisch.
-                  Spricht der Anrufer wieder anders, gilt sofort die neue Sprache.
-                </div>
-
-                <div class="group-head">
-                  <glk-button
-                    size="sm auto"
-                    variant="secondary"
-                    disabled="${!agentId}"
-                    onclick="${(host) => openTranslations(host)}"
-                  >
-                    Übersetzte Ansagen ansehen…
-                  </glk-button>
-                  <span class="empty-hint">${translationSummary(agentId, translations)}</span>
-                </div>
-
-                <glk-divider></glk-divider>
-
-                <glk-toggle
-                  label="Web-Widget (einbettbares Browser-Softphone)"
-                  checked="${f.widgetEnabled}"
-                  onglk-change="${(host, e) => setField(host, "widgetEnabled", e.detail.checked)}"
-                ></glk-toggle>
-                ${f.widgetEnabled &&
-                html`
-                  <div class="empty-hint">
-                    ${f._widget && f._widget.exten
-                      ? html`Interne Web-Durchwahl: <strong>${f._widget.exten}</strong> (automatisch
-                          verwaltet — dorthin routet der Web-Anruf, steht deshalb auch unter
-                          Zielrufnummern).`
-                      : html`Die interne Web-Durchwahl wird beim Speichern automatisch vergeben und
-                          den Zielrufnummern hinzugefügt.`}
-                  </div>
-                  <glk-textarea
-                    label="Erlaubte Websites (eine Origin pro Zeile)"
-                    rows="3"
-                    value="${f.widgetOrigins}"
-                    placeholder="https://kunde.de"
-                    onglk-input="${(host, e) => setField(host, "widgetOrigins", e.detail.value)}"
-                  ></glk-textarea>
-                  <div class="empty-hint">
-                    Nur diese Websites dürfen das Widget einbetten und eine Session holen
-                    (CSP frame-ancestors + Origin-Prüfung). Die Appliance-Domain selbst ist
-                    immer erlaubt (Demo-Seite). <code>https://*.kunde.de</code> deckt
-                    Unterdomänen ab, nicht die Domäne selbst.
-                  </div>
-                  <glk-toggle
-                    label="Live-Transkript im Widget anzeigen"
-                    checked="${f.widgetShowTranscript}"
-                    onglk-change="${(host, e) => setField(host, "widgetShowTranscript", e.detail.checked)}"
-                  ></glk-toggle>
-                  ${f._widget && f._widget.key
-                    ? html`
-                        <glk-input label="Widget-Key (server-verwaltet)" value="${f._widget.key}" readonly></glk-input>
-                        <div class="group-head group-head--wrap">
-                          <glk-button size="sm auto" variant="secondary" onclick="${copyWidgetSnippet}">
-                            Embed-Snippet kopieren
-                          </glk-button>
-                          <glk-button
-                            size="sm auto"
-                            variant="secondary"
-                            onclick="${(host) => window.open(`/widget-demo.html?key=${encodeURIComponent(host.form._widget.key)}`, "_blank")}"
-                          >
-                            Demo öffnen
-                          </glk-button>
-                          <glk-button size="sm auto" variant="tertiary" onclick="${rotateWidgetKey}">
-                            Schlüssel rotieren
-                          </glk-button>
-                        </div>
-                      `
-                    : html`<div class="empty-hint">
-                        Der Widget-Key wird beim Speichern erzeugt — danach erscheinen hier
-                        Embed-Snippet und Demo-Link.
-                      </div>`}
-                `}
-
-                <glk-divider></glk-divider>
-
-                <div class="group-label">Eingebaute Tools</div>
-                ${(builtins || FALLBACK_BUILTINS).map(
-                  (b) => html`
-                    <glk-toggle
-                      label="${toolLabel(b)}"
-                      checked="${f.tools.indexOf(b.name) !== -1}"
-                      onglk-change="${(host, e) => toggleBuiltinTool(host, b.name, e.detail.checked)}"
-                    ></glk-toggle>
-                  `,
-                )}
-
-                <div class="group-head">
-                  <div class="group-label">Eigene HTTP-Tools</div>
-                  <glk-button size="sm auto" variant="secondary" onclick="${(host) => openToolEditor(host, -1)}">
-                    + Tool
-                  </glk-button>
-                </div>
-                ${f.customTools.length
-                  ? html`
-                      <glk-list>
-                        ${f.customTools.map(
-                          (t, i) => html`
-                            <glk-list-item
-                              interactive
-                              title="${t.name}${t.enabled === false ? " (inaktiv)" : ""}"
-                              subtitle="${customToolSubtitle(t)}"
-                              onglk-click="${(host) => openToolEditor(host, i)}"
-                            ></glk-list-item>
-                          `,
-                        )}
-                      </glk-list>
-                    `
-                  : html`<div class="empty-hint">
-                      Fachliche Funktionen (CRM-Lookup, Termine …) als externe HTTP-Endpoints —
-                      Kontrakt siehe docs/tools.md.
-                    </div>`}
-
-                <div class="group-head">
-                  <div class="group-label">MCP-Server (Tool-Quellen)</div>
-                  <glk-button size="sm auto" variant="secondary" onclick="${(host) => openMcpEditor(host, -1)}">
-                    + Server
-                  </glk-button>
-                </div>
-                ${f.mcpServers.length
-                  ? html`
-                      <glk-list>
-                        ${f.mcpServers.map(
-                          (s, i) => html`
-                            <glk-list-item
-                              interactive
-                              title="${s.name}${s.enabled === false ? " (inaktiv)" : ""}"
-                              subtitle="${mcpSubtitle(s)}"
-                              onglk-click="${(host) => openMcpEditor(host, i)}"
-                            ></glk-list-item>
-                          `,
-                        )}
-                      </glk-list>
-                    `
-                  : html`<div class="empty-hint">
-                      Tools eines MCP-Servers erscheinen dem Agenten als
-                      server_toolname (Streamable HTTP, statische Auth-Header).
-                    </div>`}
-
-                <glk-divider></glk-divider>
-
-                <glk-toggle
-                  label="Anrufer-Nr. bei externem Transfer (CLIP no screening)"
-                  checked="${f.useTransferCallerId}"
-                  onglk-change="${(host, e) => setField(host, "useTransferCallerId", e.detail.checked)}"
-                ></glk-toggle>
-
-                <glk-toggle
-                  label="Post-Call-Summary"
-                  checked="${f.summaryEnabled}"
-                  onglk-change="${(host, e) => setField(host, "summaryEnabled", e.detail.checked)}"
-                ></glk-toggle>
-
-                <glk-toggle
-                  label="Gespräch aufzeichnen"
-                  checked="${f.recordingEnabled}"
-                  onglk-change="${(host, e) => setField(host, "recordingEnabled", e.detail.checked)}"
-                ></glk-toggle>
-                ${!f.recordingEnabled
-                  ? html`<div class="empty-hint">
-                      Ohne Aufnahme entsteht kein Mitschnitt in der Anrufliste. Im
-                      Passthrough-Modus entfällt damit auch das Transkript — es wird dort aus
-                      der Aufnahme erzeugt.
-                    </div>`
-                  : ""}
-
-                <glk-toggle
-                  label="Aktiv"
-                  checked="${f.enabled}"
-                  onglk-change="${(host, e) => setField(host, "enabled", e.detail.checked)}"
-                ></glk-toggle>
-
-                <glk-divider></glk-divider>
-
-                <glk-button variant="primary" onclick="${save}">
-                  ${busy ? "Speichern …" : "Speichern"}
-                </glk-button>
-                ${agentId &&
-                html`
-                  <glk-button
-                    variant="tertiary"
-                    onclick="${(host) => {
-                      host.confirmOpen = true;
-                    }}"
-                  >Löschen</glk-button>
-                `}
-              </div>
-
-              <glk-modal
-                title="Agent löschen?"
-                open="${confirmOpen}"
-                onglk-close="${(host) => {
-                  host.confirmOpen = false;
-                }}"
-              >
-                <p>Dieser Agent wird dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.</p>
-                <div slot="actions">
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.confirmOpen = false;
-                    }}"
-                  >Abbrechen</button>
-                  <button class="glass-modal__action glass-modal__action--danger" onclick="${confirmDelete}">
-                    Löschen
-                  </button>
-                </div>
-              </glk-modal>
-
-              <glk-modal
-                class="editor"
-                title="ElevenLabs — erweiterte Stimm-Einstellungen"
-                open="${voiceModalOpen}"
-                onglk-close="${(host) => {
-                  host.voiceModalOpen = false;
-                }}"
-              >
-                <div class="tool-form">
-                  <div class="empty-hint">
-                    Leer = Voice-Default aus dem ElevenLabs-Dashboard. Die Werte wirken in der
-                    nativen Kaskade; im Deepgram-Agent-Modus gelten immer die Dashboard-Defaults.
-                  </div>
-                  <glk-input
-                    label="Stabilität (0–1)"
-                    value="${f.speakStability}"
-                    placeholder="z. B. 0.5"
-                    hint="Niedrig = lebendiger/expressiver, hoch = gleichmäßiger"
-                    onglk-input="${(host, e) => setField(host, "speakStability", e.detail.value)}"
-                  ></glk-input>
-                  <glk-input
-                    label="Similarity Boost (0–1)"
-                    value="${f.speakSimilarity}"
-                    placeholder="z. B. 0.75"
-                    hint="Wie eng die Synthese am Original der Stimme bleibt"
-                    onglk-input="${(host, e) => setField(host, "speakSimilarity", e.detail.value)}"
-                  ></glk-input>
-                  <glk-input
-                    label="Sprechtempo (0.7–1.2)"
-                    value="${f.speakSpeed}"
-                    placeholder="1.0 = normal"
-                    hint="Werte außerhalb 0.7–1.2 werden beim Sprechen geklemmt"
-                    onglk-input="${(host, e) => setField(host, "speakSpeed", e.detail.value)}"
-                  ></glk-input>
-                </div>
-                <div slot="actions">
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.form = { ...host.form, speakStability: "", speakSimilarity: "", speakSpeed: "" };
-                    }}"
-                  >Zurücksetzen</button>
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.voiceModalOpen = false;
-                    }}"
-                  >Fertig</button>
-                </div>
-              </glk-modal>
-
-              <glk-modal
-                class="editor"
-                title="Übersetzte Ansagen"
-                open="${translationsOpen}"
-                onglk-close="${(host) => {
-                  host.translationsOpen = false;
-                }}"
-              >
-                <div class="tool-form">
-                  ${translationsError && html`<glk-status message="${translationsError}"></glk-status>`}
-                  ${translationsNotice && html`<div class="tr-notice">${translationsNotice}</div>`}
-                  ${renderTranslations(translations, translationLang, f, translationNewLang, translationsBusy)}
-                </div>
-                <div slot="actions">
-                  <button
-                    class="glass-modal__action"
-                    disabled="${translationsBusy || !translationLang}"
-                    onclick="${(host) => regenerateTranslation(host)}"
-                  >${translationsBusy ? "Erzeuge…" : "Neu erzeugen"}</button>
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.translationsOpen = false;
-                    }}"
-                  >Schließen</button>
-                </div>
-              </glk-modal>
-
-              <glk-modal
-                class="editor"
-                title="${toolEditIndex >= 0 ? "HTTP-Tool bearbeiten" : "Neues HTTP-Tool"}"
-                open="${toolModalOpen}"
-                onglk-close="${(host) => {
-                  host.toolModalOpen = false;
-                }}"
-              >
-                ${toolDraft &&
-                html`
-                  <div class="tool-form">
-                    ${toolError && html`<glk-status message="${toolError}"></glk-status>`}
-
-                    <glk-input
-                      label="Name"
-                      value="${toolDraft.name}"
-                      placeholder="crm_lookup"
-                      hint="a–z, 0–9, _ — unter diesem Namen ruft das LLM das Tool auf"
-                      onglk-input="${(host, e) => setDraft(host, "name", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-input
-                      label="Beschreibung"
-                      value="${toolDraft.description}"
-                      hint="Wann soll das LLM dieses Tool nutzen?"
-                      onglk-input="${(host, e) => setDraft(host, "description", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-select
-                      label="Methode"
-                      value="${toolDraft.method}"
-                      onglk-change="${(host, e) => setDraft(host, "method", e.detail.value)}"
-                    >
-                      <option value="POST">POST (JSON-Envelope)</option>
-                      <option value="GET">GET (Query-Parameter)</option>
-                    </glk-select>
-
-                    <glk-input
-                      label="Endpoint-URL"
-                      value="${toolDraft.url}"
-                      placeholder="https://api.example.com/voice-tools/crm-lookup"
-                      onglk-input="${(host, e) => setDraft(host, "url", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-input
-                      label="Timeout (ms)"
-                      type="number"
-                      value="${toolDraft.timeoutMs}"
-                      hint="500–30000; während des Aufrufs herrscht Stille im Gespräch"
-                      onglk-input="${(host, e) => setDraft(host, "timeoutMs", e.detail.value)}"
-                    ></glk-input>
-
-                    <div class="group-label">
-                      HTTP-Header — Werte dürfen \${ENV:NAME} enthalten (Secret aus der Server-Umgebung)
-                    </div>
-                    ${toolDraft.headers.map(
-                      (row, i) => html`
-                        <div class="hdr-row">
-                          <glk-input
-                            placeholder="authorization"
-                            value="${row.k}"
-                            onglk-input="${(host, e) => setDraftHeader(host, i, "k", e.detail.value)}"
-                          ></glk-input>
-                          <glk-input
-                            placeholder="Bearer \${ENV:CRM_API_KEY}"
-                            value="${row.v}"
-                            onglk-input="${(host, e) => setDraftHeader(host, i, "v", e.detail.value)}"
-                          ></glk-input>
-                          <glk-button size="sm icon" variant="tertiary" aria-label="Header entfernen" onclick="${(host) => removeDraftHeader(host, i)}">
-                            ✕
-                          </glk-button>
-                        </div>
-                      `,
-                    )}
-                    <glk-button
-                      size="sm"
-                      variant="secondary"
-                      onclick="${(host) => setDraft(host, "headers", [...host.toolDraft.headers, { k: "", v: "" }])}"
-                    >+ Header</glk-button>
-
-                    <glk-textarea
-                      label="Parameters (JSON-Schema der Argumente)"
-                      rows="6"
-                      value="${toolDraft.parametersText}"
-                      onglk-input="${(host, e) => setDraft(host, "parametersText", e.detail.value)}"
-                    ></glk-textarea>
-
-                    <glk-input
-                      label="Filler-Ansage (optional, nur native)"
-                      value="${toolDraft.fillerPhrase}"
-                      placeholder="Ich werfe einen Blick in den Kalender…"
-                      hint="Wird gesprochen, wenn dieses Tool länger braucht; zur Laufzeit übersetzt. Leer = allgemeiner Filler-Pool."
-                      onglk-input="${(host, e) => setDraft(host, "fillerPhrase", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-toggle
-                      label="Aktiv"
-                      checked="${toolDraft.enabled}"
-                      onglk-change="${(host, e) => setDraft(host, "enabled", e.detail.checked)}"
-                    ></glk-toggle>
-                  </div>
-                `}
-                <div slot="actions">
-                  ${toolEditIndex >= 0 &&
-                  html`
-                    <button class="glass-modal__action glass-modal__action--danger" onclick="${removeCustomTool}">
-                      Entfernen
-                    </button>
-                  `}
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.toolModalOpen = false;
-                    }}"
-                  >Abbrechen</button>
-                  <button class="glass-modal__action" onclick="${saveToolDraft}">Übernehmen</button>
-                </div>
-              </glk-modal>
-
-              <glk-modal
-                class="editor"
-                title="${mcpEditIndex >= 0 ? "MCP-Server bearbeiten" : "Neuer MCP-Server"}"
-                open="${mcpModalOpen}"
-                onglk-close="${(host) => {
-                  host.mcpModalOpen = false;
-                }}"
-              >
-                ${mcpDraft &&
-                html`
-                  <div class="tool-form">
-                    ${mcpError && html`<glk-status message="${mcpError}"></glk-status>`}
-
-                    <glk-input
-                      label="Name (Tool-Präfix)"
-                      value="${mcpDraft.name}"
-                      placeholder="crm"
-                      hint="Tools erscheinen als name_toolname (a–z, 0–9, _)"
-                      onglk-input="${(host, e) => setMcpDraft(host, "name", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-input
-                      label="Server-URL (Streamable HTTP)"
-                      value="${mcpDraft.url}"
-                      placeholder="https://mcp.example.com/mcp"
-                      onglk-input="${(host, e) => setMcpDraft(host, "url", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-input
-                      label="Tool-Filter (optional, Komma-getrennt)"
-                      value="${mcpDraft.toolFilter}"
-                      placeholder="leer = alle Tools des Servers"
-                      hint="Unpräfixierte Tool-Namen, z. B. search_customer, book_slot"
-                      onglk-input="${(host, e) => setMcpDraft(host, "toolFilter", e.detail.value)}"
-                    ></glk-input>
-
-                    <glk-input
-                      label="Timeout (ms)"
-                      type="number"
-                      value="${mcpDraft.timeoutMs}"
-                      hint="500–30000; gilt für Verbindung und Tool-Aufrufe"
-                      onglk-input="${(host, e) => setMcpDraft(host, "timeoutMs", e.detail.value)}"
-                    ></glk-input>
-
-                    <div class="group-label">
-                      HTTP-Header — Werte dürfen \${ENV:NAME} enthalten (Secret aus der Server-Umgebung)
-                    </div>
-                    ${mcpDraft.headers.map(
-                      (row, i) => html`
-                        <div class="hdr-row">
-                          <glk-input
-                            placeholder="authorization"
-                            value="${row.k}"
-                            onglk-input="${(host, e) => setMcpHeader(host, i, "k", e.detail.value)}"
-                          ></glk-input>
-                          <glk-input
-                            placeholder="Bearer \${ENV:MCP_API_KEY}"
-                            value="${row.v}"
-                            onglk-input="${(host, e) => setMcpHeader(host, i, "v", e.detail.value)}"
-                          ></glk-input>
-                          <glk-button size="sm icon" variant="tertiary" aria-label="Header entfernen" onclick="${(host) => removeMcpHeader(host, i)}">
-                            ✕
-                          </glk-button>
-                        </div>
-                      `,
-                    )}
-                    <glk-button
-                      size="sm"
-                      variant="secondary"
-                      onclick="${(host) => setMcpDraft(host, "headers", [...host.mcpDraft.headers, { k: "", v: "" }])}"
-                    >+ Header</glk-button>
-
-                    <glk-toggle
-                      label="Aktiv"
-                      checked="${mcpDraft.enabled}"
-                      onglk-change="${(host, e) => setMcpDraft(host, "enabled", e.detail.checked)}"
-                    ></glk-toggle>
-                  </div>
-                `}
-                <div slot="actions">
-                  ${mcpEditIndex >= 0 &&
-                  html`
-                    <button class="glass-modal__action glass-modal__action--danger" onclick="${removeMcpServer}">
-                      Entfernen
-                    </button>
-                  `}
-                  <button
-                    class="glass-modal__action"
-                    onclick="${(host) => {
-                      host.mcpModalOpen = false;
-                    }}"
-                  >Abbrechen</button>
-                  <button class="glass-modal__action" onclick="${saveMcpDraft}">Übernehmen</button>
-                </div>
-              </glk-modal>
-            `}
-      `.css`
-        .head { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
-        /* Duplizieren sitzt rechts außen; der Titel dazwischen darf umbrechen statt zu drücken. */
-        .head glk-title { flex: 1 1 auto; min-width: 0; }
-        .head-action { flex: 0 0 auto; margin-left: auto; }
-        .form { display: flex; flex-direction: column; gap: 14px; }
-        .group-label { font-size: 13px; opacity: 0.75; }
-        .group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-        /* Drei Knöpfe passen auf dem Telefon nicht in eine Zeile; seit GlassKit 1.44 brechen
-           Knöpfe mit „auto" ihren Text nicht mehr um, also bricht die Zeile. */
-        .group-head--wrap { flex-wrap: wrap; justify-content: flex-start; }
-        .empty-hint { font-size: 13px; opacity: 0.55; }
-        /* Formular-Modals breiter als GlassKits Dialog-Default (340px): Header-Zeilen und das
-           JSON-Feld brauchen den Platz. Auf dem Telefon begrenzt ohnehin der Viewport. */
-        glk-modal.editor { --gl-modal-max-width: 560px; }
-        /* GlassKit zentriert den Modal-Body (gedacht für Dialogtext); Formulare stehen wie
-           das Hauptformular linksbündig. */
-        .tool-form { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; padding-right: 4px; text-align: start; }
-        .hdr-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 8px; align-items: center; }
-        .tr-entry { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-top: 1px solid rgba(128,128,128,.22); }
-        .tr-head { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
-        .tr-line { display: flex; gap: 8px; align-items: baseline; line-height: 1.45; }
-        .tr-line--edit { align-items: flex-start; }
-        .tr-line--edit .tr-lang { padding-top: 16px; }
-        /* Ansagen sind ein, zwei Sätze — GlassKits Textarea-Mindesthöhe (120px) wäre hier zu viel. */
-        .tr-edit { flex: 1 1 auto; min-width: 0; --gl-textarea-min-height: 64px; }
-        .tr-add { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
-        .tr-notice { font-size: 13px; color: var(--gl-color-success); }
-        .tr-lang { flex: 0 0 auto; font-size: 11px; letter-spacing: .06em; opacity: .6; min-width: 2.2em; }
-        .tr-missing { opacity: .6; }
-      `;
-    },
-    // Die Selects binden ihren Wert direkt im Template (value="${…}"). Das trägt erst
-    // seit glasskit-elements 1.22.0: Vorher ging ein als Property gesetzter Wert verloren,
-    // solange glk-select seine <option>s noch nicht übernommen hatte, und es brauchte hier
-    // einen observe-Block, der nach jedem Render die value-Attribute nachzog. Ein leerer
-    // Wert ist dabei eine echte Auswahl („Automatisch erkennen", „eigene Stimm-ID").
-    connect: (host) => {
-      load(host);
+    value: render,
+    shadow: false,
+    connect(host) {
+      loadSide(host);
+      const offPop = dismissable(host, {
+        isOpen: (h) => h.menuOpen || h.railPop,
+        close: (h) => {
+          const inMenu = h.querySelector(".vo-menu, .vo-railpop");
+          const hadFocus = inMenu && inMenu.contains(document.activeElement);
+          const trigger = h.menuOpen ? h.querySelector("[data-menu-btn]") : h.querySelector(".glass-split__railbutton");
+          closeMenus(h);
+          if (hadFocus && trigger) trigger.focus();
+        },
+        anchors: (h) => [...h.querySelectorAll(".vo-menu-anchor, .glass-popover-anchor")],
+      });
+      const onKey = (e) => {
+        // Strg/Cmd+S speichert — das Formular ist lang, der Knopf oft außer Sicht.
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          if (!host.modal) save(host);
+          return;
+        }
+        // Escape schließt den Überblick als Sheet, sofern nichts anderes das Ereignis hatte.
+        if (e.key !== "Escape" || e.defaultPrevented || host.layout.asideColumn || !host.ovSheet) return;
+        if (e.target && e.target.closest && e.target.closest("dialog")) return;
+        host.ovSheet = false;
+      };
+      document.addEventListener("keydown", onKey);
+      const onUnload = (e) => {
+        if (!isDirty(host)) return;
+        e.preventDefault();
+        e.returnValue = "";
+      };
+      window.addEventListener("beforeunload", onUnload);
+      return () => {
+        offPop();
+        document.removeEventListener("keydown", onKey);
+        window.removeEventListener("beforeunload", onUnload);
+        stopPreview(host);
+      };
     },
   },
 });

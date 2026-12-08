@@ -14,6 +14,7 @@ import { azureVoicesUrlFor } from "../../native/ttsAzure.js";
 import { kugelRestBase } from "../../native/ttsKugel.js";
 import { TTS_PROVIDERS, type TtsProviderEntry } from "../../tts/catalog.js";
 import { requireAuth } from "../auth.js";
+import { PREVIEW_MAX_CHARS, PreviewError, synthesizePreview } from "../ttsPreview.js";
 
 /** Env-Keys je Provider — bewusst explizit statt dynamisch über process.env. */
 function isConfigured(entry: TtsProviderEntry): boolean {
@@ -349,6 +350,68 @@ export async function ttsRoutes(app: FastifyInstance): Promise<void> {
       const { id } = req.params as { id: string };
       const r = await mistralVoices(`/${encodeURIComponent(id)}`, { method: "DELETE" });
       return reply.code(r.status).send(r.body);
+    },
+  );
+
+  // Hörprobe (0.19.0): ein kurzer Satz mit der Stimme aus dem Formular — auch ungespeichert.
+  app.post(
+    "/preview",
+    {
+      schema: {
+        tags: ["tts"],
+        summary: "Hörprobe einer Stimme (WAV in der Abtastrate der Telefonie)",
+        body: {
+          type: "object",
+          required: ["provider", "text"],
+          properties: {
+            provider: { type: "string", maxLength: 40 },
+            model: { type: "string", maxLength: 200 },
+            voice: { type: "string", maxLength: 200 },
+            language: { type: "string", maxLength: 20 },
+            speed: { type: "number", minimum: 0.5, maximum: 2 },
+            stability: { type: "number", minimum: 0, maximum: 1 },
+            similarityBoost: { type: "number", minimum: 0, maximum: 1 },
+            text: { type: "string", minLength: 1, maxLength: PREVIEW_MAX_CHARS },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const b = req.body as {
+        provider: string;
+        model?: string;
+        voice?: string;
+        language?: string;
+        speed?: number;
+        stability?: number;
+        similarityBoost?: number;
+        text: string;
+      };
+      const entry = TTS_PROVIDERS.find((p) => p.id === b.provider && p.implemented && isReleased(p));
+      if (!entry) return reply.code(400).send({ error: "Unbekannter TTS-Provider" });
+      if (!isConfigured(entry)) {
+        return reply.code(422).send({ error: `${entry.envKey} ist auf dem Server nicht gesetzt` });
+      }
+      try {
+        const wav = await synthesizePreview(
+          {
+            provider: entry.id,
+            // Leeres Modell wie im Anruf auflösen (agentResolver): der Server-Default, den jeder
+            // Builder dann selbst einordnet — sonst klänge die Probe anders als das Telefonat.
+            model: b.model?.trim() || config.defaultAgent.speakModel,
+            ...(b.voice?.trim() ? { voice: b.voice.trim() } : {}),
+            ...(b.language ? { language: b.language } : {}),
+            ...(b.speed !== undefined ? { speed: b.speed } : {}),
+            ...(b.stability !== undefined ? { stability: b.stability } : {}),
+            ...(b.similarityBoost !== undefined ? { similarityBoost: b.similarityBoost } : {}),
+          },
+          b.text,
+        );
+        return reply.header("cache-control", "no-store").type("audio/wav").send(wav);
+      } catch (err) {
+        if (err instanceof PreviewError) return reply.code(err.status).send({ error: err.message });
+        throw err;
+      }
     },
   );
 }

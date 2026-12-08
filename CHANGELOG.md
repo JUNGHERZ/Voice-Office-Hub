@@ -4,6 +4,36 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.0] – 2026-12-08
+
+### Changed
+
+**Neue Admin-Oberfläche.** Alle Ansichten sind nach einem neuen Gestaltungsentwurf neu aufgebaut und richten sich nach vier Geräteklassen. Am Telefon (unter 768 px) liegt die Navigation als schwebende Leiste unten, am Tablet (unter 1200 px) als beschriftete Leiste links, Details öffnen dort als Sheet. Am Desktop steht eine feste Seitenleiste; ist die Arbeitsfläche breit genug, bekommt die Agentenliste im Formular eine eigene Spalte. Maßgeblich ist die Breite der Arbeitsfläche, nicht die des Fensters.
+
+- **Dashboard:** Kacheln, Anrufe pro Tag, Verteilungen nach Status und Agent, am Desktop eine Spalte mit laufenden und letzten Anrufen. Zeitraum 7 oder 30 Tage.
+- **Live:** laufende Anrufe als Karten mit der letzten Äußerung, sekündlich tickender Dauer und den Knöpfen „Details“ und „Beenden“ (mit Rückfrage). Die Liste lädt alle drei Sekunden nach; ein roter Punkt am Menüpunkt „Live“ zeigt in jeder Ansicht, dass gerade Anrufe laufen.
+- **Agents:** Karten mit Rufnummern, Stimme, Sprache und den Anrufen der letzten sieben Tage, am Telefon eine Liste. Suche über Name und Nummer, Filter nach Status.
+- **Agent-Formular:** acht Blöcke (Identität & Nummern, Begrüßung & Sprache, System-Prompt, Stimme, Ansagen, Weiterleitung & Tools, Web-Widget, Gedächtnis & Aufnahme), am Desktop mit Blocknavigation, sonst als Akkordeon. Daneben steht ein Überblick mit den Kennzahlen der letzten sieben Tage und den letzten Anrufen. Neu sind die Hörprobe der eingestellten Stimme, Speichern mit Cmd/Strg+S und eine Rückfrage, bevor ungespeicherte Änderungen verloren gehen: beim Wechsel der Ansicht, beim Abmelden, bei Zurück im Browser und beim Schließen des Tabs. Klonen, übersetzte Ansagen, Testanruf im Browser und Löschen liegen im Menü „Weitere Aktionen“; ein Klon startet inaktiv, ohne Rufnummern und ohne Web-Widget.
+- **Anrufe:** Tabelle (am Telefon eine Liste) mit Filter nach Modus, Zeitraum im Kalender (Tage mit Anrufen sind markiert), Suche nach Rufnummer, „web“ oder Agent-Name, sortierbaren Spalten und Seiten zu je zehn Anrufen. Das Anrufdetail öffnet als Sheet über der Liste, Zurück im Browser schließt es.
+
+Wo der Entwurf Kosten zeigt (vierte Dashboard-Kachel, letzte Spalte der Anrufe), steht die Antwortzeit. Pro Anruf liegen nur Mengen vor (Zeichen, Tokens, Sekunden), keine Preise; eine Kostenzahl aus geschätzten Tarifen sähe genauer aus, als sie ist.
+
+- **GlassKit Elements entfällt.** Die Ansichten rendern ins Light DOM und nutzen die CSS-Klassen von GlassKit direkt. Die Abhängigkeit `@jungherz-de/glasskit-elements` und ihre Auslieferung unter `/vendor` sind entfernt, ebenso die alten Module für Tab-Bar, Formatierung, Symbole und das Anrufdetail als eigene Seite. Der Shell-Cache des Service Workers steht auf `vh-shell-v28`.
+- Die Screenshots im README zeigen die neue Oberfläche im Desktop-Layout, aufgenommen mit Testdaten.
+
+### Added
+
+- `GET /api/stats/overview` und `GET /api/stats/agents` liefern die Kennzahlen eines Zeitraums (`from`/`to` oder `days`, Tagesgrenzen in der Zeitzone `tz`) für Dashboard, Agentenkarten und den Überblick im Formular.
+- `GET /api/requests` filtert zusätzlich nach Zeitraum (`from`, `to`), Agent (`agentId`) und Suchbegriff (`q`), sortiert nach `sort`/`dir` und liefert mit `withLast=true` die letzte Äußerung je Anruf. `status=ended` fasst alle beendeten Anrufe zusammen. `GET /api/requests/days` nennt die Tage mit Anrufen in einem Zeitraum.
+- `POST /api/requests/:id/hangup` beendet einen laufenden Anruf, indem es den Kanal des Anrufers über ARI auflegt. Die Engine verbucht das wie ein Auflegen des Anrufers; Transkript und Abschluss laufen regulär.
+- `POST /api/tts/preview` liefert eine Hörprobe als WAV: die Begrüßung (höchstens 300 Zeichen) mit genau der eingestellten Stimme, gebaut wie im Anruf und in der Abtastrate der Telefonie. Fiele der Bau mangels Schlüssel oder Stimme auf Aura zurück, kommt ein Fehler statt der Ersatzstimme. Ein leeres Modell ersetzt der Server wie im Anruf durch den Default.
+
+### Fixed
+
+- **KugelAudio ohne Stimm-ID fiel still auf Aura zurück.** Das Formular belegte beim Wechsel auf KugelAudio keine Stimme vor, der Anruf klang dann nach Aura. Jetzt spricht ohne ID die erste kuratierte Stimme des Katalogs, und das Formular belegt beim Anbieterwechsel die erste Stimme in der Sprache des Agenten vor.
+- **Legt der Anrufer auf, während ein Weiterleitungsziel klingelt, hört das Klingeln sofort auf.** Bisher klingelte das Ziel bis zum Timeout weiter, und wer abnahm, landete in einem Gespräch, das es nicht mehr gab. Die Ansage „Weiterleitung fehlgeschlagen“ geht in diesem Fall nicht mehr an die schon geschlossene Session.
+- Die Logzeile „Sprechrate gemessen“ nennt den Anbieter, der tatsächlich spricht. Nach einem Rückfall stand dort der eingestellte Anbieter, obwohl die Rate von Aura stammte.
+
 ## [0.18.6] – 2026-12-08
 
 ### Changed

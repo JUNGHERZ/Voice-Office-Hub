@@ -14,6 +14,7 @@
  */
 import { supportsResample } from "../audio/resample.js";
 import { config } from "../config.js";
+import { findTtsProvider } from "../tts/catalog.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
 import { ElevenLabsTtsStream } from "./ttsElevenLabs.js";
@@ -227,9 +228,25 @@ const buildFish: TtsBuilder = (agent, callId, log) => {
   );
 };
 
+/**
+ * Stimme für KugelAudio, wenn am Agenten keine steht: die erste kuratierte des Katalogs.
+ *
+ * KugelAudio kennt keine Stimme im Modellnamen (anders als Aura oder Azure) — ohne ID fiel der
+ * Anruf bis 0.18.6 still auf Aura zurück. Eine leere Stimme entstand dabei nicht nur durch
+ * Vergessen: Das Formular belegte beim Wechsel auf KugelAudio keine Stimme vor. Wer KugelAudio
+ * wählt, soll KugelAudio hören; die Vorbelegung ist ein Hörfehler weniger, kein Ratespiel.
+ */
+export function kugelDefaultVoice(): string | undefined {
+  return findTtsProvider("kugelaudio")?.voices[0]?.id;
+}
+
 const buildKugel: TtsBuilder = (agent, callId, log) => {
   const apiKey = config.kugelaudio.apiKey;
-  const voiceId = agent.speak.voice?.trim();
+  const configured = agent.speak.voice?.trim();
+  const voiceId = configured || kugelDefaultVoice();
+  if (!configured && voiceId) {
+    log.info("KugelAudio ohne Stimm-ID — es spricht die Standardstimme", { voice: voiceId });
+  }
   if (!apiKey || !voiceId) {
     log.warn("KugelAudio-TTS unvollständig (KUGELAUDIO_API_KEY oder Stimm-ID fehlt)", {
       hasKey: Boolean(apiKey),

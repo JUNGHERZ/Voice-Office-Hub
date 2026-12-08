@@ -684,9 +684,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         // Genauigkeit der Sprechuhr — sie gehört sichtbar ins Log, nicht ins Raten.
         if (this.clock.calibrate() && !this.rateLogged) {
           this.rateLogged = true;
+          // Der Anbieter, der TATSÄCHLICH spricht: Nach einem Rückfall (fehlender Key,
+          // unvollständige Konfiguration) ist das Aura, nicht der eingestellte Provider —
+          // sonst stünde die Sprechrate von Aura unter dem Namen der gewählten Stimme.
           this.log.info("Sprechrate gemessen", {
             charsPerSecond: Math.round(this.clock.rate() * 10) / 10,
-            provider: this.agent.speak.provider,
+            provider: this.tts.usage?.()?.provider ?? this.agent.speak.provider,
           });
         }
         this.emit("agentAudioDone");

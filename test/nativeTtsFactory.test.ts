@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { config } from "../src/config.js";
-import { buildNativeTts } from "../src/native/ttsFactory.js";
+import { buildNativeTts, kugelDefaultVoice } from "../src/native/ttsFactory.js";
 import { AzureTtsStream } from "../src/native/ttsAzure.js";
 import { FishTtsStream } from "../src/native/ttsFish.js";
 import { KugelTtsStream } from "../src/native/ttsKugel.js";
@@ -290,15 +290,26 @@ test("ttsFactory: kugelaudio leitet die Sprache ab", () => {
   });
 });
 
-test("ttsFactory: kugelaudio ohne Key oder Stimme → Aura-Fallback", () => {
+test("ttsFactory: kugelaudio ohne Key → Aura-Fallback", () => {
   withKugelKey("", () => {
     const tts = buildNativeTts(testAgent({ speak: { provider: "kugelaudio", model: "kugel-3.5", voice: "2835" } as never }), "call-kugel-5");
     assert.ok(tts instanceof AuraTtsStream);
     tts.close();
   });
+});
+
+// Ohne Stimm-ID spricht die erste kuratierte KugelAudio-Stimme — nicht Aura. Ein leeres
+// Stimmfeld (alter Formular-Default) ließ den Anruf sonst in einer anderen Stimme klingen.
+test("ttsFactory: kugelaudio ohne Stimm-ID → Standardstimme statt Aura", () => {
   withKugelKey("kugel-test", () => {
-    const tts = buildNativeTts(testAgent({ speak: { provider: "kugelaudio", model: "kugel-3.5" } as never }), "call-kugel-6");
-    assert.ok(tts instanceof AuraTtsStream);
-    tts.close();
+    for (const voice of [undefined, "", "  "]) {
+      const tts = buildNativeTts(
+        testAgent({ language: "de", speak: { provider: "kugelaudio", model: "kugel-3.5", voice } as never }),
+        "call-kugel-6",
+      );
+      assert.ok(tts instanceof KugelTtsStream, `voice=${JSON.stringify(voice)}`);
+      assert.equal((tts as KugelTtsStream).configMessage().voice_id, Number(kugelDefaultVoice()));
+      tts.close();
+    }
   });
 });

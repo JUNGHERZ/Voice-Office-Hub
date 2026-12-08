@@ -1,134 +1,368 @@
 /*
- * Globale Styles der Admin-SPA (Light DOM / Host-Ebene).
- * GlassKit-Klassen wirken nur hier im Light DOM; in den Hybrids-Views (Shadow DOM)
- * werden ausschließlich <glk-*>-Elements + die durchdringenden --gl-*-Tokens genutzt.
+ * Styles der Admin-SPA (0.19.0). Die Ansichten rendern im Light DOM mit den GlassKit-
+ * Klassen; hier stehen nur Schale, Gerätezuordnung und kleine Ergänzungen — übernommen
+ * aus dem Mockup (voh.css), ohne dessen Geräterahmen.
  */
 
-/* Reset — sonst weißer Rand um den glass-bg-Aurora-Hintergrund. */
+/* ---------- Grundlage ---------- */
 html, body { margin: 0; padding: 0; }
-/* dvh statt vh: auf mobilen Browsern wächst/schrumpft der Viewport mit der Adressleiste;
-   100vh erzeugt dort einen Überhang, der die Seite unnötig scrollbar macht. */
-body { min-height: 100dvh; }
-
-/* Aurora-Hintergrund deckt den ganzen Viewport (glass-bg ist Light DOM). */
+/* dvh statt vh: Auf Mobilgeräten wächst der Viewport mit der Adressleiste mit. */
+body {
+  min-height: 100dvh;
+  font-family: var(--gl-font-family);
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--gl-color-text);
+}
 .glass-bg { min-height: 100dvh; }
+app-root { display: block; }
 
 /*
- * Sichere Ränder für die installierte App (iOS-PWA).
- *
- * `viewport-fit=cover` (index.html) legt die Seite unter Dynamic Island, Notch und
- * Home-Indicator — ohne die folgenden Insets verschwindet die Kopfzeile teilweise
- * darunter. Im QUERFORMAT wandert die Aussparung an den seitlichen Rand, deshalb zählen
- * auch left/right; `max()` sorgt dafür, dass am Desktop trotzdem die normalen 16px stehen.
+ * Sichere Ränder der installierten App (iOS): viewport-fit=cover legt die Seite unter
+ * Notch und Home-Indicator, im Querformat auch an die Seiten.
  */
 :root {
-  --safe-l: max(16px, env(safe-area-inset-left, 0px));
-  --safe-r: max(16px, env(safe-area-inset-right, 0px));
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
 }
 
-/* Eine zentrierte App-Spalte. Voller glass-bg dahinter. */
-app-root {
-  display: block;
-}
-.app-col {
-  max-width: 640px;
-  margin-inline: auto;
-  /* unten Platz für die floating Tab-Bar (die selbst schon über dem Home-Indicator sitzt) */
-  padding: 24px var(--safe-r) calc(120px + var(--safe-b)) var(--safe-l);
-  box-sizing: border-box;
+.vo-app *, .vo-app *::before, .vo-app *::after { box-sizing: border-box; }
+:where(.vo-app) :where(h1, h2, h3, h4, p, ul, ol, dl, dd, figure) { margin: 0; }
+:where(.vo-app) :where(ul, ol) { padding: 0; list-style: none; }
+:where(.vo-app) svg {
+  width: 20px; height: 20px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
 }
 
-/* Kopfzeile (Brand + Theme-Toggle + Logout) — persistentes Chrome. */
-.app-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  max-width: 640px;
-  margin: 0 auto 8px;
-  padding: calc(16px + var(--safe-t)) var(--safe-r) 0 var(--safe-l);
-  box-sizing: border-box;
+/* Kontrast der gefüllten Primärflächen (weiße Schrift ≥ 4,5:1) */
+:root[data-theme="dark"] { --gl-color-primary-fill: color-mix(in srgb, var(--gl-color-primary) 65%, #000); }
+:root[data-theme="light"] {
+  --gl-color-primary-fill: color-mix(in srgb, var(--gl-color-primary) 75%, #000);
+  --gl-color-primary-text: var(--gl-color-primary-on-surface);
 }
-.app-head__brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  color: var(--gl-color-text-heading);
-  text-decoration: none;
-}
-/* App-Icon statt Text-Badge. Die Rundung liegt schon im SVG; border-radius hält sie,
-   falls hier später ein quadratisches PNG steht. */
-.app-head__logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  display: block;
-  flex: 0 0 auto;
-}
-.app-head__actions { display: flex; gap: 8px; align-items: center; }
+:root { --gl-btn-primary-bg: linear-gradient(135deg, var(--gl-color-primary-fill), color-mix(in srgb, var(--gl-color-primary-dark) 80%, #000)); }
 
-/* Tab-Bar-Icons (Light DOM). */
-app-tabbar .glass-tab-bar__icon svg { width: 22px; height: 22px; }
+/* ---------- Schalen: Telefon · Tablet · Desktop ---------- */
+.vo-shell { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); }
+.vo-shell--tablet {
+  grid-template-columns: 96px minmax(0, 1fr); gap: 16px;
+  padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) calc(16px + var(--safe-l));
+}
+.vo-shell--desktop, .vo-shell--wide { grid-template-columns: 224px minmax(0, 1fr); }
+.vo-navwrap { display: contents; }
+.vo-content { min-width: 0; min-height: 0; height: 100%; }
+/* Telefon: Die Seite selbst scrollt (Adressleiste klappt ein), unten Platz für die Leiste. */
+.vo-shell--phone { height: auto; min-height: 100dvh; }
+.vo-shell--phone .vo-content {
+  height: auto; overflow-x: hidden;
+  padding: calc(8px + var(--safe-t)) calc(16px + var(--safe-r)) calc(132px + var(--safe-b)) calc(16px + var(--safe-l));
+}
+.vo-shell--desktop .vo-content, .vo-shell--wide .vo-content {
+  padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) 16px;
+}
+.vo-view { display: block; height: 100%; min-height: 0; }
+.vo-shell--phone .vo-view { height: auto; }
 
-/* Floating Tab-Bar global positionieren (Host im Light DOM). */
 /*
- * Zentriert per Flexbox statt `left:50% + translateX(-50%)`: Ein `transform` erzeugt einen
- * eigenen Stacking-Context und isoliert damit den Hintergrund, den das `backdrop-filter`
- * der Tab-Bar filtern soll — der Blur hätte dann nur noch den (leeren) Inhalt dieses
- * Kontexts zu verwischen. Ohne transform greift er wieder auf die Seite dahinter.
- * `pointer-events` hält die Fläche links und rechts der Bar klickbar.
+ * Telefon: schwebende Leiste unten. Zentriert per Flexbox statt GlassKits
+ * left:50% + translateX(-50%): Ein transform isoliert den Hintergrund, den das
+ * backdrop-filter der Leiste verwischen soll — der Blur bliebe sonst leer.
  */
-app-tabbar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: calc(16px + var(--safe-b));
-  z-index: 50;
-  display: flex;
+.vo-shell--phone .glass-tab-bar-dock {
+  left: 0; right: 0; transform: none; max-width: none;
   justify-content: center;
-  /* Querformat: die Leiste darf nicht unter die seitliche Aussparung geraten. */
-  padding-inline: var(--safe-l) var(--safe-r);
-  box-sizing: border-box;
+  padding-inline: calc(16px + var(--safe-l)) calc(16px + var(--safe-r));
   pointer-events: none;
 }
-app-tabbar > * { pointer-events: auto; }
+.vo-shell--phone .glass-tab-bar-dock > * { pointer-events: auto; }
+/* Live-Punkt: GlassKit setzt den Badge auf display:flex, das schlägt das hidden-Attribut —
+   ohne diese Regel leuchtet der Punkt auch, wenn kein Anruf läuft. */
+.glass-tab-bar__badge[hidden] { display: none; }
 
-/*
- * Farbgebung der Tab-Bar: BEWUSST keine eigene — es gelten die GlassKit-Werte
- * (--gl-surface-3 → --gl-surface-1, --gl-border-subtle), damit sie exakt aussieht wie im
- * Showcase des Design-Systems.
- *
- * Was hier lange fehlte, war nicht Farbe, sondern der Blur: Sowohl das frühere
- * `transform: translateX(-50%)` als auch ein `view-transition-name` auf dem Host isolieren
- * das Element, und dann hat GlassKits `backdrop-filter` nichts mehr zu filtern. Beides ist
- * oben entfernt — seitdem trägt die Bar mit den Original-Werten.
- */
+/* Tablet: schwebende Leiste mit Beschriftung */
+.vo-rail { --gl-tab-bar-rail-width: 96px; --gl-tab-bar-label-size: 12px; height: 100%; }
+.vo-rail .vo-brand__text { display: none; }
+.vo-rail .vo-trail { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+/* Desktop: bündige Seitenleiste */
+.vo-side { height: 100%; padding-top: max(var(--gl-space-sm), var(--safe-t)); padding-bottom: max(var(--gl-space-sm), var(--safe-b)); }
+.vo-brand { display: flex; align-items: center; gap: 10px; min-width: 0; color: inherit; text-decoration: none; }
+.vo-side .vo-brand { padding: 10px 8px 18px; }
+.vo-brand__text { display: flex; flex-direction: column; min-width: 0; }
+.vo-brand__name { font-weight: 700; font-size: 15px; line-height: 1.2; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-brand__sub { font-size: 12px; color: var(--gl-color-text-muted); }
+.vo-side .vo-trail { display: flex; align-items: center; gap: 8px; padding: 8px; }
+.vo-trail__who { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--gl-color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-side .glass-tab-bar__leading, .vo-side .glass-tab-bar__trailing { align-items: stretch; }
 
-/* Stat-Cards: gestapelt, ab 520px nebeneinander. */
-.stat-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
+/* Logo (wie favicon.svg) */
+.vo-logo {
+  position: relative; display: inline-grid; place-items: center;
+  width: 36px; height: 36px; flex: none; border-radius: 9px; overflow: hidden;
+  background: linear-gradient(135deg, #ffbf52 0%, #f5a623 55%, #d4692a 100%);
+  box-shadow: 0 2px 10px rgba(212, 105, 42, .35);
 }
-@media (min-width: 520px) {
-  .stat-grid { grid-template-columns: repeat(3, 1fr); }
+.vo-logo::after {
+  content: ""; position: absolute; inset: 0 0 48% 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, .42), rgba(255, 255, 255, .08) 50%, rgba(255, 255, 255, 0));
 }
+.vo-logo svg { position: relative; z-index: 1; width: 100%; height: 100%; stroke: #fff; stroke-width: 30; fill: none; }
+.vo-logo text {
+  fill: #fff; stroke: none;
+  font: 800 150px/1 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  text-anchor: middle; letter-spacing: 2px;
+}
+.vo-logo--lg { width: 64px; height: 64px; border-radius: 16px; }
+
+/* Telefon: App-Leiste oben */
+.vo-appbar { display: flex; align-items: center; gap: 10px; padding: 6px 0 4px; }
+.vo-appbar__name { flex: 1 1 auto; min-width: 0; font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- Split-Fläche: Anpassungen je Gerät ---------- */
+.vo-shell--phone .glass-split { display: block; position: static; height: auto; }
+.vo-shell--phone .glass-split__pane {
+  background: none; border: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  border-radius: 0; overflow: visible;
+}
+.vo-shell--phone .glass-split__head { padding: 10px 0 14px; border-bottom: 0; }
+.vo-shell--phone .glass-split__body { overflow: visible; padding: 0; }
+.vo-shell--phone .glass-split__foot { padding: 14px 0 0; border-top: 0; }
+.vo-split--stack { flex-direction: column; overflow-y: auto; }
+.vo-split--stack > .glass-split__pane { flex: none; }
+.vo-split--stack > .glass-split__pane > .glass-split__body { overflow: visible; }
+
+/* Kopf einer Fläche */
+.vo-head { min-height: 64px; flex-wrap: wrap; row-gap: 8px; }
+.vo-head__titles { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.vo-h1 {
+  font-size: 20px; line-height: 1.25; font-weight: 700; letter-spacing: -.005em;
+  color: var(--gl-color-text-heading, var(--gl-color-text));
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vo-shell--phone .vo-h1 { font-size: 26px; line-height: 1.2; white-space: normal; }
+.vo-head__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vo-head__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; }
+.vo-grow { flex: 1 1 auto; }
+.vo-back {
+  display: flex; align-items: center; gap: 4px; margin: 0 0 4px -6px; padding: 6px;
+  border: 0; background: none; border-radius: 10px;
+  color: var(--gl-color-primary-text); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+}
+.vo-back:focus-visible { outline: 2px solid var(--gl-focus-ring); outline-offset: 2px; }
+.vo-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; color: var(--gl-color-text-muted); }
+/* Feste Breite statt flex-basis: Chrome misst die Eigenbreite der Aktionsleiste am Inhalt
+   des Suchfelds, nicht an der Basis – sonst bricht der letzte Knopf in eine zweite Zeile. */
+.vo-search { width: 260px; flex: 0 1 auto; min-width: 180px; }
+.vo-shell--phone .vo-search { flex: 1 1 100%; }
+.vo-muted { color: var(--gl-color-text-muted); }
+.vo-small { font-size: 13px; }
+
+/* ---------- Agent-Formular in Blöcken ---------- */
+.vo-form--sec { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 24px; align-items: start; }
+.vo-secnav { position: sticky; top: 0; z-index: 1; }
+.vo-secnav .glass-list__item { min-height: 54px; padding: 8px 12px; border-radius: 12px; }
+.vo-secnav .glass-list__content { min-width: 0; }
+.vo-secnav .glass-list__subtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vo-blocks { min-width: 0; }
+.vo-form--sec .vo-blk {
+  background: none; border: 0; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none; border-radius: 0; overflow: visible;
+}
+.vo-form--sec .glass-accordion__body { padding: 0 4px 8px; }
+.vo-blk--off { display: none; }
+.vo-acc-h { font: inherit; margin: 0; }
+.vo-blk__head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 20px; }
+.vo-blk__title { font-size: 22px; line-height: 1.2; font-weight: 700; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-blk__lead { font-size: 14px; color: var(--gl-color-text-muted); }
+.vo-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 16px 20px; align-items: start; }
+.vo-span { grid-column: 1 / -1; }
+.vo-sub { margin: 24px 0 10px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--gl-color-text-muted); }
+.vo-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vo-stack { display: flex; flex-direction: column; gap: 12px; }
+.vo-label-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.vo-tall { min-height: 260px; }
+.vo-form--sec .vo-tall { min-height: 360px; }
+.vo-mono { font-family: var(--gl-font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
+.vo-tone-primary { --gl-badge-tone: var(--gl-color-primary); }
+.vo-tone-web { --gl-badge-tone: #0a84ff; }
+.vo-tone-teal { --gl-badge-tone: #22a39a; }
+
+/* Menü und Popover im Fluss (ohne Top-Layer) */
+.vo-menu-anchor { position: relative; }
+.vo-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; }
+.vo-pop-anchor { position: relative; }
+.vo-pop { left: 0; transform: none; z-index: 30; }
+.vo-pop.is-open { transform: none; }
+.vo-pop--end { left: auto; right: 0; }
+.vo-railpop { width: 300px; padding: 6px; }
+/* Popover und Menü liegen in einer Fläche, die selbst backdrop-filter trägt. Deren Blur erfasst
+   den Inhalt darunter nicht (Backdrop-Root, auch in Chrome verifiziert) – Text schiene scharf
+   durch. Deshalb deckend, mit den Werten von GlassKits data-surface="solid". */
+.vo-pop, .vo-menu { background: color-mix(in srgb, #ffffff 14%, var(--gl-color-bg-mid)); }
+[data-theme="light"] .vo-pop, [data-theme="light"] .vo-menu { background: color-mix(in srgb, #ffffff 70%, var(--gl-color-bg-mid)); }
+.vo-calpop { width: 330px; }
+.vo-shell--phone .vo-calpop { width: min(330px, calc(100vw - 32px)); }
+.vo-pop__foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 10px; }
+
+/* ---------- Agents: Karten ---------- */
+.vo-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.vo-acard {
+  position: relative; display: flex; flex-direction: column; gap: 14px;
+  padding: 18px 18px 16px; border-radius: var(--gl-radius-card);
+  background: var(--gl-surface-2); border: 1px solid var(--gl-border-subtle); box-shadow: var(--gl-inset-subtle);
+  transition: background .15s ease, border-color .15s ease;
+}
+.vo-acard:hover { background: var(--gl-surface-3); border-color: var(--gl-border-medium); }
+.vo-acard:focus-within { outline: 2px solid var(--gl-focus-ring); outline-offset: 2px; }
+.vo-acard--off { opacity: .72; }
+.vo-acard__top { display: flex; align-items: flex-start; gap: 12px; }
+.vo-acard__ic {
+  display: grid; place-items: center; width: 40px; height: 40px; flex: none; border-radius: 12px;
+  background: var(--gl-surface-3); color: var(--gl-color-primary-text);
+}
+.vo-acard__t { flex: 1 1 auto; min-width: 0; }
+.vo-acard__name { margin: 0; font-size: 16px; line-height: 1.3; font-weight: 700; }
+.vo-stretch { all: unset; cursor: pointer; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-stretch::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.vo-acard__ddi { margin-top: 2px; font-size: 13px; color: var(--gl-color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vo-acard__figs { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--gl-border-subtle); }
+.vo-agicon {
+  display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px;
+  background: var(--gl-surface-3); color: var(--gl-color-primary-text);
+}
+.vo-agicon svg { width: 16px; height: 16px; }
+
+/* ---------- Anrufe ---------- */
+.vo-calls-body { padding-top: 4px; }
+.vo-tbtn { all: unset; cursor: pointer; font-weight: 600; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-tbtn:hover { text-decoration: underline; }
+.vo-tbtn:focus-visible { outline: 2px solid var(--gl-focus-ring); outline-offset: 2px; border-radius: 4px; }
+.vo-cell-sub { display: block; font-size: 12px; color: var(--gl-color-text-muted); }
+.vo-shell--tablet .vo-opt { display: none; }
+.vo-nowrap { white-space: nowrap; }
+
+/* Anruf-Detail und Überblick als Sheet */
+.vo-float { --gl-sheet-bottom-inset: 8px; }
+.vo-sheet-body { display: flex; flex-direction: column; gap: 18px; }
+.vo-tr { display: flex; flex-direction: column; gap: 10px; }
+.vo-tr__line { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; font-size: 14px; line-height: 1.45; }
+.vo-tr__who { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--gl-color-text-muted); padding-top: 2px; }
+.vo-tr__line--agent .vo-tr__who { color: var(--gl-color-primary-text); }
+.vo-tr__tool { grid-column: 2; justify-self: start; }
+.vo-h3 { font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--gl-color-text-muted); margin: 0 0 8px; }
+.vo-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.vo-kv > div { min-width: 0; }
+
+/* Dashboard */
+.vo-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; }
+.vo-tile {
+  display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--gl-radius-card);
+  background: var(--gl-surface-2); border: 1px solid var(--gl-border-subtle); box-shadow: var(--gl-inset-subtle); min-width: 0;
+}
+.vo-tile__k { font-size: 13px; color: var(--gl-color-text-muted); }
+.vo-tile__v { font-size: 28px; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-tile__foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; min-height: 22px; }
+.vo-tile .glass-columns { --gl-columns-height: 20px; }
+.vo-panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.vo-shell--tablet .vo-panels, .vo-shell--desktop .vo-panels, .vo-shell--wide .vo-panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vo-panel {
+  display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--gl-radius-card);
+  background: var(--gl-surface-2); border: 1px solid var(--gl-border-subtle); box-shadow: var(--gl-inset-subtle); min-width: 0;
+}
+.vo-panel--wide { grid-column: 1 / -1; }
+.vo-panel__h { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.vo-panel__t { font-size: 15px; font-weight: 600; margin: 0; }
+.vo-live { display: flex; flex-direction: column; gap: 12px; }
+.vo-livecard {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--gl-radius-card);
+  background: var(--gl-surface-2); border: 1px solid var(--gl-border-subtle);
+}
+.vo-livecard__q { font-size: 14px; color: var(--gl-color-text-muted); border-left: 0; margin: 0; }
+.vo-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--gl-color-success);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--gl-color-success) 25%, transparent);
+}
+.vo-dot--idle { background: var(--gl-color-text-muted); box-shadow: none; opacity: .5; }
+.vo-note { font-size: 12px; color: var(--gl-color-text-muted); }
+.vo-fill { fill: currentColor; stroke: none; }
+/* GlassKit zeichnet Icons im Primärknopf als Fläche (stroke-width 0); unsere Icons sind Linien
+   und blieben dort unsichtbar (etwa das Plus in „Neuer Agent“). */
+.glass-btn--primary svg { fill: none; stroke: var(--gl-icon-on-primary, currentColor); stroke-width: 2; }
+
+/* ---------- Ergänzungen ---------- */
+.vo-contents { display: contents; }
+.glass-split__head.glass-sheet__head { margin: 0; }
+/* Telefon: Kalender unter der ganzen Aktionszeile statt am Knopf */
+.vo-shell--phone .vo-head__actions { position: relative; }
+.vo-shell--phone .vo-pop-anchor { position: static; }
+.vo-shell--phone .vo-calpop { left: 0; right: auto; }
+
+/* ---------- Ergänzungen der echten App (nicht im Mockup) ---------- */
+
+/* Sheets am Telefon decken die ganze Seite (nicht nur eine Fläche) und liegen über der Leiste. */
+.vo-shell--phone .glass-sheet-overlay { position: fixed; }
+
+/* Ladezustand und Fehler in einer Fläche */
+.vo-status { display: flex; align-items: center; gap: 10px; padding: 18px 4px; font-size: 14px; color: var(--gl-color-text-muted); }
+.vo-status--error { color: var(--gl-color-error); }
+
+/* Audio-Player im Anruf-Detail: volle Breite, ruhige Höhe */
+.vo-audio { width: 100%; height: 40px; margin-top: 8px; }
+
+/* Rechts bündige Zahl in einer Zeile */
+.vo-num { font-variant-numeric: tabular-nums; }
+
+/* Toast liegt über Sheets und Modals */
+.vo-toast { z-index: 2000; }
+
+/* Fehlermeldung unter einem Feld (Anmeldung) */
+.vo-error { font-size: 13px; color: var(--gl-color-error); }
+
+/* Dialoge des Agent-Formulars (HTTP-Tool, MCP-Server, Stimme, Übersetzungen): breiter als eine
+   Bestätigung, Felder linksbündig, langer Inhalt scrollt im Körper statt über den Rand. */
+.vo-modal { --gl-modal-max-width: 560px; }
+.vo-modal__body {
+  display: flex; flex-direction: column; gap: 14px; text-align: start;
+  max-height: min(62dvh, 560px); overflow-y: auto;
+}
+.vo-hdr-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: center; }
+.vo-stack--tight { gap: 8px; }
+.vo-row--after { margin-top: 10px; }
+
+/* Übersetzte Ansagen: Original und Übersetzung untereinander */
+.vo-tr-add { display: flex; align-items: flex-end; gap: 8px; }
+.vo-tr-add > .glass-input-group { flex: 1 1 auto; min-width: 0; }
+.vo-tr-notice { font-size: 13px; color: var(--gl-color-success); }
+.vo-tr-entry { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; border-top: 1px solid var(--gl-border-subtle); }
+.vo-tr-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.vo-tr-line { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 14px; line-height: 1.45; }
+.vo-tr-lang { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--gl-color-text-muted); padding-top: 2px; }
+.vo-tr-edit { min-height: 64px; }
+
+/* Anmeldung: eine schmale Spalte in der Mitte */
+.vo-login { min-height: 100dvh; display: grid; place-items: start center; padding: max(10vh, 48px) 16px 48px; box-sizing: border-box; }
+.vo-login__card { width: min(100%, 380px); display: flex; flex-direction: column; gap: 16px; text-align: center; }
+.vo-login__card .vo-logo { margin: 0 auto 4px; }
+.vo-login__title { font-size: 22px; font-weight: 700; margin: 0; color: var(--gl-color-text-heading, var(--gl-color-text)); }
+.vo-login__sub { margin: 0; color: var(--gl-color-text-muted); }
 
 /* ---- Ansichtswechsel ---- */
 /*
- * Die neue Ansicht blendet nur ein, alles andere bleibt lebendig stehen. Bewusst ohne View
- * Transition: Währenddessen zeigt der Browser nur Abbilder, und eine benannte Gruppe wie die
- * Inhaltsspalte liegt über der Wurzel, in der die Tab-Bar steckt; ihr z-index zählt dort
- * nicht. Die Seite lief dadurch 220 ms über die Bar, deren `backdrop-filter` nichts mehr
- * hinter sich hatte. Ein Name für die Bar hilft nicht: Er isoliert das `backdrop-filter`
- * (headless in Chrome verifiziert: mit Namen kein Blur, ohne Namen sichtbar).
+ * Die neue Ansicht blendet nur ein, alles andere bleibt stehen. Bewusst ohne View
+ * Transition: Währenddessen zeigt der Browser nur Abbilder, und das backdrop-filter der
+ * Leiste hätte nichts mehr hinter sich (headless in Chrome verifiziert).
  */
-@keyframes view-in {
-  from { opacity: 0; }
-}
+@keyframes view-in { from { opacity: 0; } }
+/* Sheets (Überblick, Anruf-Detail) entstehen schon „aktiv" — ohne Zustandswechsel liefe
+   GlassKits Transition nicht. Die Keyframes holen den Auftritt nach. */
+@keyframes vo-sheet-side { from { transform: translateX(calc(100% + var(--gl-sheet-side-inset, 16px))); } }
+@keyframes vo-sheet-up { from { transform: translateY(100%); } }
 @media (prefers-reduced-motion: no-preference) {
-  .app-col > * { animation: view-in 0.22s cubic-bezier(0.22, 0.61, 0.36, 1); }
+  .vo-view { animation: view-in 0.22s cubic-bezier(0.22, 0.61, 0.36, 1); }
+  .glass-split__sheet.is-active > .glass-sheet { animation: vo-sheet-side 0.28s cubic-bezier(0.22, 0.61, 0.36, 1); }
+  .vo-float.is-active { animation: view-in 0.2s ease-out; }
+  .vo-float.is-active > .glass-sheet { animation: vo-sheet-up 0.3s cubic-bezier(0.22, 0.61, 0.36, 1); }
 }

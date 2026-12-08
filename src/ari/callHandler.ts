@@ -661,6 +661,8 @@ async function runAgentCall(
   // leer, hat der Anrufer aufgelegt (oder ein durchgestelltes Gespräch endete, s. u.).
   let hangupReason: string | undefined;
   let maxDurationTimer: NodeJS.Timeout | undefined;
+  // Bricht ein laufendes Klingeln beim Weiterleitungsziel ab, sobald der Anrufer weg ist.
+  const transferAbort = new AbortController();
   // Bricht die Begrüßungs-Erzeugung ab, sobald der Kanal weg ist (auch schon im Rufton).
   const greetingAbort = new AbortController();
   const abortGreeting = () => greetingAbort.abort();
@@ -726,6 +728,9 @@ async function runAgentCall(
     if (cleaned) return;
     cleaned = true;
     log.info("Teardown", { status });
+    // Zuerst: Klingelt gerade ein Weiterleitungsziel, soll es sofort aufhören — nicht erst
+    // nach dem Timeout, und niemand soll mehr in ein beendetes Gespräch abnehmen können.
+    transferAbort.abort();
     if (hangupTimer) clearTimeout(hangupTimer);
     if (maxDurationTimer) clearTimeout(maxDurationTimer);
     if (drainInterval) clearInterval(drainInterval);
@@ -973,7 +978,10 @@ async function runAgentCall(
         const dial = deps.resolveOutboundTransfer(agent, target, meta.callerNumber);
         if (dial.callerId) log.info("Externer Transfer über Trunk", { target, callerId: dial.callerId });
         await store.setTransfer(requestId, { attempted: true, target });
-        const result = await deps.transferIntoBridge(client, bridge, dial.target, { callerId: dial.callerId });
+        const result = await deps.transferIntoBridge(client, bridge, dial.target, {
+          callerId: dial.callerId,
+          signal: transferAbort.signal,
+        });
         await store.setTransfer(requestId, { attempted: true, target, connected: result.connected });
         transferRinging = false;
         if (result.connected) {
@@ -987,9 +995,11 @@ async function runAgentCall(
           calleeChannel = result.channel;
           // Legt der Mitarbeiter auf, endet der ganze Anruf (Caller-Hangup deckt cleanup ohnehin ab).
           client.on("ChannelDestroyed", onCalleeGone);
-        } else {
+        } else if (!cleaned) {
           // Niemand erreichbar → Agent ist wieder voll aktiv und setzt den Kontext fort.
           // Ansage in der Anrufersprache (Fallback: Config-Default in der Standardsprache).
+          // Nicht, wenn der Anrufer während des Klingelns aufgelegt hat: Dann ist die Session
+          // schon geschlossen, und die Ansage hätte niemanden mehr.
           session?.injectMessage(localizer.resolve("transferFailed"));
         }
         return result;

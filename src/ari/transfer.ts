@@ -20,6 +20,12 @@ export interface TransferOptions {
   /** Absender-CLI (sipgate-Format `49…`) für externe Wahl über den Trunk → P-Preferred-Identity. */
   callerId?: string;
   appArgs?: string;
+  /**
+   * Bricht das Klingeln ab: Legt der Anrufer auf, solange das Ziel noch klingelt, legt der
+   * Aufrufer hierüber auch den Ziel-Kanal auf. Ohne das klingelte das Zieltelefon bis zum
+   * Timeout weiter — und wer abnahm, landete in einem Gespräch, das es nicht mehr gab.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -72,14 +78,20 @@ export async function transferIntoBridge(
     outbound = undefined;
   }
 
+  // Der Anrufer ist schon weg, bevor überhaupt gewählt wurde: gar nicht erst klingeln lassen.
+  if (opts.signal?.aborted) return { connected: false };
+
   return new Promise<{ connected: boolean; channel?: any }>((resolve) => {
     let settled = false;
+    let connectedOutcome = false;
     const done = (connected: boolean) => {
       if (settled) return;
       settled = true;
+      connectedOutcome = connected;
       clearTimeout(timer);
       client.removeListener("StasisStart", onStart);
       client.removeListener("ChannelDestroyed", onDestroyed);
+      opts.signal?.removeEventListener("abort", onAbort);
       // Bei Erfolg den Ziel-Kanal zurückgeben, damit der callHandler die durchgeschaltete
       // Beendigung verdrahten kann (legt eine Seite auf → ganzer Anruf endet).
       resolve({ connected, channel: connected ? outbound : undefined });
@@ -140,17 +152,32 @@ export async function transferIntoBridge(
       }
     };
 
+    // Der Anrufer legt auf, während das Ziel noch klingelt: Ziel-Kanal auflegen, fertig.
+    const onAbort = () => {
+      if (settled) return;
+      log.info("Anrufer hat aufgelegt — Klingeln beim Ziel abgebrochen", { target });
+      void cleanup();
+      done(false);
+    };
+
     client.on("StasisStart", onStart);
     client.on("ChannelDestroyed", onDestroyed);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     const startOriginate = outbound
       ? outbound.originate(originateOpts)
       : client.channels.originate(originateOpts).then((ch: any) => (outbound = ch));
 
-    Promise.resolve(startOriginate).catch(async (err: unknown) => {
-      log.error("Originate fehlgeschlagen", { err: String(err) });
-      await cleanup();
-      done(false);
-    });
+    Promise.resolve(startOriginate)
+      .then(async () => {
+        // Abgebrochen (oder abgelaufen), während der Kanal noch entstand: Das Auflegen oben
+        // ging ins Leere, weil es ihn da noch nicht gab — jetzt gibt es ihn, also nachholen.
+        if (settled && !connectedOutcome) await cleanup();
+      })
+      .catch(async (err: unknown) => {
+        log.error("Originate fehlgeschlagen", { err: String(err) });
+        await cleanup();
+        done(false);
+      });
   });
 }

@@ -2,7 +2,7 @@
 
 **🇬🇧 English** · [🇩🇪 Deutsch](README.de.md)
 
-[![Version](https://img.shields.io/badge/version-0.18.6-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.18.6-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.0-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.0-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Part of the **"*-Office-Hub"** product family
 > (sister project: Message-Office-Hub for chat/email/WhatsApp/SMS).
@@ -36,9 +36,11 @@
 
 ## 📸 Glimpses (Admin UI)
 
-| Dashboard | Agents | Edit agent | Call detail |
-|:--:|:--:|:--:|:--:|
-| <img src="docs/screenshots/voh_admin_ui_intro1.png" alt="Dashboard" width="210"> | <img src="docs/screenshots/voh_admin_ui_intro3.png" alt="Agents list" width="210"> | <img src="docs/screenshots/voh_admin_ui_intro4.png" alt="Edit agent" width="210"> | <img src="docs/screenshots/voh_admin_ui_intro2.png" alt="Call detail with transcript" width="210"> |
+| Dashboard | Agents |
+|:--:|:--:|
+| <img src="docs/screenshots/voh_admin_ui_intro1.png" alt="Dashboard with call figures, calls per day and recent calls" width="420"> | <img src="docs/screenshots/voh_admin_ui_intro3.png" alt="Agents as cards with numbers, voice and calls of the last seven days" width="420"> |
+| **Edit agent** | **Call detail** |
+| <img src="docs/screenshots/voh_admin_ui_intro4.png" alt="Agent form: voice block with block navigation and overview" width="420"> | <img src="docs/screenshots/voh_admin_ui_intro2.png" alt="Calls table with the call detail sheet, summary and transcript" width="420"> |
 
 ## How it works
 
@@ -48,7 +50,7 @@ Everything runs in a **single Docker container** (Asterisk + Node core + MongoDB
 
 The telephony side connects to a **freely selectable SIP trunk provider** — **sipgate** (tested in production), easybell, Placetel, fonial, Telekom CompanyFlex, Twilio/Telnyx, and more — configured via `.env` (one trunk per appliance, registration **or** static-IP auth). See the provider overview in **[docs/trunks.md](docs/trunks.md)**.
 
-The **admin UI** is an API-first app: a Node/**Fastify** service exposes a **JSON API** (agents CRUD, calls/requests, OpenAPI); the frontend is a **[Hybrids.js](https://hybrids.js.org/)** SPA in the **[GlassKit](https://glasskit.jungherz.com/)** glass look (Web Components, no build step). Available on `UI_PORT` (default `8080`) once `ADMIN_PASSWORD` is set; OpenAPI at `/openapi.json`, Swagger UI at `/docs`.
+The **admin UI** is an API-first app: a Node/**Fastify** service exposes a **JSON API** (agents CRUD, calls/requests, OpenAPI); the frontend is a **[Hybrids.js](https://hybrids.js.org/)** SPA in the **[GlassKit](https://glasskit.jungherz.com/)** glass look (custom elements, no build step), with layouts for phone, tablet, desktop and wide screens. Available on `UI_PORT` (default `8080`) once `ADMIN_PASSWORD` is set; OpenAPI at `/openapi.json`, Swagger UI at `/docs`.
 
 ## Used by
 

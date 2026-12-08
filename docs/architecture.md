@@ -74,12 +74,12 @@ Audio-Blobs liegen in **GridFS** ([db/gridfs.ts](../src/db/gridfs.ts)); das Requ
 
 ## Admin-UI & Management-API
 
-API-First, **Node/TypeScript** (kein Python). Ein eigener **Fastify**-Prozess (`src/admin/`, via supervisord, Port `UI_PORT`/Default 8080) stellt eine **JSON-API** bereit und liefert das statische Frontend aus. Er teilt mit dem Telefonie-Kern nur die **Mongoose-Modelle** (eine Quelle der Wahrheit, kein Schema-Drift) und ist von der Telefonie entkoppelt (startet nur bei gesetztem `ADMIN_PASSWORD`).
+API-First, **Node/TypeScript** (kein Python). Ein eigener **Fastify**-Prozess (`src/admin/`, via supervisord, Port `UI_PORT`/Default 8080) stellt eine **JSON-API** bereit und liefert das statische Frontend aus. Er teilt mit dem Telefonie-Kern nur die **Mongoose-Modelle** (eine Quelle der Wahrheit, kein Schema-Drift) und ist von der Telefonie entkoppelt (startet nur bei gesetztem `ADMIN_PASSWORD`). Einzige Berührung: „Beenden“ in der Live-Ansicht legt den Kanal des Anrufers über ARI auf; die Engine verbucht das wie ein Auflegen des Anrufers.
 
-- **API:** Agents-CRUD (`/api/agents`), Anrufe/Requests read + Aufnahme-Stream (`/api/requests`, `/api/requests/:id/recording` aus GridFS), eingebaute Tools (`/api/tools`), Login/Session (`/api/login|logout|me`).
+- **API:** Agents-CRUD (`/api/agents`), Anrufe/Requests lesen mit Filter, Suche und Sortierung samt Aufnahme-Stream (`/api/requests`, `/api/requests/:id/recording` aus GridFS), laufenden Anruf beenden (`POST /api/requests/:id/hangup`), Kennzahlen für Dashboard und Agenten (`/api/stats/overview`, `/api/stats/agents`), Stimmen und Hörprobe (`/api/tts/voices`, `POST /api/tts/preview`), eingebaute Tools (`/api/tools`), Login/Session (`/api/login|logout|me`).
 - **Auth:** UI-Login per `ADMIN_PASSWORD` → signiertes Session-Cookie; zusätzlich API-Key (`x-api-key` = `ADMIN_API_KEY`) für externen Zugriff.
 - **OpenAPI:** Spec unter `/openapi.json`, Swagger-UI unter `/docs` (`@fastify/swagger`).
-- **Frontend** (`webui/`): **Hybrids.js**-SPA im **GlassKit**-Glas-Look (eigene `<glk-*>`-Web-Components), **ohne Build** (native ES-Module + Import-Map; GlassKit/Hybrids aus `node_modules` ausgeliefert). Zentrierte 640px-Spalte, Dark-Default, Floating-Tab-Bar, View-Transitions. Views: Login, Dashboard, Live (laufende Anrufe, Polling), Agents (Liste/CRUD inkl. Tool-/MCP-Editoren), Anrufe (Liste/Detail mit Audio-Player, Transkript, Summary, Metrik-Badges; laufende Anrufe aktualisieren sich selbst).
+- **Frontend** (`webui/`): **Hybrids.js**-SPA mit **GlassKit**-CSS im Glas-Look, **ohne Build** (native ES-Module + Import-Map; GlassKit/Hybrids aus `node_modules` ausgeliefert). Die Ansichten rendern ins Light DOM und nutzen die GlassKit-Klassen direkt, seit 0.19.0 ohne GlassKit Elements. Vier Geräteklassen ([layout.js](../webui/js/layout.js)): Telefon unter 768 px mit schwebender Leiste unten, Tablet unter 1200 px mit beschrifteter Leiste links und Details als Sheet, Desktop mit fester Seitenleiste, breit mit eigener Spalte für die Agentenliste. Views: Login, Dashboard (Kennzahlen, Anrufe pro Tag, letzte Anrufe), Live (laufende Anrufe, Polling alle 3 s, Beenden), Agents (Karten; Formular in acht Blöcken mit Überblick, Hörprobe, Tool-/MCP-Editoren und übersetzten Ansagen), Anrufe (Tabelle mit Filter, Kalender und Suche; Detail als Sheet mit Audio-Player, Transkript, Summary und Metriken). Ein Service Worker hält die Shell im Cache.
 
 ## Verzeichnisstruktur
 
@@ -94,7 +94,7 @@ src/
   tools/              Function-Calling (registry + handlers der Built-ins, per-Call-Toolset mit HTTP-Tools)
   llm/                Post-Call-Summary via Requesty
   db/                 Mongoose-Connection, Models, GridFS, Repository
-  admin/              Admin-UI/API: Fastify-Server, Auth, Routen (agents, requests)
+  admin/              Admin-UI/API: Fastify-Server, Auth, Routen (agents, requests, stats, tts, tools, ambience, widget)
   scripts/            seedAgents.ts (Demo-Agents)
   util/               Logger, Audio-Helfer
 webui/                Statisches Admin-Frontend (Hybrids-SPA + GlassKit, kein Build)

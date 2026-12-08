@@ -276,6 +276,33 @@ test("Transfer-Klingelphase: Caller-Audio blockiert, Ansage fließt weiter", asy
   assert.equal(s.session.sentAudio.length, 1, "nach Fehlschlag: Gates wieder offen");
 });
 
+// 11b ─ Anrufer legt auf, während das Ziel klingelt: Klingeln abbrechen, keine Fehlschlag-Ansage.
+test("Transfer-Klingelphase: Auflegen des Anrufers bricht das Klingeln ab", async () => {
+  let signal: AbortSignal | undefined;
+  const s = makeCall({
+    deps: {
+      transferIntoBridge: (_client, _bridge, _target, opts) =>
+        new Promise<{ connected: boolean }>((res) => {
+          signal = opts?.signal;
+          signal?.addEventListener("abort", () => res({ connected: false }), { once: true });
+        }),
+    },
+  });
+  await s.start();
+  void s.session.emitFunctionCall([
+    { id: "t1", name: "transfer_call", argumentsJson: JSON.stringify({ target: "101" }) },
+  ]);
+  await settle();
+  assert.ok(signal, "das Abbruch-Signal wird an den Transfer durchgereicht");
+  assert.equal(signal.aborted, false, "während es klingelt, bleibt es offen");
+
+  s.client.emitStasisEnd(s.channel);
+  await waitFor(() => s.repo.finalized.length >= 1);
+  await settle(6);
+  assert.equal(signal.aborted, true, "der Teardown bricht das Klingeln ab");
+  assert.deepEqual(s.session.injectedMessages, [], "keine Ansage in einen beendeten Anruf");
+});
+
 // 12 ─ Cleanup-Idempotenz: StasisEnd + ChannelDestroyed → genau ein Teardown.
 test("Cleanup: StasisEnd und ChannelDestroyed führen zu genau einem Teardown", async () => {
   const s = makeCall();

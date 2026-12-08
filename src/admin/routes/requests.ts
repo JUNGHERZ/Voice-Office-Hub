@@ -1,13 +1,31 @@
 /**
- * Management-API: Requests (Anrufe) lesen + Aufnahme-Download (GridFS).
- * Read-only. Geschützt per requireAuth (Session-Cookie ODER API-Key).
+ * Management-API: Requests (Anrufe) lesen, Aufnahme-Download (GridFS) und — seit 0.19.0 —
+ * einen laufenden Anruf beenden. Geschützt per requireAuth (Session-Cookie ODER API-Key).
  */
 import type { FastifyInstance } from "fastify";
-import type { Types } from "mongoose";
+import type { PipelineStage, Types } from "mongoose";
 
+import { config } from "../../config.js";
 import { openRecordingDownload } from "../../db/gridfs.js";
+import { Agent } from "../../db/models/Agent.js";
 import { RequestModel } from "../../db/models/Request.js";
+import { logger } from "../../util/logger.js";
 import { requireAuth } from "../auth.js";
+import {
+  buildListFilter,
+  dayExpr,
+  escapeRegex,
+  listProjection,
+  normalizeSort,
+  parseDate,
+  safeTimeZone,
+  SORT_KEYS,
+  sortStages,
+  STATUS_FILTERS,
+  type ListQuery,
+} from "../requestQuery.js";
+
+const log = logger.child({ mod: "admin-requests" });
 
 const idParam = {
   type: "object",
@@ -21,45 +39,145 @@ const listQuery = {
     limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     skip: { type: "integer", minimum: 0, default: 0 },
     mode: { type: "string", enum: ["agent", "passthrough"] },
-    status: { type: "string", enum: ["in_progress", "completed", "failed", "abandoned"] },
+    status: {
+      type: "string",
+      enum: [...STATUS_FILTERS],
+      description: "Gespeicherter Status; „ended“ = alle beendeten Anrufe",
+    },
+    from: { type: "string", description: "Beginn des Zeitraums (ISO, inklusive)" },
+    to: { type: "string", description: "Ende des Zeitraums (ISO, exklusive)" },
+    q: { type: "string", description: "Suche: Rufnummer (Ziffern), „web“ oder Agent-Name" },
+    agentId: { type: "string" },
+    sort: { type: "string", enum: [...SORT_KEYS], default: "time" },
+    dir: { type: "string", enum: ["asc", "desc"] },
+    withLast: { type: "boolean", description: "Letzte Äußerung je Anruf mitliefern (Live-Ansicht)" },
   },
 } as const;
+
+const daysQuery = {
+  type: "object",
+  properties: {
+    from: { type: "string", description: "Beginn (ISO, inklusive)" },
+    to: { type: "string", description: "Ende (ISO, exklusive)" },
+    tz: { type: "string", description: "IANA-Zeitzone der Tagesgrenzen, z. B. Europe/Berlin" },
+  },
+  required: ["from", "to"],
+} as const;
+
+/** Agenten-Namen als Map (für die Zeilen) und alphabetische Reihenfolge (Sortierung). */
+async function agentDirectory() {
+  const agents = await Agent.find({}, { name: 1 })
+    .collation({ locale: "de" })
+    .sort({ name: 1 })
+    .lean<Array<{ _id: Types.ObjectId; name: string }>>();
+  return {
+    list: agents,
+    order: agents.map((a) => a._id),
+    names: new Map(agents.map((a) => [String(a._id), a.name])),
+  };
+}
 
 export async function requestRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("preHandler", requireAuth);
 
-  // Liste (paginiert, kompakte Projektion — ohne volles Transkript)
+  // Liste: gefiltert, sortiert, paginiert — kompakte Projektion ohne volles Transkript.
   app.get("/", { schema: { tags: ["requests"], summary: "Anrufe auflisten", querystring: listQuery } }, async (req) => {
-    const q = req.query as { limit?: string; skip?: string; mode?: string; status?: string };
+    const q = req.query as ListQuery & { limit?: number; skip?: number; withLast?: boolean };
     const limit = Math.min(Number(q.limit) || 50, 200);
     const skip = Math.max(Number(q.skip) || 0, 0);
-    const filter: Record<string, unknown> = {};
-    if (q.mode) filter.mode = q.mode;
-    if (q.status) filter.status = q.status;
+
+    const dir = await agentDirectory();
+    const term = q.q?.trim();
+    const nameRx = term ? new RegExp(escapeRegex(term), "i") : undefined;
+    const byName = nameRx ? dir.list.filter((a) => nameRx.test(a.name)).map((a) => a._id) : [];
+    const filter = buildListFilter(q, byName);
+    const sort = normalizeSort(q.sort, q.dir);
 
     const [items, total] = await Promise.all([
-      RequestModel.find(filter)
-        .select(
-          "mode callerNumber targetNumber status startedAt endedAt durationSec transcriptionStatus recording.gridFsId recording.durationSec summary.status agentId",
-        )
-        // Agenten-Name für die Listen-Beschriftung ("Web → 123 (Weiterleitungs Fred)").
-        .populate("agentId", "name")
-        .sort({ startedAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      RequestModel.aggregate([
+        { $match: filter } as PipelineStage,
+        ...sortStages(sort.key, sort.dir, dir.order),
+        { $skip: skip },
+        { $limit: limit },
+        { $project: listProjection(Boolean(q.withLast)) } as PipelineStage,
+      ]),
       RequestModel.countDocuments(filter),
     ]);
-    return { items, total, limit, skip };
+    // Wie früher populate("agentId", "name"): die Zeilen tragen { _id, name } des Agenten.
+    for (const item of items as Array<{ agentId?: unknown }>) {
+      if (item.agentId) {
+        const id = String(item.agentId);
+        item.agentId = { _id: id, name: dir.names.get(id) ?? "" };
+      }
+    }
+    return { items, total, limit, skip, sort: sort.key, dir: sort.dir === 1 ? "asc" : "desc" };
   });
+
+  // Tage mit Anrufen (Markierungen im Kalender des Zeitraum-Filters).
+  app.get(
+    "/days",
+    { schema: { tags: ["requests"], summary: "Tage mit Anrufen", querystring: daysQuery } },
+    async (req, reply) => {
+      const q = req.query as { from?: string; to?: string; tz?: string };
+      const from = parseDate(q.from);
+      const to = parseDate(q.to);
+      if (!from || !to) return reply.code(400).send({ error: "from/to fehlen oder sind ungültig" });
+      const tz = safeTimeZone(q.tz);
+      const rows = await RequestModel.aggregate<{ _id: string }>([
+        { $match: { startedAt: { $gte: from, $lt: to } } },
+        { $group: { _id: dayExpr(tz) } },
+        { $sort: { _id: 1 } },
+      ]);
+      return { days: rows.map((r) => r._id), tz };
+    },
+  );
 
   // Detail (vollständig)
   app.get("/:id", { schema: { tags: ["requests"], summary: "Anruf (Detail)", params: idParam } }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const request = await RequestModel.findById(id).populate("agentId", "name").lean();
+    // recording.enabled: Das Detail erklärt eine fehlende Aufnahme („für diesen Agenten aus").
+    const request = await RequestModel.findById(id).populate("agentId", "name recording").lean();
     if (!request) return reply.code(404).send({ error: "not found" });
     return { request };
   });
+
+  // Laufenden Anruf beenden: legt den Kanal des Anrufers über ARI auf. Der Engine-Prozess
+  // sieht das wie ein Auflegen des Anrufers und räumt regulär auf (Transkript, Abschluss).
+  app.post(
+    "/:id/hangup",
+    { schema: { tags: ["requests"], summary: "Laufenden Anruf beenden", params: idParam } },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const doc = await RequestModel.findById(id, { status: 1, channelId: 1 }).lean<{
+        status?: string;
+        channelId?: string;
+      }>();
+      if (!doc) return reply.code(404).send({ error: "not found" });
+      if (doc.status !== "in_progress" || !doc.channelId) {
+        return reply.code(409).send({ error: "Der Anruf läuft nicht mehr." });
+      }
+      const url = `${config.ari.url.replace(/\/$/, "")}/ari/channels/${encodeURIComponent(doc.channelId)}`;
+      const auth = Buffer.from(`${config.ari.username}:${config.ari.password}`).toString("base64");
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: "DELETE",
+          headers: { authorization: `Basic ${auth}` },
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch (err) {
+        log.warn("Auflegen über ARI nicht erreichbar", { id, err: String(err) });
+        return reply.code(502).send({ error: "Telefonanlage nicht erreichbar." });
+      }
+      if (res.status === 404) return reply.code(409).send({ error: "Der Anruf läuft nicht mehr." });
+      if (!res.ok) {
+        log.warn("Auflegen über ARI abgelehnt", { id, status: res.status });
+        return reply.code(502).send({ error: `Telefonanlage lehnt ab (HTTP ${res.status}).` });
+      }
+      log.info("Anruf aus der Verwaltung beendet", { id, channelId: doc.channelId });
+      return { ok: true };
+    },
+  );
 
   // Aufnahme als WAV streamen
   app.get(

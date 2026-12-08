@@ -6,7 +6,7 @@
  *  - Navigationsanfragen → index.html (SPA-Shell), damit Offline der App-Rahmen lädt.
  */
 
-const CACHE = "vh-shell-v27";
+const CACHE = "vh-shell-v28";
 
 // Bekannte Shell-Dateien (Best Effort — fehlende Einträge brechen Install nicht ab).
 const PRECACHE = [
@@ -19,18 +19,16 @@ const PRECACHE = [
   "/icon-512.png",
   "/js/app.js",
   "/js/api.js",
-  "/js/format.js",
-  "/js/icons.js",
-  "/js/app-tabbar.js",
+  "/js/layout.js",
+  "/js/ui.js",
+  "/js/agent-meta.js",
   "/js/views/login-view.js",
   "/js/views/dashboard-view.js",
   "/js/views/live-view.js",
   "/js/views/agents-view.js",
   "/js/views/agent-form-view.js",
   "/js/views/requests-view.js",
-  "/js/views/request-detail-view.js",
   "/vendor/glasskit/glasskit.min.css",
-  "/vendor/glasskit-elements/glasskit-elements.min.js",
   "/vendor/hybrids/index.js",
 ];
 
