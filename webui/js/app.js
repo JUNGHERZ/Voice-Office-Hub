@@ -6,7 +6,8 @@
  *  - Hash-Routing (#/dashboard, #/live, #/agents, #/agents/new, #/agents/:id, #/requests,
  *    #/requests/:id) mit Deep-Links, Vor/Zurück und Rücksprung nach dem Login.
  *  - Theme dunkel → hell → automatisch (folgt dem System), gespeichert in localStorage.
- *  - Punkt am Live-Reiter, solange Anrufe laufen. App-Shell-Cache via Service Worker.
+ *  - Punkt am Live-Reiter, solange Anrufe laufen. App-Shell-Cache via Service Worker, neue
+ *    Versionen bietet ein Toast „Neu laden" an (sw-update.js).
  *
  * Routing-Variante HASH: Der statische Server liefert keinen SPA-Fallback für tiefe Pfade.
  * Die Schale selbst ist bewusst kein Hybrids-Element: Sie tauscht nur die Ansicht und baut
@@ -14,6 +15,7 @@
  */
 import { api } from "./api.js";
 import { getLayout, onLayout } from "./layout.js";
+import { registerServiceWorker } from "./sw-update.js";
 
 // View-Definitionen registrieren (Seiteneffekt: define()).
 import "./views/login-view.js";
@@ -463,15 +465,6 @@ async function start() {
     pendingRoute = requested;
     showLogin();
   }
-}
-
-function registerServiceWorker() {
-  if (!("serviceWorker" in navigator)) return;
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {
-      /* SW ist Progressive Enhancement — Fehler ignorieren */
-    });
-  });
 }
 
 start();

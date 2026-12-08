@@ -4,6 +4,19 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.1] – 2026-12-08
+
+### Added
+
+**Hinweis auf neue Versionen der Oberfläche.** Liegt auf dem Server ein neuer Stand der Oberfläche, lädt ihn der Service Worker im Hintergrund vollständig, und oben erscheint „Neue Version von Voice-Office-Hub“ mit dem Knopf „Neu laden“. Ein Klick lässt den neuen Stand übernehmen und lädt die Seite neu; „Später“ verwirft den Hinweis, den neuen Stand gibt es dann, sobald alle Fenster der Oberfläche geschlossen sind. Nachgesehen wird beim Laden, wenn die Oberfläche wieder in den Vordergrund kommt, und stündlich, solange sie sichtbar ist: Die Live-Ansicht bleibt mitunter tagelang auf einem Bildschirm offen.
+
+### Changed
+
+- **Die Oberfläche startet aus einem geschlossenen Stand (Cache-first).** Seite, Code, Stile und die Dateien von Hybrids und GlassKit kommen aus dem Cache, ohne jede Datei einzeln beim Server nachzufragen. Der Worker lädt beim Installieren alle Dateien eines Stands oder keine und liefert nur aus diesem Stand; ein Mischstand aus neuem und altem Code entsteht nicht mehr. Ohne Verbindung zum Server startet die Oberfläche trotzdem, nur die Daten fehlen dann. `/api/**`, die API-Doku unter `/docs` und das Web-Widget laufen weiter am Cache vorbei.
+- **Version und Dateiliste setzt der Server ein.** `GET /sw.js` liefert die Vorlage `webui/sw.js` mit einer Version aus der Prüfsumme über Pfad und Inhalt aller Dateien des Stands (`src/admin/serviceWorker.ts`). Den Cache-Namen von Hand hochzuzählen entfällt: Jede Änderung an einer Datei der Oberfläche und jedes Update von GlassKit oder Hybrids ergibt einen neuen Stand, Änderungen am Web-Widget oder am Entwurf nicht. Im Container wird der Stand einmal gebildet, lokal bei jedem Abruf.
+- Beim ersten Aufruf nach dem Update übernimmt der neue Worker einmalig sofort und löscht `vh-shell-v28`, denn die Seiten des alten Workers kennen den Hinweis noch nicht. Ab dann wartet jeder neue Stand auf „Neu laden“.
+- Bestätigungen und der Hinweis teilen sich einen Toast. Er liegt im Top Layer und damit auch über offenen Dialogen; eine Bestätigung ersetzt den Hinweis kurz, danach kommt er wieder.
+
 ### Gemessen
 
 **KugelAudio in echten Anrufen.** Vier Testanrufe über die native Kaskade mit KugelAudio `kugel-3.5`, zusammen 17 Antworten des Agenten: erster Ton nach 101 ms im Median (88–165 ms), Antwortzeit vom Satzende des Anrufers bis zum ersten Ton 544 ms im Median, 14 von 17 Antworten unter 0,75 s. Laut Abrechnung des Anbieters kostete die Sprachausgabe 3,73 ct je Gesprächsminute, mit STT und LLM rund 4,5 €-ct, und lag damit innerhalb der bisherigen Schätzung von 3,9–4,9 €-ct. Die Werte stehen in `docs/tts-provider.md`; die READMEs nennen KugelAudio jetzt ausdrücklich als EU-Option.

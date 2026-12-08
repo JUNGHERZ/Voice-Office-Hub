@@ -61,28 +61,94 @@ export function navigate(host, view, id, { replace = false } = {}) {
 
 // ---- Meldungen --------------------------------------------------------------
 
+/*
+ * EIN Toast für die ganze Oberfläche (GlassKit, oben in der Mitte), in zwei Arten:
+ *  - toast(): eine kurze Bestätigung, die von selbst verschwindet.
+ *  - offerToast(): ein stehendes Angebot mit Knopf und × („Neue Version · Neu laden"). Es bleibt,
+ *    bis jemand den Knopf oder das × benutzt. Eine Bestätigung dazwischen ersetzt es kurz, danach
+ *    kommt es wieder (wie in EhrenPfoten).
+ * Im Top Layer (popover="manual", seit GlassKit 1.39): So liegt er auch über einem offenen Modal,
+ * das kein z-index erreicht. Vor jedem Zeigen hide-/showPopover, damit er über einem seitdem
+ * geöffneten Dialog liegt; unsichtbar bleibt er offen und lässt den Zeiger durch.
+ */
+
 let toastEl = null;
 let toastTimer = 0;
+/** Das stehende Angebot: { message, label, closeLabel, icon, onAction } oder null. */
+let pendingOffer = null;
+
+const toastIcon = (d) => `<svg class="glass-toast__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"></path></svg>`;
+
+function toastHost() {
+  if (toastEl) return toastEl;
+  toastEl = document.createElement("div");
+  toastEl.setAttribute("role", "status");
+  toastEl.setAttribute("aria-live", "polite");
+  if (typeof toastEl.showPopover === "function") toastEl.setAttribute("popover", "manual");
+  document.body.appendChild(toastEl);
+  toastEl.addEventListener("click", (e) => {
+    const button = e.target.closest("button[data-toast]");
+    if (!button || !pendingOffer) return;
+    const { onAction } = pendingOffer;
+    pendingOffer = null;
+    clearTimeout(toastTimer);
+    toastEl.classList.remove("is-visible");
+    if (button.dataset.toast === "action") onAction();
+  });
+  return toastEl;
+}
+
+function showToast(kind, iconSvg, text, buttons = "") {
+  const el = toastHost();
+  el.className = `glass-toast${kind ? ` glass-toast--${kind}` : ""} vo-toast`;
+  el.innerHTML = `${iconSvg}<span class="glass-toast__text"></span>${buttons}`;
+  el.querySelector(".glass-toast__text").textContent = text;
+  if (el.hasAttribute("popover")) {
+    try {
+      if (el.matches(":popover-open")) el.hidePopover();
+      el.showPopover();
+    } catch {
+      /* ohne Top Layer bleibt er an seinem Platz */
+    }
+  }
+  // Nächster Frame: erst dann greift der Übergang von unsichtbar nach sichtbar.
+  requestAnimationFrame(() => el.classList.add("is-visible"));
+}
+
+function showOffer() {
+  const { message, label, closeLabel, icon } = pendingOffer;
+  showToast(
+    "",
+    icon,
+    message,
+    `<button class="glass-toast__action" type="button" data-toast="action"></button>` +
+      `<button class="glass-toast__close" type="button" data-toast="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON.close}"></path></svg></button>`,
+  );
+  toastEl.querySelector('[data-toast="action"]').textContent = label;
+  toastEl.querySelector('[data-toast="close"]').setAttribute("aria-label", closeLabel);
+}
 
 /**
- * Kurze Bestätigung unten in der Mitte (GlassKit-Toast). kind: success | warning | error.
- * Fehler bleiben länger stehen — sie wollen gelesen werden.
+ * Kurze Bestätigung. kind: success | warning | error. Fehler bleiben länger stehen — sie wollen
+ * gelesen werden. Steht ein Angebot, kommt es danach zurück.
  */
 export function toast(text, kind = "success") {
-  if (!toastEl) {
-    toastEl = document.createElement("div");
-    toastEl.setAttribute("role", "status");
-    toastEl.setAttribute("aria-live", "polite");
-    document.body.appendChild(toastEl);
-  }
-  const d = kind === "success" ? ICON.check : ICON.alert;
-  toastEl.className = `glass-toast glass-toast--${kind} vo-toast`;
-  toastEl.innerHTML = `<svg class="glass-toast__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"></path></svg><span class="glass-toast__text"></span>`;
-  toastEl.querySelector(".glass-toast__text").textContent = text;
-  // Nächster Frame: erst dann greift der Übergang von unsichtbar nach sichtbar.
-  requestAnimationFrame(() => toastEl.classList.add("is-visible"));
+  showToast(kind, toastIcon(kind === "success" ? ICON.check : ICON.alert), text);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove("is-visible"), kind === "error" ? 5000 : 2600);
+  toastTimer = setTimeout(() => {
+    if (pendingOffer) showOffer();
+    else toastEl.classList.remove("is-visible");
+  }, kind === "error" ? 5000 : 2600);
+}
+
+/**
+ * Ein stehendes Angebot mit Knopf; onAction läuft beim Klick auf den Knopf, das × verwirft es.
+ * icon: ein SVG als Text mit der Klasse glass-toast__icon.
+ */
+export function offerToast(message, { label, closeLabel, icon = "", onAction }) {
+  pendingOffer = { message, label, closeLabel, icon, onAction };
+  clearTimeout(toastTimer);
+  showOffer();
 }
 
 /**

@@ -23,6 +23,7 @@ import { statsRoutes } from "./routes/stats.js";
 import { toolRoutes } from "./routes/tools.js";
 import { ttsRoutes } from "./routes/tts.js";
 import { widgetRoutes } from "./routes/widget.js";
+import { serviceWorkerRoute } from "./serviceWorker.js";
 
 const log = logger.child({ mod: "admin" });
 const ROOT = process.cwd(); // im Container /app, in Dev das Repo-Root
@@ -59,6 +60,8 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
 
   // Statisches Frontend
   await app.register(fastifyStatic, { root: path.join(ROOT, "webui"), prefix: "/" });
+  // Der Service Worker kommt nicht als Datei: Der Server setzt Version und Dateiliste des Stands ein.
+  await serviceWorkerRoute(app, { webui: path.join(ROOT, "webui"), nodeModules: path.join(ROOT, "node_modules") });
   // Vendored Assets (kein Bundler, kein CDN-Zwang — Appliance-tauglich)
   const vendor = (sub: string, prefix: string) =>
     app.register(fastifyStatic, { root: path.join(ROOT, "node_modules", sub), prefix, decorateReply: false });
