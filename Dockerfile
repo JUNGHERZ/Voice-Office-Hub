@@ -7,7 +7,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # --- Build-Stage: TypeScript kompilieren -------------------------------------
-FROM node:20-bookworm-slim AS build
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm install
@@ -17,7 +17,7 @@ RUN npm run build && npm prune --omit=dev
 
 # --- Runtime-Stage: Node + MongoDB + Asterisk + supervisord ------------------
 # Basis: Ubuntu 24.04 (noble) — enthält Asterisk (universe); Debian bookworm liefert
-# Asterisk nicht mehr. MongoDB 8.0 + Node 20 über die offiziellen Repos.
+# Asterisk nicht mehr. MongoDB 8.0 + Node 22 LTS über die offiziellen Repos.
 FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive \
     NODE_ENV=production
@@ -26,8 +26,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg supervisor \
         asterisk \
-    # Node 20 (NodeSource)
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    # Node 22 LTS (NodeSource) — Node 20 ist seit 30.04.2026 EOL
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     # MongoDB 8.0 (Ubuntu noble)
     && curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | gpg -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor \

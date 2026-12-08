@@ -4,6 +4,20 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.18.4] – 2026-12-08
+
+### Security
+
+- **Abhängigkeiten aktualisiert.** `npm audit` meldet für die Produktionsabhängigkeiten statt 28 Funden (5 kritisch, 11 hoch) noch 9, alle im Unterbau von `ari-client` (siehe Grenzen).
+- `@fastify/static` 9 → 11: schließt einen Path-Traversal-Bypass von Routen-Guards und einen Authorization-Bypass über nicht-kanonische URL-Pfade. Dateien und Verzeichnisse mit führendem Punkt liefert die Admin-UI nicht mehr aus (`404`).
+- `@modelcontextprotocol/sdk` 1.29 → 1.32.2, weiterhin exakt gepinnt: u. a. begrenzte HTTP-Bodies, an die Sitzung gebundene Tasks, keine Credentials an fremde Autorisierungsserver. Verhaltensänderung: Der MCP-Client folgt Weiterleitungen nur noch innerhalb desselben Ursprungs — ein MCP-Server, dessen Endpoint auf einen anderen Host umleitet, wird mit seiner finalen URL eingetragen.
+- Innerhalb der bestehenden Versionsbereiche: `fastify` 5.12.8 (Validierungs- und Auth-Bypässe), `mongoose` 8.24.12 (`sanitizeFilter`-Bypässe, Prototype Pollution), `ws` 8.23.1 (Pong-DoS), dazu `undici`, `proxy-addr`, `fast-uri`, `find-my-way`, `body-parser`, `hono` und `zod`. Die Mindestversionen in `package.json` sind entsprechend angehoben.
+- **Docker-Image auf Node 22 LTS.** Node 20 erhält seit dem 30.04.2026 keine Sicherheitsupdates mehr. Build- und Laufzeit-Stage nutzen Node 22, `engines.node` ist `>=22`.
+
+### Grenzen (bewusst)
+
+- **`ari-client` bleibt vorerst.** Die übrigen neun Funde (`request` ohne verfügbaren Fix, `form-data`, `qs`, `tough-cookie`, `uuid`, `cookiejar`) stecken in seinem veralteten HTTP-Unterbau. Er spricht ausschließlich mit dem Asterisk im selben Container (`ARI_URL`, Standard `http://127.0.0.1:8088`); die betroffenen Pfade — Weiterleitungen, Multipart, Cookies — wären nur über Antworten dieses Asterisk erreichbar. Ersetzt wird er durch einen schlanken eigenen ARI-Client in einem eigenen Release mit Testanruf.
+
 ## [0.18.3] – 2026-10-10
 
 ### Added
