@@ -21,7 +21,7 @@ Die maßgebliche Quelle im Code ist das Manifest **`src/tts/catalog.ts`**. Darau
 
 TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je frischer Verbindung (`npm run tts-bench`, gemessen 2026-08-18 von einem Entwicklerrechner in Deutschland). Auf Kosten pro gesprochener Minute umgerechnet: ElevenLabs $0,126 · Aura $0,028 · **Voxtral $0,015** · KugelAudio 0,0525 € (≈ $0,061).
 
-¹ Gemessen am 2026-12-08. Die Werte schwanken von Tag zu Tag deutlich; am selben Tag lagen Aura bei 101 ms, Azure bei 176 ms und ElevenLabs Flash bei 251 ms (siehe „Stand der Messungen").
+¹ Gemessen am 2026-12-08 mit dem Bench. Die Werte schwanken von Tag zu Tag deutlich; am selben Tag lagen Aura bei 101 ms, Azure bei 176 ms und ElevenLabs Flash bei 251 ms. In echten Anrufen kam der erste Ton von KugelAudio im Median nach 101 ms (siehe „Stand der Messungen").
 
 „Pfad" meint den `voiceProvider` des Agents: Die **Deepgram-Voice-Agent-API** reicht nur ihre eigenen Stimmen und ElevenLabs durch. Alle übrigen Engines laufen ausschließlich in der **nativen Kaskade** (`voiceProvider: "native"`). Stellt man am Agenten trotzdem einen nativ-only-Provider ein, fällt der Voice-Agent-Pfad mit einer Warnung auf die Deepgram-Stimme zurück — ein Anruf scheitert nie an der TTS-Auswahl.
 
@@ -37,7 +37,7 @@ TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je 
 
 **Für deutsche Telefonagenten → Azure Neural TTS.** Gemessen 199 ms bis zum ersten Ton — nur 60 ms hinter ElevenLabs, dabei rund ein Zehntel der Kosten, echte deutsche Stimmen und Verarbeitung in `westeurope`. Damit ist es der einzige Anbieter im Feld, der Latenz, Kosten, deutsche Sprachqualität und EU-Residency zugleich erfüllt; alle anderen geben mindestens eines davon auf.
 
-**Europäischer Anbieter, schnelle Antwort, Zahlen ohne Prompt-Regel → KugelAudio.** Im selben Bench schneller als Azure und ElevenLabs, Betreiber in Berlin, EU-Host als Standard. Daten, Uhrzeiten, Beträge und Telefonnummern liest es so sicher wie Azure — ElevenLabs Flash und Turbo verzählen sich dabei (siehe „Zahlen, Daten, Abkürzungen"). Der Preis: abgerechnet wird jede erzeugte Sprachsekunde, die TTS kostet damit je Gesprächsminute etwa das Drei- bis Vierfache von Azure, aber rund die Hälfte von ElevenLabs.
+**Europäischer Anbieter, schnelle Antwort, Zahlen ohne Prompt-Regel → KugelAudio.** Im selben Bench schneller als Azure und ElevenLabs, in echten Anrufen rund 0,1 s bis zum ersten Ton, Betreiber in Berlin, EU-Host als Standard. Daten, Uhrzeiten, Beträge und Telefonnummern liest es so sicher wie Azure — ElevenLabs Flash und Turbo verzählen sich dabei (siehe „Zahlen, Daten, Abkürzungen"). Der Preis: abgerechnet wird jede erzeugte Sprachsekunde, die TTS kostet damit je Gesprächsminute etwa das Drei- bis Vierfache von Azure, aber rund die Hälfte von ElevenLabs.
 
 Die Herstellerangaben taugen für diese Entscheidung nicht: Mistral nennt 70–90 ms, das ist reine Modellzeit; die eigene Doku spricht von ~0,8 s End-to-End — gemessen sind es 400 ms. Deshalb das Messharness (siehe „Messen").
 
@@ -345,6 +345,16 @@ Die übrigen geben jeweils mindestens eines auf: ElevenLabs die EU-Residency (au
 
 Gegenüber August haben Aura und ElevenLabs die Plätze getauscht — einzelne Messtage taugen nur für den Vergleich untereinander, nicht als absoluter Wert. Zum Messverfahren: Die Uhr startet nach `tts.start()`. Bei den WebSocket-Adaptern (Aura, Flux, ElevenLabs, KugelAudio, Fish) ist der Verbindungsaufbau damit schon erledigt, bei den HTTP-Adaptern (Azure, Mistral, Speechify) steckt er in der TTFA. Im Anruf ist das ebenso: Den Socket öffnet die Session beim Anrufbeginn.
 
+**KugelAudio im Anruf (2026-12-08):** vier Testanrufe über die native Kaskade (Flux, DeepSeek-Modellkette, KugelAudio `kugel-3.5`) auf der Entwicklungsinstanz, zusammen 17 Antworten des Agenten. Die Werte stammen aus den Turn-Latenzen im Log; die Antwortzeit läuft vom Satzende des Anrufers bis zum ersten Ton.
+
+| Messwert | Median | Spanne |
+|---|---:|---:|
+| KugelAudio bis zum ersten Ton | **101 ms** | 88–165 ms |
+| LLM bis zum ersten Token | 291 ms | 178–838 ms |
+| Antwortzeit gesamt | **544 ms** | 306–1.006 ms |
+
+14 der 17 Antworten kamen nach weniger als 0,75 s. Die drei langsameren gehen auf das LLM zurück, das länger bis zum ersten Token oder zum ersten vollständigen Satz brauchte, nicht auf die TTS. Flux hat das Turn-Ende in allen 17 Fällen richtig vorhergesagt (`eager: hit`), das LLM lief also schon vor dem endgültigen Turn-Ende an. Dass KugelAudio im Anruf schneller ist als im Bench, hat zwei Gründe: Der Socket bleibt über das ganze Gespräch offen und warm, und gemessen wird vom Server der Instanz aus statt vom Entwicklerrechner.
+
 ### Was eine Gesprächsminute wirklich kostet
 
 Die Tabelle oben vergleicht **TTS isoliert** und stammt aus einem synthetischen Bench. Seit die Engine LLM-Tokens, STT-Sekunden und TTS-Zeichen je Anruf persistiert, lässt sich der Gesamtpreis stattdessen messen. Basis: 16 echte Anrufe über Azure Neural TTS (Seraphina), 18,75 Gesprächsminuten, Ø 70 s.
@@ -375,6 +385,8 @@ Rund **$0,040 je Anruf** bei Ø 70 s, ohne SIP-Trunk-Minuten.
 | **Summe** | **≈ 3,9–4,9** |
 
 Mit Azure statt KugelAudio kostet dieselbe Minute 1,6–1,9 €-ct, mit ElevenLabs Flash rund 7,9 €-ct. Die TTS macht bei KugelAudio damit über 80 % des Minutenpreises aus. Den genauen Wert liefert jeder Anruf selbst: Der Adapter schreibt die Abrechnung des Anbieters am Anrufende ins Log.
+
+**Erste echte Anrufe (2026-12-08):** In den vier Testanrufen aus „Stand der Messungen" (3,4 Gesprächsminuten) rechnete KugelAudio 12,63 ct ab, also **3,73 ct je Gesprächsminute** (2,94–4,38 ct je Anruf). Der Agent sprach 71 % der Zeit, rund 43 s je Minute. Mit STT und LLM wie in der Tabelle ergibt das **≈ 4,5 €-ct je Gesprächsminute** und bestätigt die Schätzung. Kurze Testanrufe bestehen allerdings zu einem großen Teil aus Begrüßung und Abschied; in echten Gesprächen spricht der Anrufer mehr, und der Wert sinkt.
 
 ### Hochrechnung nach Volumen
 

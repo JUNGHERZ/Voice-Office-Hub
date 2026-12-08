@@ -4,6 +4,10 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+### Gemessen
+
+**KugelAudio in echten Anrufen.** Vier Testanrufe über die native Kaskade mit KugelAudio `kugel-3.5`, zusammen 17 Antworten des Agenten: erster Ton nach 101 ms im Median (88–165 ms), Antwortzeit vom Satzende des Anrufers bis zum ersten Ton 544 ms im Median, 14 von 17 Antworten unter 0,75 s. Laut Abrechnung des Anbieters kostete die Sprachausgabe 3,73 ct je Gesprächsminute, mit STT und LLM rund 4,5 €-ct, und lag damit innerhalb der bisherigen Schätzung von 3,9–4,9 €-ct. Die Werte stehen in `docs/tts-provider.md`; die READMEs nennen KugelAudio jetzt ausdrücklich als EU-Option.
+
 ## [0.19.0] – 2026-12-08
 
 ### Changed

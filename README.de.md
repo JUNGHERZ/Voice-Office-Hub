@@ -16,7 +16,7 @@
 - ⚡ **Native Kaskade (eigene Orchestrierung)** — Flux-STT → Streaming-LLM → Streaming-TTS mit Satz-Overlap und zweischichtigem Barge-in-Abbruch; spürbar schnellere Turns bei rund einem Drittel der Medienkosten des gebündelten Agents
 - 🧪 **Duplex-Turn-Taking — experimentell** — ein zuschaltbarer dritter Pfad (`voiceProvider: duplex`), in dem eine Gesprächsführung ein gemeldetes Turn-Ende zurückhalten darf, wenn der Satz noch unfertig klingt, statt auf einen Fetzen zu antworten. Die Regel stammt aus einem Messanruf, nicht aus einer Vermutung: Flux beendet die meisten Turns über den Stille-Timeout, deshalb trennt das Satzendzeichen — nicht die Turn-Ende-Konfidenz — „fertig“ von „pausiert“. Aus, solange kein Agent ihn wählt; alles andere behält das bewährte Verhalten
 - 🇩🇪 **Mehrsprachig** — deutschsprachige Konversation ab Werk (nova-3/Flux + Aura-2, STT-Modell pro Agent wählbar)
-- 🗣️ **TTS-Stimmen** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Betreiber in Berlin, rund 150 ms bis zum ersten Ton, liest Zahlen und Daten sicher), **Mistral Voxtral** (EU-Verarbeitung, rund 7× günstiger als ElevenLabs, Voice-Cloning ab ~3 s Referenzaudio) oder **ElevenLabs** pro Agent — auswählbar aus einem Server-Katalog, der auch die DSGVO-Einstufung mitführt. API-Keys bleiben im Server-Env, nie in der Datenbank
+- 🗣️ **TTS-Stimmen** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Betreiber in Berlin, EU-Verarbeitung als Standard, im Anruf rund 100 ms bis zum ersten Ton, liest Zahlen und Daten sicher), **Mistral Voxtral** (EU-Verarbeitung, rund 7× günstiger als ElevenLabs, Voice-Cloning ab ~3 s Referenzaudio) oder **ElevenLabs** pro Agent — auswählbar aus einem Server-Katalog, der auch die DSGVO-Einstufung mitführt. API-Keys bleiben im Server-Env, nie in der Datenbank
 - 🎧 **Hintergrundatmosphäre** — optionale, leise Dauerschleife pro Agent unter und zwischen der Agent-Sprache (mitgelieferte lizenzfreie Presets: Büro/Raum/Regen)
 - 🌐 **Einbettbares Web-Widget** — Besucher rufen den Agenten direkt im Browser an (ein Script-Tag; WebRTC über Asterisk, pegelgesteuerte Sprech-Animation, optionales Live-Transkript)
 - 🔀 **Transfer & Auflegen** — Warm-Transfer an Menschen, selbsttätiges Beenden
@@ -63,7 +63,7 @@ Setzt deine Organisation VOH ebenfalls ein? Wir führen hier gern weitere Nutzer
 
 Voice-Office-Hub ist als **Appliance für den Unternehmenseinsatz** konzipiert — für Organisationen, die telefonische KI-Agenten **in der eigenen Infrastruktur** betreiben wollen, statt Gespräche an eine fremde Cloud-Plattform zu geben.
 
-- 🔒 **Datenhoheit & DSGVO** — self-hosted im eigenen RZ; Anrufe/Aufnahmen/Transkripte bleiben bei dir.
+- 🔒 **Datenhoheit & DSGVO** — self-hosted im eigenen RZ; Anrufe/Aufnahmen/Transkripte bleiben bei dir. Auch die Stimmen können in der EU bleiben: KugelAudio (Berlin) und Mistral Voxtral (Paris) verarbeiten dort von Haus aus, Azure mit einer EU-Region.
 - 🧩 **Integrierbar** — JSON-API (OpenAPI) + Function-Calling binden CRM, Ticketing oder Fachsysteme an.
 - 📦 **Schnell ausgerollt** — ein Container, Konfiguration per `.env`; vom Softphone-Test bis zum SIP-Trunk dasselbe Image.
 - 🎛️ **Anpassbar** — Agenten, Prompts, Stimmen und Routing pro Rufnummer; Branding/Funktionen erweiterbar.

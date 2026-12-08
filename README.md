@@ -16,7 +16,7 @@
 - ⚡ **Native cascade (own orchestration)** — Flux STT → streaming LLM → streaming TTS with sentence overlap and two-layer barge-in cancellation; noticeably snappier turns and roughly a third of the bundled agent's media cost
 - 🧪 **Duplex turn-taking — experimental** — an opt-in third path (`voiceProvider: duplex`) that lets a conversation controller hold back a reported end-of-turn when the sentence still sounds unfinished, instead of answering a fragment. The rule was derived from a measured call, not guessed: Flux ends most turns on its silence timeout, so terminal punctuation — not the end-of-turn confidence — is what separates "finished" from "paused". Off unless an agent selects it; everything else keeps the proven behaviour
 - 🇩🇪 **Multilingual** — German-language conversation out of the box (nova-3/Flux + Aura-2, STT model selectable per agent)
-- 🗣️ **TTS voices** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Berlin-based, ~150 ms to first audio, reads numbers and dates reliably), **Mistral Voxtral** (EU processing, ~7× cheaper than ElevenLabs, voice cloning from ~3 s of reference audio) or **ElevenLabs** per agent — picked from a server-side catalogue that also carries the GDPR classification. API keys stay in the server env, never in the database
+- 🗣️ **TTS voices** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Berlin-based, EU processing by default, ~100 ms to first audio in live calls, reads numbers and dates reliably), **Mistral Voxtral** (EU processing, ~7× cheaper than ElevenLabs, voice cloning from ~3 s of reference audio) or **ElevenLabs** per agent — picked from a server-side catalogue that also carries the GDPR classification. API keys stay in the server env, never in the database
 - 🎧 **Background ambience** — optional per-agent room tone under and between agent speech (bundled license-free presets: office/room/rain)
 - 🌐 **Embeddable web widget** — visitors call the agent right in the browser (one script tag; WebRTC via Asterisk, level-driven speaking animation, optional live transcript)
 - 🔀 **Transfer & hang-up** — warm transfer to humans, autonomous call ending
@@ -65,7 +65,7 @@ Is your organization using VOH too? We're happy to list additional users here �
 
 Voice-Office-Hub is designed as an **appliance for enterprise use** — for organizations that want to run AI phone agents **in their own infrastructure** instead of handing conversations to a third-party cloud platform.
 
-- 🔒 **Data sovereignty & GDPR** — self-hosted in your own data center; calls/recordings/transcripts stay with you.
+- 🔒 **Data sovereignty & GDPR** — self-hosted in your own data center; calls/recordings/transcripts stay with you. The voices can stay in the EU as well: KugelAudio (Berlin) and Mistral Voxtral (Paris) process there out of the box, Azure with an EU region.
 - 🧩 **Integratable** — JSON API (OpenAPI) + function calling connect CRM, ticketing, or business systems.
 - 📦 **Quick to roll out** — one container, configuration via `.env`; from softphone test to SIP trunk, the same image.
 - 🎛️ **Customizable** — agents, prompts, voices, and routing per phone number; branding/features extensible.
