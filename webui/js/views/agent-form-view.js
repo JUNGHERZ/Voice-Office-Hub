@@ -703,7 +703,7 @@ function renderAddLanguage(translations, f, newLang, busy) {
         ${options.map((l) => html`<option value="${l.code}">${l.label} (${l.code})</option>`)}
       </glk-select>
       <glk-button
-        size="sm"
+        size="sm auto"
         variant="secondary"
         disabled="${busy}"
         onclick="${(host) => addTranslationLanguage(host, chosen)}"
@@ -1007,7 +1007,7 @@ export default define({
       const modelVoices = voicesForModel(ttsProvider, activeModel || (ttsProvider && ttsProvider.defaultModel));
       return html`
         <div class="head">
-          <glk-button size="sm" variant="tertiary" onclick="${(host) => navigate(host, "agents")}">
+          <glk-button size="sm auto" variant="tertiary" onclick="${(host) => navigate(host, "agents")}">
             ← Zurück
           </glk-button>
           <glk-title style="font-size:20px">${title}</glk-title>
@@ -1015,7 +1015,7 @@ export default define({
           html`
             <glk-button
               class="head-action"
-              size="sm"
+              size="sm icon"
               variant="tertiary"
               disabled="${busy}"
               title="Als neuen Agenten duplizieren"
@@ -1261,7 +1261,7 @@ export default define({
                   ? html`
                       <div class="group-head">
                         <glk-button
-                          size="sm"
+                          size="sm auto"
                           variant="secondary"
                           onclick="${(host) => {
                             host.voiceModalOpen = true;
@@ -1417,7 +1417,7 @@ export default define({
 
                 <div class="group-head">
                   <glk-button
-                    size="sm"
+                    size="sm auto"
                     variant="secondary"
                     disabled="${!agentId}"
                     onclick="${(host) => openTranslations(host)}"
@@ -1465,18 +1465,18 @@ export default define({
                   ${f._widget && f._widget.key
                     ? html`
                         <glk-input label="Widget-Key (server-verwaltet)" value="${f._widget.key}" readonly></glk-input>
-                        <div class="group-head">
-                          <glk-button size="sm" variant="secondary" onclick="${copyWidgetSnippet}">
+                        <div class="group-head group-head--wrap">
+                          <glk-button size="sm auto" variant="secondary" onclick="${copyWidgetSnippet}">
                             Embed-Snippet kopieren
                           </glk-button>
                           <glk-button
-                            size="sm"
+                            size="sm auto"
                             variant="secondary"
                             onclick="${(host) => window.open(`/widget-demo.html?key=${encodeURIComponent(host.form._widget.key)}`, "_blank")}"
                           >
                             Demo öffnen
                           </glk-button>
-                          <glk-button size="sm" variant="tertiary" onclick="${rotateWidgetKey}">
+                          <glk-button size="sm auto" variant="tertiary" onclick="${rotateWidgetKey}">
                             Schlüssel rotieren
                           </glk-button>
                         </div>
@@ -1502,7 +1502,7 @@ export default define({
 
                 <div class="group-head">
                   <div class="group-label">Eigene HTTP-Tools</div>
-                  <glk-button size="sm" variant="secondary" onclick="${(host) => openToolEditor(host, -1)}">
+                  <glk-button size="sm auto" variant="secondary" onclick="${(host) => openToolEditor(host, -1)}">
                     + Tool
                   </glk-button>
                 </div>
@@ -1528,7 +1528,7 @@ export default define({
 
                 <div class="group-head">
                   <div class="group-label">MCP-Server (Tool-Quellen)</div>
-                  <glk-button size="sm" variant="secondary" onclick="${(host) => openMcpEditor(host, -1)}">
+                  <glk-button size="sm auto" variant="secondary" onclick="${(host) => openMcpEditor(host, -1)}">
                     + Server
                   </glk-button>
                 </div>
@@ -1769,7 +1769,7 @@ export default define({
                             value="${row.v}"
                             onglk-input="${(host, e) => setDraftHeader(host, i, "v", e.detail.value)}"
                           ></glk-input>
-                          <glk-button size="sm" variant="tertiary" onclick="${(host) => removeDraftHeader(host, i)}">
+                          <glk-button size="sm icon" variant="tertiary" aria-label="Header entfernen" onclick="${(host) => removeDraftHeader(host, i)}">
                             ✕
                           </glk-button>
                         </div>
@@ -1880,7 +1880,7 @@ export default define({
                             value="${row.v}"
                             onglk-input="${(host, e) => setMcpHeader(host, i, "v", e.detail.value)}"
                           ></glk-input>
-                          <glk-button size="sm" variant="tertiary" onclick="${(host) => removeMcpHeader(host, i)}">
+                          <glk-button size="sm icon" variant="tertiary" aria-label="Header entfernen" onclick="${(host) => removeMcpHeader(host, i)}">
                             ✕
                           </glk-button>
                         </div>
@@ -1924,6 +1924,9 @@ export default define({
         .form { display: flex; flex-direction: column; gap: 14px; }
         .group-label { font-size: 13px; opacity: 0.75; }
         .group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        /* Drei Knöpfe passen auf dem Telefon nicht in eine Zeile; seit GlassKit 1.44 brechen
+           Knöpfe mit „auto" ihren Text nicht mehr um, also bricht die Zeile. */
+        .group-head--wrap { flex-wrap: wrap; justify-content: flex-start; }
         .empty-hint { font-size: 13px; opacity: 0.55; }
         /* Formular-Modals breiter als GlassKits Dialog-Default (340px): Header-Zeilen und das
            JSON-Feld brauchen den Platz. Auf dem Telefon begrenzt ohnehin der Viewport. */

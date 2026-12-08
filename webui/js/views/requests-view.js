@@ -109,7 +109,7 @@ export default define({
 
               <div class="pager">
                 <glk-button
-                  size="sm"
+                  size="sm auto"
                   variant="tertiary"
                   disabled="${skip === 0}"
                   onclick="${(host) => page(host, -1)}"
@@ -118,7 +118,7 @@ export default define({
                 </glk-button>
                 <span class="count">${from}–${to} von ${total}</span>
                 <glk-button
-                  size="sm"
+                  size="sm auto"
                   variant="tertiary"
                   disabled="${skip + PAGE >= total}"
                   onclick="${(host) => page(host, 1)}"

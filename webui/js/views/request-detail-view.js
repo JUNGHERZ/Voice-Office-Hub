@@ -85,7 +85,7 @@ export default define({
       if (loading) {
         return html`
           <div class="head">
-            <glk-button size="sm" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
+            <glk-button size="sm auto" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
             <glk-title style="font-size:18px">Anruf</glk-title>
           </div>
           <glk-status message="Lädt …"></glk-status>
@@ -94,7 +94,7 @@ export default define({
       if (error || !r) {
         return html`
           <div class="head">
-            <glk-button size="sm" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
+            <glk-button size="sm auto" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
             <glk-title style="font-size:18px">Anruf</glk-title>
           </div>
           <glk-status message="${error || "Nicht gefunden."}"></glk-status>
@@ -116,7 +116,7 @@ export default define({
 
       return html`
         <div class="head">
-          <glk-button size="sm" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
+          <glk-button size="sm auto" variant="tertiary" onclick="${(host) => navigate(host, "requests")}">← Zurück</glk-button>
           <glk-title style="font-size:18px">${callLabel(r)}</glk-title>
         </div>
 

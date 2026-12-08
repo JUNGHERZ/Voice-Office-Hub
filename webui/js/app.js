@@ -1,8 +1,8 @@
 /*
  * Bootstrap der Admin-SPA:
  *  - Auth-Check (/api/me) → Login-Gate oder App.
- *  - Eigener, synchroner View-Router mit Container-Swap im
- *    document.startViewTransition()-Callback (Progressive Enhancement).
+ *  - Eigener, synchroner View-Router mit Container-Swap; die neue Ansicht blendet
+ *    per CSS ein (app.css, „Ansichtswechsel“).
  *  - Hash-basiertes Routing (#/dashboard, #/agents, #/agents/new, #/agents/:id,
  *    #/requests, #/requests/:id) inkl. Deep-Links, Vor/Zurück (hashchange) und
  *    Post-Login-Redirect zur ursprünglich angefragten URL.
@@ -13,9 +13,9 @@
  * SPA-Fallback für Tiefen-Pfade (/requests/123 → 404), daher ist Hash-Routing
  * die ohne Backend-Änderung zuverlässige, sofort teilbare/deeplinkbare Wahl.
  *
- * Bewusst KEIN async Hybrids-Router: Der Top-Level-Swap muss synchron im
- * View-Transition-Callback passieren. Die einzelnen Views sind Hybrids-Komponenten
- * (Reaktivität/Rendering) und werden per document.createElement eingesetzt.
+ * Bewusst KEIN async Hybrids-Router: Der Top-Level-Swap ist ein einfacher, synchroner
+ * Tausch. Die einzelnen Views sind Hybrids-Komponenten (Reaktivität/Rendering) und
+ * werden per document.createElement eingesetzt.
  */
 import { api, UnauthorizedError } from "./api.js";
 
@@ -221,20 +221,13 @@ function renderShell() {
 
 let shell = null;
 
-// Rendert die aktuelle Route in die App-Spalte (mit View Transition, falls verfügbar).
+// Rendert die aktuelle Route in die App-Spalte.
 function renderRoute(view, id) {
   current = { view, id: id || null };
   const el = createView(view, id);
-  const doSwap = () => {
-    if (!shell) shell = renderShell();
-    shell.col.replaceChildren(el);
-    shell.tabbar.active = TAB_FOR_VIEW[view] || "dashboard";
-  };
-  if (document.startViewTransition) {
-    document.startViewTransition(doSwap);
-  } else {
-    doSwap();
-  }
+  if (!shell) shell = renderShell();
+  shell.col.replaceChildren(el);
+  shell.tabbar.active = TAB_FOR_VIEW[view] || "dashboard";
 }
 
 // Setzt den Hash (erzeugt einen History-Eintrag). Der hashchange-Handler
@@ -277,15 +270,11 @@ async function logout() {
 
 function showLogin() {
   shell = null;
-  const swap = () => {
-    root.innerHTML = "";
-    const wrap = document.createElement("div");
-    wrap.className = "app-col";
-    wrap.appendChild(document.createElement("login-view"));
-    root.appendChild(wrap);
-  };
-  if (document.startViewTransition) document.startViewTransition(swap);
-  else swap();
+  root.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "app-col";
+  wrap.appendChild(document.createElement("login-view"));
+  root.appendChild(wrap);
 }
 
 // Zeigt die App und rendert die angefragte (oder aktuelle) Route.

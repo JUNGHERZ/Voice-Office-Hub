@@ -1,8 +1,7 @@
 /*
  * Floating Tab-Bar (iOS-Stil) als persistentes Chrome. Bewusst im Light DOM
  * gerendert (shadow:false), damit die globalen GlassKit-Klassen (glass-tab-bar*)
- * greifen und der Host global per app.css positioniert + mit view-transition-name
- * versehen werden kann.
+ * greifen und der Host global per app.css positioniert werden kann.
  *
  * Property "active" = aktueller Bereich ("dashboard" | "agents" | "requests").
  * Klick feuert "navigate" mit dem Ziel-View.

@@ -117,28 +117,18 @@ app-tabbar > * { pointer-events: auto; }
   .stat-grid { grid-template-columns: repeat(3, 1fr); }
 }
 
-/* ---- View Transitions ---- */
-@media (prefers-reduced-motion: no-preference) {
-  ::view-transition-old(view-content),
-  ::view-transition-new(view-content) {
-    animation-duration: 0.22s;
-    animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
-  }
-}
-/* Persistentes Chrome bekommt stabile Namen → wird nicht überblendet. */
-.app-head { view-transition-name: app-head; }
+/* ---- Ansichtswechsel ---- */
 /*
- * Die Tab-Bar bekommt BEWUSST keinen view-transition-name: Der Name isoliert das Element,
- * und damit hat das `backdrop-filter` unten nichts mehr zu filtern (headless in Chrome
- * verifiziert — mit Namen kein Blur, ohne Namen sichtbar). Der Verlust ist gering: Die Bar
- * sieht über alle Views gleich aus, ein Cross-Fade zwischen identischen Zuständen fällt
- * nicht auf; nur der aktive Reiter blendet jetzt weich statt hart um.
+ * Die neue Ansicht blendet nur ein, alles andere bleibt lebendig stehen. Bewusst ohne View
+ * Transition: Währenddessen zeigt der Browser nur Abbilder, und eine benannte Gruppe wie die
+ * Inhaltsspalte liegt über der Wurzel, in der die Tab-Bar steckt; ihr z-index zählt dort
+ * nicht. Die Seite lief dadurch 220 ms über die Bar, deren `backdrop-filter` nichts mehr
+ * hinter sich hatte. Ein Name für die Bar hilft nicht: Er isoliert das `backdrop-filter`
+ * (headless in Chrome verifiziert: mit Namen kein Blur, ohne Namen sichtbar).
  */
-/* Der wechselnde Inhalt. */
-.app-col { view-transition-name: view-content; }
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) { animation: none !important; }
+@keyframes view-in {
+  from { opacity: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-col > * { animation: view-in 0.22s cubic-bezier(0.22, 0.61, 0.36, 1); }
 }

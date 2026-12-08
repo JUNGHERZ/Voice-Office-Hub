@@ -65,7 +65,7 @@ export default define({
         <glk-title style="font-size:22px">Agents</glk-title>
         <glk-button
           variant="primary"
-          size="sm"
+          size="sm auto"
           onclick="${(host) => navigate(host, "agent-new")}"
         >+ Neuer Agent</glk-button>
       </div>

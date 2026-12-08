@@ -4,6 +4,18 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.18.6] – 2026-12-08
+
+### Changed
+
+- **GlassKit 1.22.2 → 1.44.0 und GlassKit Elements 1.22.3 → 1.44.0**, ohne Umbau der Oberfläche. Sichtbar ändern sich nur Details: Fokusringe an allen Bedienelementen, Badges und Knöpfe ohne Zeilenumbruch, kräftigere Bedienelemente auf Karten, Statusmeldungen ohne Lücke vor dem Text.
+- **Kleine Knöpfe in einer Zeile tragen jetzt `auto`.** In GlassKit 1.44 hat jeder Knopf seitlichen Innenabstand, in 1.22 nur einer mit `auto`. Ohne Anpassung wurde etwa „← Zurück" im Kopf des Agenten-Formulars breiter, sein Text brach auf zwei Zeilen um und drückte den Titel zusammen. Reine Symbolknöpfe (Duplizieren, Header entfernen) sind quadratisch (`size="sm icon"`) und haben einen zugänglichen Namen. Die drei Knöpfe des Web-Widgets umbrechen auf schmalen Bildschirmen als Zeile.
+- **Die Screenshots im README zeigen die aktuelle Oberfläche** (Dashboard, Agents, Agent bearbeiten, Anruf-Detail), aufgenommen mit Testdaten.
+
+### Fixed
+
+- **Die Tab-Bar flackert beim Ansichtswechsel nicht mehr** ([#4](https://github.com/JUNGHERZ/Voice-Office-Hub/issues/4)). Der Wechsel lief über eine View Transition; währenddessen zeigt der Browser nur Abbilder, und die Inhaltsspalte lag als benannte Gruppe über der schwebenden Leiste, deren `backdrop-filter` nichts mehr hinter sich hatte. Jetzt blendet nur die neue Ansicht per CSS in 220 ms ein, die Leiste bleibt echte Oberfläche. Unter „Bewegung reduzieren" wechselt die Ansicht ohne Einblenden. Der Shell-Cache des Service Workers steht auf `vh-shell-v27`.
+
 ## [0.18.5] – 2026-12-08
 
 ### Added
