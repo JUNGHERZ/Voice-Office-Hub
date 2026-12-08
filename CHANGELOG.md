@@ -4,6 +4,22 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.18.5] – 2026-12-08
+
+### Added
+
+**KugelAudio (elbic) als TTS-Anbieter.** Im Agenten-Panel wählbar wie die übrigen Stimmen (`speak.provider: "kugelaudio"`, nur native Kaskade), mit zehn kuratierten deutschen Stimmen, Modell `kugel-3.5` (Default) oder `kugel-3` und dem Regler für das Sprechtempo. Jede weitere Stimme lässt sich über ihre ID im Freitextfeld eintragen; die vollständige Liste liefert `GET /api/tts/voices?provider=kugelaudio` live vom Anbieter, optional gefiltert mit `&language=de`. Im Bench kam der erste Ton nach 149 ms (am selben Tag: Azure 176 ms, ElevenLabs Flash 251 ms). Der Betreiber sitzt in Berlin; die Engine spricht standardmäßig den EU-Host `wss://api.eu.elbic.com` an, `KUGELAUDIO_BASE_URL` schaltet bei Bedarf auf den globalen Host um.
+
+Der Adapter nutzt den nativen Streaming-Endpoint statt der angebotenen ElevenLabs-kompatiblen Schicht. Nur dort bleibt die Verbindung über den ganzen Anruf offen, nur dort gibt es ein verlässliches Turn-Ende, und ein Barge-in bricht die Synthese serverseitig ab, ohne neu zu verbinden. Audio-Frames, die nach dem Abbruch noch eintreffen, verwirft er, bis der Server den Abbruch bestätigt.
+
+Abgerechnet wird bei KugelAudio erzeugte Audiozeit (0,0525 € je Minute), nicht Zeichen. Der Adapter schreibt deshalb am Anrufende die Abrechnung des Anbieters ins Log (Audiosekunden, Cent); `metrics.ttsCharacters` zählt wie bisher die gesendeten Zeichen.
+
+**Zahlen, Daten und Rufnummern im Vergleich.** `docs/tts-provider.md` hat einen neuen Abschnitt mit einer Messung über zehn typische Sätze. KugelAudio und Azure lesen Termine, Uhrzeiten, Beträge und Telefonnummern richtig. ElevenLabs Flash und Turbo verzählen sich dabei; dort bleibt die Prompt-Regel nötig, Zahlen ausgeschrieben zu formulieren. KugelAudio löst Abkürzungen wie „z. B." nicht auf, die Regel „keine Abkürzungen" gehört bei diesem Anbieter in den Prompt.
+
+### Changed
+
+- Das TTS-Bench (`npm run tts-bench`) misst KugelAudio mit und beschreibt jetzt, was seine TTFA enthält: Bei WebSocket-Adaptern ist der Verbindungsaufbau beim Start der Uhr schon erledigt, bei HTTP-Adaptern nicht.
+
 ## [0.18.4] – 2026-12-08
 
 ### Security

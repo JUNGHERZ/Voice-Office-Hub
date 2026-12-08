@@ -18,6 +18,7 @@ export const TTS_PROVIDER_IDS = [
   "eleven_labs",
   "mistral",
   "azure",
+  "kugelaudio",
   "speechify",
   "fish_audio",
 ] as const;
@@ -222,6 +223,27 @@ const AZURE_VOICES: TtsModelEntry[] = [
   },
 ];
 
+/**
+ * KugelAudio-Stimmen: Auswahl aus den 79 deutschen Stimmen von `GET /v1/voices?language=de`
+ * (abgerufen am 2026-12-08), nur Kategorie „conversational" in Qualität „high" und in
+ * Hochdeutsch — die regionalen Stimmen (schwäbisch, Ruhrgebiet) bleiben über das Freitextfeld
+ * erreichbar. Die ID ist numerisch. Sandra Kessler und Markus Brenner sind gemessen (TTFA bei
+ * warmer Verbindung 111–126 ms); Markus spricht mit ~21 Zeichen/s deutlich schneller als Sandra
+ * (~18). Die volle Liste holt `GET /api/tts/voices?provider=kugelaudio`.
+ */
+const KUGEL_VOICES: TtsVoiceEntry[] = [
+  { id: "2835", label: "Sandra Kessler (deutsch, weiblich)", languages: ["de"] },
+  { id: "2836", label: "Markus Brenner (deutsch, männlich)", languages: ["de"] },
+  { id: "2798", label: "Nicole Pfeiffer (deutsch, weiblich, klar)", languages: ["de"] },
+  { id: "2222", label: "Julia Ziegler (deutsch, weiblich, ruhig)", languages: ["de"] },
+  { id: "1930", label: "Antonia Meier (deutsch, weiblich, ruhig)", languages: ["de"] },
+  { id: "979", label: "Sara Wagner (deutsch, weiblich, Kundenservice)", languages: ["de"] },
+  { id: "2220", label: "Daniel Krüger (deutsch, männlich)", languages: ["de"] },
+  { id: "1885", label: "Thomas Brandt (deutsch, männlich, warm)", languages: ["de"] },
+  { id: "980", label: "Marius Behnke (deutsch, männlich, Kundenservice)", languages: ["de"] },
+  { id: "972", label: "Tim Schröder (deutsch, männlich, ruhig)", languages: ["de"] },
+];
+
 export const TTS_PROVIDERS: readonly TtsProviderEntry[] = [
   {
     id: "deepgram",
@@ -319,6 +341,28 @@ export const TTS_PROVIDERS: readonly TtsProviderEntry[] = [
     costNote:
       "Neural-Stimmen $16 / 1 Mio. Zeichen; Neural HD $22. Mit Commitment-Tarif bis herunter zu $7,50 / 1 Mio.",
     envKey: "AZURE_SPEECH_KEY",
+    implemented: true,
+  },
+  {
+    id: "kugelaudio",
+    label: "KugelAudio (elbic)",
+    paths: ["native"],
+    models: [
+      { id: "kugel-3.5", label: "Kugel 3.5 (für Sprachagenten)", languages: ["multi"] },
+      { id: "kugel-3", label: "Kugel 3 (Vorgänger)", languages: ["multi"] },
+    ],
+    defaultModel: "kugel-3.5",
+    modelFreeText: false,
+    voices: KUGEL_VOICES,
+    voiceFreeText: true,
+    knobs: ["speed"],
+    residency: "eu",
+    residencyNote:
+      "KugelAudio / elbic, Berlin. Mit dem Standard-Host dieses Projekts (api.eu.elbic.com) läuft die Verarbeitung in der EU; der globale Host kann außerhalb der EU antworten. EU-AVV verfügbar; Zero Retention nur als Selbstauskunft, ISO 27001 oder SOC 2 nicht belegt. Jede Ausgabe trägt ein KI-Wasserzeichen (AI Act Art. 50).",
+    costPer1kChars: 0.056,
+    costNote:
+      "Abgerechnet wird erzeugte Audiozeit, nicht Zeichen: 0,0525 € je Minute. Der Zeichenwert ist ein Richtwert bei ~18 Zeichen/s — ausgeschriebene Zahlen und Daten verlängern die Audiozeit, eine schnell sprechende Stimme verkürzt sie.",
+    envKey: "KUGELAUDIO_API_KEY",
     implemented: true,
   },
   {

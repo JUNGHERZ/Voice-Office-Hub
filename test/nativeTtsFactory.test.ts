@@ -7,6 +7,7 @@ import { config } from "../src/config.js";
 import { buildNativeTts } from "../src/native/ttsFactory.js";
 import { AzureTtsStream } from "../src/native/ttsAzure.js";
 import { FishTtsStream } from "../src/native/ttsFish.js";
+import { KugelTtsStream } from "../src/native/ttsKugel.js";
 import { SpeechifyTtsStream } from "../src/native/ttsSpeechify.js";
 import { ElevenLabsTtsStream } from "../src/native/ttsElevenLabs.js";
 import { MistralTtsStream } from "../src/native/ttsMistral.js";
@@ -236,4 +237,68 @@ test("ttsFactory: fish_audio mit Freigabe, Key und reference_id", () => {
   } finally {
     config.fishAudio.enabled = prev;
   }
+});
+
+/** KugelAudio-Key um einen Testlauf herum setzen (lokal kann .env einen echten tragen). */
+function withKugelKey(key: string, fn: () => void): void {
+  const prev = config.kugelaudio.apiKey;
+  config.kugelaudio.apiKey = key;
+  try {
+    fn();
+  } finally {
+    config.kugelaudio.apiKey = prev;
+  }
+}
+
+// KugelAudio braucht Key UND Stimm-ID; fremde Modellnamen fallen auf kugel-3.5 zurück.
+test("ttsFactory: kugelaudio mit Key und Stimme", () => {
+  withKugelKey("kugel-test", () => {
+    const tts = buildNativeTts(
+      testAgent({ language: "de", speak: { provider: "kugelaudio", model: "aura-2-thalia-en", voice: "2835" } as never }),
+      "call-kugel",
+    );
+    assert.ok(tts instanceof KugelTtsStream);
+    const cfg = (tts as KugelTtsStream).configMessage();
+    assert.equal(cfg.voice_id, 2835);
+    assert.equal(cfg.model_id, "kugel-3.5");
+    assert.equal(cfg.sample_rate, config.audio.sampleRate);
+    assert.equal(cfg.language, "de", "STT-Sprache wird zur TTS-Sprache");
+    tts.close();
+  });
+});
+
+// Sprache: speak.language schlägt die STT-Sprache; "multi" lässt den Server je Satz erkennen.
+test("ttsFactory: kugelaudio leitet die Sprache ab", () => {
+  withKugelKey("kugel-test", () => {
+    const explicit = buildNativeTts(
+      testAgent({ language: "de-DE", speak: { provider: "kugelaudio", model: "kugel-3", voice: "2836", language: "en" } as never }),
+      "call-kugel-2",
+    ) as KugelTtsStream;
+    assert.equal(explicit.configMessage().language, "en");
+    assert.equal(explicit.configMessage().model_id, "kugel-3");
+    const regional = buildNativeTts(
+      testAgent({ language: "de-DE", speak: { provider: "kugelaudio", model: "kugel-3.5", voice: "2836" } as never }),
+      "call-kugel-3",
+    ) as KugelTtsStream;
+    assert.equal(regional.configMessage().language, "de");
+    const multi = buildNativeTts(
+      testAgent({ language: "multi", speak: { provider: "kugelaudio", model: "kugel-3.5", voice: "2836" } as never }),
+      "call-kugel-4",
+    ) as KugelTtsStream;
+    assert.equal(multi.configMessage().language, undefined);
+    for (const t of [explicit, regional, multi]) t.close();
+  });
+});
+
+test("ttsFactory: kugelaudio ohne Key oder Stimme → Aura-Fallback", () => {
+  withKugelKey("", () => {
+    const tts = buildNativeTts(testAgent({ speak: { provider: "kugelaudio", model: "kugel-3.5", voice: "2835" } as never }), "call-kugel-5");
+    assert.ok(tts instanceof AuraTtsStream);
+    tts.close();
+  });
+  withKugelKey("kugel-test", () => {
+    const tts = buildNativeTts(testAgent({ speak: { provider: "kugelaudio", model: "kugel-3.5" } as never }), "call-kugel-6");
+    assert.ok(tts instanceof AuraTtsStream);
+    tts.close();
+  });
 });

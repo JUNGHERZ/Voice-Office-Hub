@@ -40,7 +40,7 @@ test("GET /api/tts/providers: liefert implementierte und freigegebene Provider",
     const body = res.json() as { providers: Array<Record<string, unknown>> };
     const ids = body.providers.map((p) => p.id);
     // fish_audio fehlt bewusst: Drittland, ohne FISH_AUDIO_ENABLED nicht im Panel.
-    assert.deepEqual(ids.sort(), ["azure", "deepgram", "deepgram_flux", "eleven_labs", "mistral", "speechify"]);
+    assert.deepEqual(ids.sort(), ["azure", "deepgram", "deepgram_flux", "eleven_labs", "kugelaudio", "mistral", "speechify"]);
 
     const mistral = body.providers.find((p) => p.id === "mistral");
     assert.equal(mistral?.defaultModel, "voxtral-mini-tts-latest");

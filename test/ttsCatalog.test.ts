@@ -16,8 +16,8 @@ import {
 test("Katalog: speak.provider-Enum stammt aus dem Manifest", () => {
   const enumValues = Agent.schema.path("speak").schema.path("provider").options.enum as string[];
   assert.deepEqual([...enumValues].sort(), [...IMPLEMENTED_TTS_PROVIDER_IDS].sort());
-  // Alle sieben Provider sind gebaut — das Enum führt sie damit vollständig.
-  assert.equal(enumValues.length, 7);
+  // Alle acht Provider sind gebaut — das Enum führt sie damit vollständig.
+  assert.equal(enumValues.length, 8);
 });
 
 // 2 ─ Jeder gelistete Provider ist vollständig beschrieben.
@@ -91,6 +91,9 @@ test("Katalog: Residency-Einstufung je Provider", () => {
   // ELEVENLABS_BASE_URL gesetzt ist — deshalb "eu-optional" wie bei Deepgram.
   assert.equal(findTtsProvider("eleven_labs")?.residency, "eu-optional");
   assert.equal(findTtsProvider("speechify")?.residency, "us");
+  // KugelAudio: "eu", weil der Standard-Host dieses Projekts der EU-Host ist (wie Azure mit
+  // EU-Region) — wer KUGELAUDIO_BASE_URL auf den globalen Host stellt, verlässt die Einstufung.
+  assert.equal(findTtsProvider("kugelaudio")?.residency, "eu");
   assert.equal(findTtsProvider("fish_audio")?.residency, "third-country");
   // Drittland muss ausdrücklich freigeschaltet werden.
   assert.ok(findTtsProvider("fish_audio")?.optInEnv);

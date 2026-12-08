@@ -2,7 +2,7 @@
  * TTS-Provider-Matrix der NativeSession: aus agent.speak.provider wird der
  * passende Streaming-Client gebaut.
  *
- * Aufbau bewusst als Tabelle statt als if/else-Kette — sechs Zweige mit
+ * Aufbau bewusst als Tabelle statt als if/else-Kette — acht Zweige mit
  * identischer Form (Konfiguration prüfen → bauen → sonst Fallback) sind eine
  * Matrix. Der FALLBACK bleibt imperativ außerhalb der Tabelle, denn er ist die
  * eigentliche Zusage dieses Moduls: unvollständige oder unbekannte Konfiguration
@@ -20,6 +20,7 @@ import { ElevenLabsTtsStream } from "./ttsElevenLabs.js";
 import { AzureTtsStream, azureCanServe, azureEndpointFor } from "./ttsAzure.js";
 import { FishTtsStream } from "./ttsFish.js";
 import { FluxTtsStream } from "./ttsFlux.js";
+import { KugelTtsStream, kugelCanServe, KUGEL_DEFAULT_MODEL } from "./ttsKugel.js";
 import { MistralTtsStream, MISTRAL_DEFAULT_MODEL, MISTRAL_SAMPLE_RATE } from "./ttsMistral.js";
 import { SpeechifyTtsStream, speechifyCanServe, SPEECHIFY_DEFAULT_MODEL } from "./ttsSpeechify.js";
 import { AuraTtsStream } from "./ttsStream.js";
@@ -226,6 +227,38 @@ const buildFish: TtsBuilder = (agent, callId, log) => {
   );
 };
 
+const buildKugel: TtsBuilder = (agent, callId, log) => {
+  const apiKey = config.kugelaudio.apiKey;
+  const voiceId = agent.speak.voice?.trim();
+  if (!apiKey || !voiceId) {
+    log.warn("KugelAudio-TTS unvollständig (KUGELAUDIO_API_KEY oder Stimm-ID fehlt)", {
+      hasKey: Boolean(apiKey),
+      hasVoice: Boolean(voiceId),
+    });
+    return undefined;
+  }
+  if (!kugelCanServe(config.audio.sampleRate)) {
+    log.warn("KugelAudio-TTS: Sample-Rate nicht bedienbar", { rate: config.audio.sampleRate });
+    return undefined;
+  }
+  // Sprache fest vorgeben, sonst rät der Server je Satz. Ausnahme: mehrsprachige Agenten
+  // ("multi") — dort ist genau diese Erkennung je Satz erwünscht.
+  const sttLang = agent.language && agent.language !== "multi" ? agent.language.split("-")[0] : undefined;
+  const language = agent.speak.language?.trim() || sttLang;
+  return new KugelTtsStream(
+    {
+      baseUrl: config.kugelaudio.baseUrl,
+      apiKey,
+      voiceId,
+      modelId: agent.speak.model?.startsWith("kugel") ? agent.speak.model : KUGEL_DEFAULT_MODEL,
+      sampleRate: config.audio.sampleRate,
+      ...(language ? { language } : {}),
+      ...(agent.speak.speed !== undefined ? { speed: agent.speak.speed } : {}),
+    },
+    callId,
+  );
+};
+
 /** Schlüssel = agent.speak.provider (Enum aus tts/catalog.ts). */
 const BUILDERS: Record<string, TtsBuilder> = {
   deepgram: (agent, callId) => buildAura(agent, callId),
@@ -235,6 +268,7 @@ const BUILDERS: Record<string, TtsBuilder> = {
   deepgram_flux: buildFlux,
   speechify: buildSpeechify,
   fish_audio: buildFish,
+  kugelaudio: buildKugel,
 };
 
 export function buildNativeTts(agent: ResolvedAgent, callId: string): TtsStreamLike {

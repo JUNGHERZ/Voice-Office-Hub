@@ -130,6 +130,15 @@ export interface Config {
      */
     enabled: boolean;
   };
+  kugelaudio: {
+    /** Nur nötig für Agents mit speak.provider=kugelaudio (KugelAudio/elbic). */
+    apiKey: string;
+    /**
+     * Basis bis zum Host (WebSocket). Standard ist der EU-Host — der globale Host
+     * (wss://api.elbic.com) kann außerhalb der EU verarbeiten.
+     */
+    baseUrl: string;
+  };
   azure: {
     /** Nur nötig für Agents mit speak.provider=azure (Azure Neural TTS). */
     apiKey: string;
@@ -423,6 +432,10 @@ export const config: Config = {
   fishAudio: {
     apiKey: opt("FISH_AUDIO_API_KEY"),
     enabled: bool("FISH_AUDIO_ENABLED", false),
+  },
+  kugelaudio: {
+    apiKey: opt("KUGELAUDIO_API_KEY"),
+    baseUrl: opt("KUGELAUDIO_BASE_URL", "wss://api.eu.elbic.com"),
   },
   azure: {
     apiKey: opt("AZURE_SPEECH_KEY"),

@@ -11,6 +11,7 @@ import type { FastifyInstance } from "fastify";
 
 import { config } from "../../config.js";
 import { azureVoicesUrlFor } from "../../native/ttsAzure.js";
+import { kugelRestBase } from "../../native/ttsKugel.js";
 import { TTS_PROVIDERS, type TtsProviderEntry } from "../../tts/catalog.js";
 import { requireAuth } from "../auth.js";
 
@@ -29,6 +30,8 @@ function isConfigured(entry: TtsProviderEntry): boolean {
       return Boolean(config.speechify.apiKey);
     case "FISH_AUDIO_API_KEY":
       return Boolean(config.fishAudio.apiKey);
+    case "KUGELAUDIO_API_KEY":
+      return Boolean(config.kugelaudio.apiKey);
     default:
       return false; // Provider ohne Adapter (Phase 2/3)
   }
@@ -105,6 +108,12 @@ interface SpeechifyVoiceList {
   }>;
   has_more?: boolean;
   next_cursor?: string;
+}
+
+/** Antwort von KugelAudios `GET /v1/voices` (nur die Felder, die wir lesen). */
+interface KugelVoiceList {
+  voices?: Array<{ id: string | number; name: string; sex?: string; category?: string; quality?: string }>;
+  total?: number;
 }
 
 interface CreateVoiceBody {
@@ -187,10 +196,15 @@ export async function ttsRoutes(app: FastifyInstance): Promise<void> {
     {
       schema: {
         tags: ["tts"],
-        summary: "Stimmen auflisten (provider=mistral | azure | speechify)",
+        summary: "Stimmen auflisten (provider=mistral | azure | speechify | kugelaudio)",
         querystring: {
           type: "object",
-          properties: { provider: { type: "string" }, type: { type: "string" }, model: { type: "string" } },
+          properties: {
+            provider: { type: "string" },
+            type: { type: "string" },
+            model: { type: "string" },
+            language: { type: "string" },
+          },
         },
       },
     },
@@ -252,6 +266,37 @@ export async function ttsRoutes(app: FastifyInstance): Promise<void> {
           cursor = d.next_cursor;
         }
         return reply.send({ model, voices: out });
+      }
+
+      // KugelAudio: knapp 80 deutsche Stimmen, numerische IDs. `language` filtert serverseitig
+      // (Standard de); die Liste kommt seitenweise zu je 100.
+      if (provider === "kugelaudio") {
+        if (!config.kugelaudio.apiKey) {
+          return reply.code(503).send({ error: "KUGELAUDIO_API_KEY ist auf dem Server nicht gesetzt" });
+        }
+        const language = (req.query as { language?: string }).language ?? "de";
+        const out: Array<{ id: string; label: string; gender?: string; category?: string; quality?: string }> = [];
+        for (let offset = 0; offset < 2000; offset += 100) {
+          const u = new URL(`${kugelRestBase(config.kugelaudio.baseUrl)}/v1/voices`);
+          if (language) u.searchParams.set("language", language);
+          u.searchParams.set("limit", "100");
+          u.searchParams.set("offset", String(offset));
+          const res = await fetch(u, { headers: { Authorization: `Bearer ${config.kugelaudio.apiKey}` } });
+          if (!res.ok) return reply.code(res.status).send({ error: (await res.text()).slice(0, 300) });
+          const d = (await res.json()) as KugelVoiceList;
+          const page = d.voices ?? [];
+          for (const v of page) {
+            out.push({
+              id: String(v.id),
+              label: `${v.name} (${[v.sex, v.category].filter(Boolean).join(", ")})`,
+              ...(v.sex ? { gender: v.sex } : {}),
+              ...(v.category ? { category: v.category } : {}),
+              ...(v.quality ? { quality: v.quality } : {}),
+            });
+          }
+          if (page.length < 100 || (d.total !== undefined && out.length >= d.total)) break;
+        }
+        return reply.send({ language, voices: out });
       }
 
       const r = await mistralVoices(type ? `?type=${encodeURIComponent(type)}` : "", { method: "GET" });

@@ -27,7 +27,7 @@ const SENTENCES = [
 ];
 
 /** Stimme je Provider fürs Benchmark — bewusst deutsche Stimmen, wo verfügbar. */
-const BENCH_VOICE: Record<string, { model?: string; voice?: string }> = {
+const BENCH_VOICE: Record<string, { model?: string; voice?: string; language?: string }> = {
   deepgram: { model: "aura-2-viktoria-de" },
   eleven_labs: { model: "eleven_flash_v2_5", voice: process.env.TTS_BENCH_ELEVEN_VOICE ?? "" },
   // Voxtral hat KEINE deutschen Preset-Stimmen (Cloning-Modell) — die englische
@@ -40,6 +40,8 @@ const BENCH_VOICE: Record<string, { model?: string; voice?: string }> = {
   // Deutsche Stimme aus dem simba-3.0-Katalog (live abgefragt 2026-08-18).
   speechify: { model: "simba-3.0", voice: process.env.TTS_BENCH_SPEECHIFY_VOICE ?? "katharina-agent" },
   fish_audio: { model: "s2.1-pro", voice: process.env.TTS_BENCH_FISH_VOICE ?? "" },
+  // Sandra Kessler (gemessen 2026-12-08); Sprache fest, sonst rät der Server je Satz.
+  kugelaudio: { model: "kugel-3.5", voice: process.env.TTS_BENCH_KUGEL_VOICE ?? "2835", language: "de" },
 };
 
 interface Sample {
@@ -53,6 +55,7 @@ function benchAgent(entry: TtsProviderEntry): ResolvedAgent {
     provider: entry.id,
     model: pick.model ?? entry.defaultModel,
     ...(pick.voice ? { voice: pick.voice } : {}),
+    ...(pick.language ? { language: pick.language } : {}),
     // Der Bench misst die Synthese, nicht die Textaufbereitung — die Messsätze sind roh.
     sanitize: false,
   };
@@ -165,8 +168,11 @@ async function main(): Promise<void> {
     }
   }
   console.log(
-    "\nHinweis: TTFA enthält den Verbindungsaufbau (pro Satz frischer Strom) — genau das,\n" +
-      "was der Anrufer beim ersten Wort einer Antwort erlebt. Kosten sind Listenpreise\n" +
+    "\nHinweis: Pro Satz ein frischer Strom, die Uhr startet aber erst nach tts.start().\n" +
+      "WebSocket-Adapter (Aura, Flux, ElevenLabs, KugelAudio, Fish) verbinden dort schon —\n" +
+      "ihre TTFA enthält den Verbindungsaufbau NICHT. HTTP-Adapter (Azure, Mistral, Speechify)\n" +
+      "bauen die Verbindung je Satz auf, bei ihnen ist er enthalten. Im Anruf bleibt die\n" +
+      "WS-Verbindung offen, die WS-Zahl entspricht also dem Gespräch. Kosten sind Listenpreise\n" +
       "aus src/tts/catalog.ts, keine Abrechnung.",
   );
 }

@@ -17,8 +17,11 @@ Die maßgebliche Quelle im Code ist das Manifest **`src/tts/catalog.ts`**. Darau
 | **Speechify Simba** | nur native | HTTP chunked `/audio/stream` | 3.0 (Default): de, en, es, fr, it, pt · 3.2: nur en | **$0,006–0,010** | 667 ms | 🟡 USA |
 | **Fish Audio S2** | nur native | WebSocket + MessagePack | 80+ | $0,015 / 1k **Bytes** (`s2.1-pro-free`: $0) | 324 ms | 🔴 **Drittland** |
 | **ElevenLabs** | native + Voice-Agent | WebSocket `stream-input` | 30+ | ≈ $0,11 | **146 ms** | 🟡 USA |
+| **KugelAudio (elbic)** | nur native | WebSocket `/ws/tts/stream` | de, en u. a. (Sprache je Satz erkannt oder fest) | ≈ $0,056 — abgerechnet wird **Audiozeit**: 0,0525 €/min | **149 ms** ¹ | 🟢 **EU** (Berlin, EU-Host als Default) |
 
-TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je frischer Verbindung (`npm run tts-bench`, gemessen 2026-08-18 von einem Entwicklerrechner in Deutschland). Auf Kosten pro gesprochener Minute umgerechnet: ElevenLabs $0,126 · Aura $0,028 · **Voxtral $0,015**.
+TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je frischer Verbindung (`npm run tts-bench`, gemessen 2026-08-18 von einem Entwicklerrechner in Deutschland). Auf Kosten pro gesprochener Minute umgerechnet: ElevenLabs $0,126 · Aura $0,028 · **Voxtral $0,015** · KugelAudio 0,0525 € (≈ $0,061).
+
+¹ Gemessen am 2026-12-08. Die Werte schwanken von Tag zu Tag deutlich; am selben Tag lagen Aura bei 101 ms, Azure bei 176 ms und ElevenLabs Flash bei 251 ms (siehe „Stand der Messungen").
 
 „Pfad" meint den `voiceProvider` des Agents: Die **Deepgram-Voice-Agent-API** reicht nur ihre eigenen Stimmen und ElevenLabs durch. Alle übrigen Engines laufen ausschließlich in der **nativen Kaskade** (`voiceProvider: "native"`). Stellt man am Agenten trotzdem einen nativ-only-Provider ein, fällt der Voice-Agent-Pfad mit einer Warnung auf die Deepgram-Stimme zurück — ein Anruf scheitert nie an der TTS-Auswahl.
 
@@ -33,6 +36,8 @@ TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je 
 **Guter Mittelweg → Deepgram Aura.** 218 ms und $0,028/min, dazu derselbe Anbieter wie beim STT und ein EU-Endpoint.
 
 **Für deutsche Telefonagenten → Azure Neural TTS.** Gemessen 199 ms bis zum ersten Ton — nur 60 ms hinter ElevenLabs, dabei rund ein Zehntel der Kosten, echte deutsche Stimmen und Verarbeitung in `westeurope`. Damit ist es der einzige Anbieter im Feld, der Latenz, Kosten, deutsche Sprachqualität und EU-Residency zugleich erfüllt; alle anderen geben mindestens eines davon auf.
+
+**Europäischer Anbieter, schnelle Antwort, Zahlen ohne Prompt-Regel → KugelAudio.** Im selben Bench schneller als Azure und ElevenLabs, Betreiber in Berlin, EU-Host als Standard. Daten, Uhrzeiten, Beträge und Telefonnummern liest es so sicher wie Azure — ElevenLabs Flash und Turbo verzählen sich dabei (siehe „Zahlen, Daten, Abkürzungen"). Der Preis: abgerechnet wird jede erzeugte Sprachsekunde, die TTS kostet damit je Gesprächsminute etwa das Drei- bis Vierfache von Azure, aber rund die Hälfte von ElevenLabs.
 
 Die Herstellerangaben taugen für diese Entscheidung nicht: Mistral nennt 70–90 ms, das ist reine Modellzeit; die eigene Doku spricht von ~0,8 s End-to-End — gemessen sind es 400 ms. Deshalb das Messharness (siehe „Messen").
 
@@ -51,6 +56,7 @@ Anrufaudio und Transkripte sind personenbezogene Daten. Wo die TTS-Engine verarb
 | **Speechify** *(geplant)* | Speechify Inc. (US) | laut Datenschutzerklärung Verarbeitung und Speicherung in den USA | 🟡 SCC/DPF erforderlich |
 | **Fish Audio** *(geplant)* | Shanghai Qita Dynamic Technology Co., Ltd (CN) | keine Residency-Zusage | 🔴 **Drittland ohne Angemessenheitsbeschluss** |
 | **Deepgram Flux TTS** | Deepgram Inc. (US) | `api.eu.deepgram.com` bedient `/v2/speak` **nachweislich** (live geprüft, von Deutschland aus schneller als global) — Deepgram führt den Pfad in seiner Regionsliste aber nicht auf | 🟢 **mit EU-Endpoint** — für eine belastbare Zusage bei Deepgram bestätigen lassen |
+| **KugelAudio (elbic)** | KugelAudio / elbic, Berlin (DE) | Der Default-Host dieses Projekts `api.eu.elbic.com` verarbeitet in der EU; der globale Host `api.elbic.com` kann außerhalb der EU antworten. EU-AVV verfügbar; Zero Retention nur als Selbstauskunft, ISO 27001 oder SOC 2 nicht belegt. Jede Ausgabe trägt ein KI-Wasserzeichen (AI Act Art. 50) | 🟢 **EU** mit dem Default-Host — Zertifizierungen fehlen bislang |
 
 **Empfohlene Konfiguration für deutsche Installationen** — alle drei Anbieter auf ihre EU-Endpunkte legen:
 
@@ -61,7 +67,8 @@ DEEPGRAM_REGION=eu
 # ElevenLabs — NUR mit Enterprise-Vertrag, sonst schlägt die Verbindung fehl
 ELEVENLABS_BASE_URL=wss://api.eu.residency.elevenlabs.io/v1
 
-# Mistral und Azure brauchen nichts: EU ist dort der Standard bzw. die Region
+# Mistral, Azure und KugelAudio brauchen nichts: EU ist dort der Standard bzw. die Region
+# (KugelAudio: KUGELAUDIO_BASE_URL nur setzen, wer bewusst den globalen Host will)
 ```
 
 **Warum ein Schalter und nicht vier URLs (0.8.12).** Bis 0.8.11 mussten `NATIVE_STT_URL`, `NATIVE_TTS_URL`, `NATIVE_TTS_FLUX_URL` und `DEEPGRAM_AGENT_URL` einzeln umgestellt werden — und genau das ging schief: Auf dem Live-Dev war keine davon gesetzt, das Anruferaudio lief also monatelang über `api.deepgram.com` in die USA, obwohl dieser Abschnitt es anders empfahl. Eine vergessene Zeile fällt bei vier Variablen niemandem auf; ein Schalter kann nicht halb greifen. Die vier URLs bleiben als Escape-Hatch bestehen und gewinnen weiterhin — laufen sie und die Region auseinander, warnt die Engine beim Start mit den Namen der Abweichler, und das Startlog nennt immer den tatsächlich verwendeten STT-Host.
@@ -112,6 +119,35 @@ curl -X POST http://localhost:8080/api/tts/voices \
 ```
 
 Die zurückgegebene `id` trägt man am Agenten als Stimme ein (Panel: Feld „Eigene/geklonte Stimm-ID"). Bestehende Stimmen listet `GET /api/tts/voices`, Löschen `DELETE /api/tts/voices/:id`.
+
+---
+
+## Zahlen, Daten, Abkürzungen
+
+Ein Telefonagent nennt ständig Termine, Uhrzeiten, Beträge und Rufnummern. Liest die Stimme sie falsch, nennt der Agent eine falsche Auskunft. Gemessen am 2026-12-08: dieselben zehn Sätze über die Produktions-Adapter bei 8 kHz, das Audio danach von Deepgram transkribiert, ohne Zahlenformatierung (`smart_format=false`, `numerals=false`).
+
+| Satzteil | KugelAudio kugel-3.5 | Azure (Seraphina, Katja) | ElevenLabs Flash / Turbo v2.5 |
+|---|---|---|---|
+| „14.03.2026 um 14:30 Uhr" | ✅ vierzehnten März zweitausendsechsundzwanzig um vierzehn Uhr dreißig | ✅ | ❌ „vierzehnten dritten …", Jahr verzählt |
+| „3. Juni, von 8 bis 17 Uhr" | ✅ | ✅ | ✅ |
+| „249,90 € inklusive 19 %" | ✅ zweihundertneunundvierzig Euro neunzig Cent | ✅ | ❌ falscher Betrag |
+| „0221 4567890", „+49 176 …" | ✅ Ziffer für Ziffer, Pausen zwischen Gruppen | ✅ Ziffer für Ziffer | ❌ Ziffern verschluckt, „+49" unverständlich |
+| „12a, 50667 Köln" | ✅ fünf null sechs sechs sieben | ✅ | ❌ |
+| „1998", „1.250" | ⚠️ „im Jahr 1998" richtig, „seit 1998" als eintausendneunhundertachtundneunzig — verständlich, aber unüblich | ✅ neunzehnhundertachtundneunzig | ❌ Jahr verzählt |
+| „2,5 Stunden", „3,7 km" | ✅ | ✅ | ✅ |
+| „A-4711-23" | ✅ A, vier sieben eins eins, zwei drei | ⚠️ „siebenundvierzig elf **bis** dreiundzwanzig" | ❌ unverständlich |
+| „z. B.", „ca.", „10 Min." | ❌ „z. B." und „Min." verstümmelt, „ca." richtig | ✅ zum Beispiel, circa, Minuten | ⚠️ teils |
+| „9:00 und 9:30 Uhr am 05.01." | ✅ neun Uhr … am fünften Januar | ✅ | ❌ „null fünften ersten" |
+
+**ElevenLabs Flash und Turbo lesen Ziffern selbst und verzählen sich dabei** — aus 249,90 € wurde ein anderer Betrag, aus 2026 ein anderes Jahr. Wer diese Modelle einsetzt, braucht weiterhin die Prompt-Regel, Zahlen, Daten und Uhrzeiten ausgeschrieben zu formulieren.
+
+**KugelAudio normalisiert serverseitig**, und zwar vor der Synthese: Das Protokoll meldet den normalisierten Text in `generation_started` mit (Telefonnummern mit eingefügten Pausen `<|break_500|>`). Ganz deckungsgleich mit dem Audio ist diese Meldung nicht — bei „im Jahr 1998" steht dort „eintausendneunhundert…", gesprochen wird „neunzehnhundert…". Die Prompt-Regel für Zahlen entfällt bei KugelAudio. Abkürzungen löst der Normalisierer dagegen nicht auf, „z. B." und „Min." kommen verstümmelt heraus — die Regel „keine Abkürzungen" gehört bei KugelAudio in den Prompt.
+
+**Azure liest am robustesten**, einschließlich der Abkürzungen. Einzige Schwäche im Test: Bindestriche in Kennungen liest es als Spanne („bis").
+
+Eine Falle beim Nachmessen: **`nova-3` ist für Zahlen kein neutrales Ohr.** Auch mit abgeschalteter Formatierung schreibt es eine Ziffernfolge wie „fünf null sechs sechs sieben" als „fünfzigtausendsechshundertsiebenundsechzig" und macht aus „eintausendneunhundert…" ein „neunzehnhundert…". Die Tabelle oben stützt sich deshalb auf `nova-2`, das wörtlicher transkribiert.
+
+Zahlenlastige Sätze sprechen sich außerdem langsamer: Die zehn Testsätze kamen bei KugelAudio auf 9,4 Zeichen je Sekunde gegenüber rund 18 bei normalem Text. Wo nach Audiozeit abgerechnet wird, kostet ein solcher Satz je Zeichen also etwa doppelt so viel.
 
 ---
 
@@ -196,6 +232,17 @@ Scheitert ein Handshake, liest der Adapter den Antwort-Body aus: Statt `Unexpect
 
 Der reale `stream-input`-Endpoint sendet `isFinal` erst beim Verbindungsende, nicht als Antwort auf `flush` — geprüft mit `auto_mode=true` und `=false`, in beiden Fällen gleich. Das `flushed`-Event des Adapters feuert deshalb erst beim Schließen. Produktiv hat das heute keine Folge (einziger Verbraucher wäre `agentAudioDone`, und das Auflegen wartet über `MediaSession.pendingMs()`), aber wer ein verlässliches Turn-Ende braucht, muss auf `multi-stream-input` mit `close_context` wechseln — den Endpoint nutzt der Voice-Agent-Pfad bereits.
 
+### KugelAudio: nativer Endpoint statt ElevenLabs-Kompatibilität
+
+KugelAudio bietet eine ElevenLabs-kompatible Schicht an, die der vorhandene ElevenLabs-Adapter unverändert bedienen könnte. Sie schließt den Socket aber nach jedem Stream und kennt weder ein serverseitiges Abbrechen noch ein Turn-Ende. Der Adapter `src/native/ttsKugel.ts` spricht deshalb den nativen Endpoint `/ws/tts/stream` an. Live geprüft am 2026-12-08 gegen `api.eu.elbic.com` mit `kugel-3.5` bei 8 kHz:
+
+- **Eine Verbindung je Anruf.** Die Config (`voice_id`, `model_id`, `sample_rate`, `language`, `speed`) geht einmal je Verbindung raus und gilt für alle folgenden Turns. Die Verbindung übersteht 70 s Leerlauf; schließt der Server trotzdem, verbindet der nächste Satz neu und schickt die Config erneut.
+- **Turn-Ende ist verlässlich**, anders als bei ElevenLabs: Auf `{"flush":true}` folgen das restliche Audio, `final` und `session_closed` mit dem Verbrauch des Turns.
+- **Barge-in ohne Reconnect.** `{"cancel":true}` bestätigt der Server rund 40 ms später mit `interrupted`. Dazwischen kann noch ein Audio-Frame des alten Turns eintreffen; der Adapter verwirft deshalb alles bis zur Bestätigung (dieselbe Quarantäne wie bei Auras `Cleared`). Bleibt die Bestätigung 2 s aus, hebt er die Quarantäne mit einer Warnung auf, damit der Agent nicht verstummt.
+- **Sprache:** `speak.language`, sonst der Sprachteil der STT-Sprache (`de-DE` → `de`). Bei `multi` bleibt das Feld leer, und der Server erkennt die Sprache je Satz.
+- **Abrechnung nach Audiozeit:** 0,0525 € je erzeugter Minute. `metrics.ttsCharacters` zählt wie bei allen Anbietern die gesendeten Zeichen; die Zahlen des Anbieters (Audiosekunden, Cent) schreibt der Adapter am Anrufende ins Log (`KugelAudio-Verbrauch laut Anbieter`). Ein abgebrochener Turn meldet keinen Verbrauch.
+- `speed` ist auf 0,8–1,2 begrenzt; der Server liefert 8000, 16000, 22050, 24000 und 44100 Hz, ohne Resampling auf unserer Seite.
+
 ### Wie genau die Sprechuhr je Anbieter arbeitet
 
 Fällt der Anrufer ins Wort, hält die Sprechuhr (`src/native/speechClock.ts`) fest, wie weit die Sprachausgabe wirklich gekommen war — der Rest wird abgeschnitten und durch eine Auslassung ersetzt. Sie sitzt in der `NativeSession`, das Verhalten ist also für alle Anbieter gleich. Verschieden ist nur, wie genau sie gefüttert werden kann:
@@ -206,6 +253,7 @@ Fällt der Anrufer ins Wort, hält die Sprechuhr (`src/native/speechClock.ts`) f
 | **Azure · Mistral · Speechify** | `segment(text)` je Auftrag aus `ttsHttp.ts` | ein Satz, darin proportional |
 | **Deepgram Aura** | keine Meldung → Schätzung über die Sprechrate | Wort ± 1 |
 | **Deepgram Flux TTS** | `text_spoken` aus `SpeechInterrupted` | exakt (serverseitig) |
+| **KugelAudio** | keine Meldung — `generation_started` trägt den normalisierten Text und überholt das Audio → Schätzung über die Sprechrate, kalibriert am `final` | Wort ± 1 |
 
 Zwei Punkte, die beim Nachbauen zählen:
 
@@ -257,6 +305,8 @@ Im laufenden Betrieb landen die Turn-Latenzen zusätzlich pro Anruf in der Daten
 | `SPEECHIFY_API_KEY` | *(leer)* | Speechify Simba |
 | `FISH_AUDIO_API_KEY` | *(leer)* | Fish Audio S2 |
 | `FISH_AUDIO_ENABLED` | `false` | **Drittland-Freigabe** — ohne sie ist Fish gesperrt |
+| `KUGELAUDIO_API_KEY` | *(leer)* | KugelAudio-TTS; Stimm-ID steht am Agenten |
+| `KUGELAUDIO_BASE_URL` | `wss://api.eu.elbic.com` | KugelAudio-Basis — **EU-Host als Default**; der globale Host `wss://api.elbic.com` kann außerhalb der EU verarbeiten |
 | `NATIVE_TTS_URL` | `wss://api.deepgram.com/v1/speak` | Aura-Endpoint (EU: `api.eu.deepgram.com`) |
 | `ELEVENLABS_BASE_URL` | `wss://api.elevenlabs.io/v1` | ElevenLabs-Basis, **systemweit** (EU: `wss://api.eu.residency.elevenlabs.io/v1`, Enterprise) |
 | `NATIVE_TTS_MISTRAL_URL` | `https://api.mistral.ai/v1` | Mistral-Basis |
@@ -284,6 +334,17 @@ Alle sieben Engines gemessen (`npm run tts-bench`, drei deutsche Sätze, frische
 
 Die übrigen geben jeweils mindestens eines auf: ElevenLabs die EU-Residency (außer im Enterprise-Tarif) und den Preis, Flux TTS die deutsche Sprache, Voxtral und Speechify die Latenz, Fish den Datenschutz.
 
+**Nachmessung mit KugelAudio (2026-12-08)**, gleiches Harness, gleiche Sätze, alle Werte vom selben Tag:
+
+| Provider | TTFA (Median, min–max) | Preis je gesprochener Minute |
+|---|---|---|
+| Deepgram Aura-2 | 101 ms | $0,028 |
+| **KugelAudio kugel-3.5** (Sandra Kessler) | **149 ms** (126–156) | 0,0525 € ≈ $0,061 |
+| Azure Neural TTS | 176 ms | $0,013 |
+| ElevenLabs Flash v2.5 | 251 ms | $0,115 |
+
+Gegenüber August haben Aura und ElevenLabs die Plätze getauscht — einzelne Messtage taugen nur für den Vergleich untereinander, nicht als absoluter Wert. Zum Messverfahren: Die Uhr startet nach `tts.start()`. Bei den WebSocket-Adaptern (Aura, Flux, ElevenLabs, KugelAudio, Fish) ist der Verbindungsaufbau damit schon erledigt, bei den HTTP-Adaptern (Azure, Mistral, Speechify) steckt er in der TTFA. Im Anruf ist das ebenso: Den Socket öffnet die Session beim Anrufbeginn.
+
 ### Was eine Gesprächsminute wirklich kostet
 
 Die Tabelle oben vergleicht **TTS isoliert** und stammt aus einem synthetischen Bench. Seit die Engine LLM-Tokens, STT-Sekunden und TTS-Zeichen je Anruf persistiert, lässt sich der Gesamtpreis stattdessen messen. Basis: 16 echte Anrufe über Azure Neural TTS (Seraphina), 18,75 Gesprächsminuten, Ø 70 s.
@@ -303,6 +364,17 @@ Rund **$0,040 je Anruf** bei Ø 70 s, ohne SIP-Trunk-Minuten.
 **Die frühere Schätzung lag 21 % zu niedrig, und zwar fast ausschließlich beim LLM** ($0,0060 geschätzt gegen $0,0098 gemessen). Der Grund ist der Kontextaufbau: der System-Prompt samt Tool-Definitionen geht bei jedem Agenten-Turn erneut raus, und das summiert sich schneller, als eine Rechnung auf dem Papier vermuten lässt. Wer den Minutenpreis eines Sprachagenten schätzt, unterschätzt verlässlich den LLM-Anteil.
 
 **Prompt-Caching greift bei diesen Prompts nicht** — über alle Anrufe hinweg steht `llmCachedPromptTokens` auf 0. Mit rund 2.300 Prompt-Tokens je Aufruf liegt das Präfix unter dem Mindestwert von Haiku 4.5 (4.096 Tokens), und die API ignoriert den Breakpoint dann kostenneutral. Der Hebel entsteht erst mit größeren Wissensbasen; siehe `LLM_PROMPT_CACHE` in `docs/configuration.md`.
+
+**Mit KugelAudio statt Azure** verschiebt sich das Bild, denn dort zählt nicht der Text, sondern die erzeugte Sprechzeit: 0,0875 ct je Sekunde. Wie viel Sprechzeit je Gesprächsminute anfällt, schätzen die gesendeten Zeichen nur nach oben ab — sie enthalten auch Sätze, die ein Barge-in abgebrochen hat, und die rechnet KugelAudio nur so weit ab, wie sie schon erzeugt waren. Auf der Live-Basis von 618–829 Zeichen je Gesprächsminute (gemessen 09/2026 mit DeepSeek als LLM) und rund 18 Zeichen je Sekunde ergibt das:
+
+| Komponente | €-ct je Gesprächsminute |
+|---|---:|
+| STT — Deepgram `flux-general-multi` | 0,66 |
+| LLM inkl. Zusammenfassung (DeepSeek V4 Flash) | ≈ 0,1 |
+| TTS — KugelAudio, 35–47 s Sprechzeit | 3,1–4,1 |
+| **Summe** | **≈ 3,9–4,9** |
+
+Mit Azure statt KugelAudio kostet dieselbe Minute 1,6–1,9 €-ct, mit ElevenLabs Flash rund 7,9 €-ct. Die TTS macht bei KugelAudio damit über 80 % des Minutenpreises aus. Den genauen Wert liefert jeder Anruf selbst: Der Adapter schreibt die Abrechnung des Anbieters am Anrufende ins Log.
 
 ### Hochrechnung nach Volumen
 
