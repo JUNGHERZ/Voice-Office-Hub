@@ -124,7 +124,7 @@ Die zurückgegebene `id` trägt man am Agenten als Stimme ein (Panel: Feld „Ei
 
 ## Zahlen, Daten, Abkürzungen
 
-Ein Telefonagent nennt ständig Termine, Uhrzeiten, Beträge und Rufnummern. Liest die Stimme sie falsch, nennt der Agent eine falsche Auskunft. Gemessen am 2026-12-08: dieselben zehn Sätze über die Produktions-Adapter bei 8 kHz, das Audio danach von Deepgram transkribiert, ohne Zahlenformatierung (`smart_format=false`, `numerals=false`).
+Ein Telefonagent nennt ständig Termine, Uhrzeiten, Beträge und Rufnummern. Liest die Stimme sie falsch, nennt der Agent eine falsche Auskunft. Gemessen am 2026-12-08: dieselben zehn Sätze über die Produktions-Adapter bei 8 kHz, das Audio danach von Deepgram transkribiert, ohne Zahlenformatierung (`smart_format=false`, `numerals=false`). KugelAudio am 2026-12-21 noch einmal, nachdem der Anbieter die Aussprache nachgebessert hatte.
 
 | Satzteil | KugelAudio kugel-3.5 | Azure (Seraphina, Katja) | ElevenLabs Flash / Turbo v2.5 |
 |---|---|---|---|
@@ -133,15 +133,28 @@ Ein Telefonagent nennt ständig Termine, Uhrzeiten, Beträge und Rufnummern. Lie
 | „249,90 € inklusive 19 %" | ✅ zweihundertneunundvierzig Euro neunzig Cent | ✅ | ❌ falscher Betrag |
 | „0221 4567890", „+49 176 …" | ✅ Ziffer für Ziffer, Pausen zwischen Gruppen | ✅ Ziffer für Ziffer | ❌ Ziffern verschluckt, „+49" unverständlich |
 | „12a, 50667 Köln" | ✅ fünf null sechs sechs sieben | ✅ | ❌ |
-| „1998", „1.250" | ⚠️ „im Jahr 1998" richtig, „seit 1998" als eintausendneunhundertachtundneunzig — verständlich, aber unüblich | ✅ neunzehnhundertachtundneunzig | ❌ Jahr verzählt |
+| „1998", „1.250" | ⚠️ „im Jahr 1998", „seit 1998" und „von 1998 bis 2005" richtig, ein Jahr ohne solches Wort davor („wurde 1998 gegründet") als eintausendneunhundertachtundneunzig — verständlich, aber unüblich | ✅ neunzehnhundertachtundneunzig | ❌ Jahr verzählt |
 | „2,5 Stunden", „3,7 km" | ✅ | ✅ | ✅ |
 | „A-4711-23" | ✅ A, vier sieben eins eins, zwei drei | ⚠️ „siebenundvierzig elf **bis** dreiundzwanzig" | ❌ unverständlich |
-| „z. B.", „ca.", „10 Min." | ❌ „z. B." und „Min." verstümmelt, „ca." richtig | ✅ zum Beispiel, circa, Minuten | ⚠️ teils |
+| „z. B.", „ca.", „10 Min." | ✅ zum Beispiel, circa, zehn Minuten — am 2026-12-08 kamen „z. B." und „Min." noch verstümmelt heraus | ✅ zum Beispiel, circa, Minuten | ⚠️ teils |
 | „9:00 und 9:30 Uhr am 05.01." | ✅ neun Uhr … am fünften Januar | ✅ | ❌ „null fünften ersten" |
 
 **ElevenLabs Flash und Turbo lesen Ziffern selbst und verzählen sich dabei** — aus 249,90 € wurde ein anderer Betrag, aus 2026 ein anderes Jahr. Wer diese Modelle einsetzt, braucht weiterhin die Prompt-Regel, Zahlen, Daten und Uhrzeiten ausgeschrieben zu formulieren.
 
-**KugelAudio normalisiert serverseitig**, und zwar vor der Synthese: Das Protokoll meldet den normalisierten Text in `generation_started` mit (Telefonnummern mit eingefügten Pausen `<|break_500|>`). Ganz deckungsgleich mit dem Audio ist diese Meldung nicht — bei „im Jahr 1998" steht dort „eintausendneunhundert…", gesprochen wird „neunzehnhundert…". Die Prompt-Regel für Zahlen entfällt bei KugelAudio. Abkürzungen löst der Normalisierer dagegen nicht auf, „z. B." und „Min." kommen verstümmelt heraus — die Regel „keine Abkürzungen" gehört bei KugelAudio in den Prompt.
+**KugelAudio normalisiert serverseitig**, und zwar vor der Synthese: Das Protokoll meldet den normalisierten Text in `generation_started` mit (Telefonnummern mit eingefügten Pausen `<|break_500|>`). Ganz deckungsgleich mit dem Audio ist diese Meldung nicht — bei „im Jahr 1998" steht dort „eintausendneunhundert…", gesprochen wird „neunzehnhundert…". Die Prompt-Regel für Zahlen entfällt bei KugelAudio. Seit einem Update des Anbieters im Dezember 2026 löst der Normalisierer auch „z. B." und „Min." auf, und „seit 1998" klingt wie „im Jahr 1998".
+
+**Abkürzungen bei KugelAudio, nachgemessen am 2026-12-21.** Viele gängige spricht das Modell selbst richtig aus, der Normalisierer lässt sie stehen. Bei Wochentagen und Monaten und bei „bzw." stimmt es noch nicht:
+
+| Abkürzung | KugelAudio kugel-3.5 |
+|---|---|
+| „z. B.", „z.B.", „ca.", „Min." | ✅ zum Beispiel, circa, Minuten |
+| „Dr.", „Kunden-Nr.", „inkl. MwSt.", „zzgl.", „usw.", „Goethestr.", „3. OG" | ✅ Doktor, Kundennummer, inklusive Mehrwertsteuer, zuzüglich, und so weiter, Goethestraße, dritten Obergeschoss |
+| „bzw." | ❌ „bezüglich" — das ändert den Sinn |
+| „d. h." | ⚠️ „das heißt, h" |
+| „Mo. bis Fr.", „Mo.–Fr.", „Sa." | ❌ unverständlich, etwa „Mofa" |
+| „Mi., 7. Jan." | ❌ „Mi sieben, Jan" — Wochentag und Monat bleiben abgekürzt, aus dem siebten wird „sieben" |
+
+Für KugelAudio gehört damit weiter in den Prompt: Wochentage und Monate ausschreiben, kein „bzw." und kein „d. h.". Die einfachere Regel „keine Abkürzungen" deckt alles ab. Wochentage, Monate, „bzw." und „d. h." kamen in zwei Durchgängen gleich falsch heraus, im zweiten hörte zusätzlich `nova-3` mit; bei „bzw." hörten beide „bezüglich".
 
 **Azure liest am robustesten**, einschließlich der Abkürzungen. Einzige Schwäche im Test: Bindestriche in Kennungen liest es als Spanne („bis").
 

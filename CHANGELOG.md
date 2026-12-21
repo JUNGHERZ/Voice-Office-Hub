@@ -4,6 +4,22 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.2] – 2026-12-21
+
+### Changed
+
+- **Kein Vergrößern mehr auf Telefon und Tablet.** Die Oberfläche lässt sich weder mit zwei Fingern noch per Doppeltippen vergrößern, und beim Tippen in ein Feld zoomt Safari nicht mehr hinein. Der Viewport sagt `maximum-scale=1, user-scalable=no`. Safari auf iPhone und iPad hält sich beim Vergrößern mit zwei Fingern nicht daran, dort fängt `webui/js/no-zoom.js` die Gesten ab, und zwar nur auf Geräten mit Touchscreen: Am Mac bleibt das Vergrößern per Trackpad. Der Zoom der Bedienungshilfen des Systems wirkt weiter.
+- **Dieselbe Schriftgröße im Hoch- und Querformat.** Safari auf dem iPhone rechnete die Schrift nach dem Drehen ins Querformat hoch, `text-size-adjust: 100%` hält sie jetzt fest.
+- **GlassKit 1.44.0 → 1.44.5.** Sichtbar wird davon nur die dunklere Schrift auf den hellen Zweitknöpfen im dunklen Theme, mit einem Kontrast von mindestens 4,5:1. Zwei eigene Regeln entfallen, weil GlassKit das jetzt selbst erledigt: dass `hidden` den Live-Punkt der Navigation ausblendet und dass die schwebende Leiste am Telefon ohne `transform` zentriert ist. Der Hintergrund `.glass-bg` scrollt nicht mehr für sich (`overflow: clip`). Im Vergleich vorher/nachher an Telefon, Tablet und Desktop blieben alle Ansichten sonst pixelgleich.
+
+### Fixed
+
+- **Am Tablet ließ sich die Seite um 32 px verschieben.** Der Innenabstand der Schale kam zur Fensterhöhe hinzu, die Navigationsleiste und der Inhalt endeten unter dem Fensterrand, der Knopf zum Abmelden war angeschnitten. Jetzt passt die Schale ins Fenster.
+
+### Gemessen
+
+**KugelAudio nach dem Update des Anbieters.** Dieselben Sätze wie am 2026-12-08, dazu weitere Abkürzungen: „z. B.", „Min." und „seit 1998" spricht KugelAudio jetzt richtig, Termine, Beträge und Rufnummern weiterhin. Offen bleiben Wochentage und Monate als Abkürzung („Mo.", „Jan."), „bzw.", das wie „bezüglich" klingt, und ein Jahr ohne „im Jahr" oder „seit" davor. Die Einzelheiten stehen in `docs/tts-provider.md` im Abschnitt „Zahlen, Daten, Abkürzungen".
+
 ## [0.19.1] – 2026-12-08
 
 ### Added

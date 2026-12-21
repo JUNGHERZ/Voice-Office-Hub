@@ -2,7 +2,12 @@
 <html lang="de" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <!--
+    Kein Vergrößern auf Telefon und Tablet: maximum-scale und user-scalable gelten für Android
+    und das Vergrößern von iOS beim Tippen in ein Feld. Zwei Finger auf iPhone und iPad fängt
+    js/no-zoom.js ab, Doppeltippen und die Schriftgröße im Querformat regelt app.css.
+  -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>Voice-Office-Hub — Admin</title>
 
   <!-- Icons + PWA -->

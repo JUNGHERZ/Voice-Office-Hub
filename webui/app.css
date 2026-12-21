@@ -6,6 +6,16 @@
 
 /* ---------- Grundlage ---------- */
 html, body { margin: 0; padding: 0; }
+/*
+ * Telefon und Tablet: touch-action nimmt das Vergrößern per Doppeltippen, zwei Finger fängt
+ * js/no-zoom.js ab. Ohne text-size-adjust rechnet Safari auf dem iPhone die Schrift im
+ * Querformat hoch, und dieselbe Ansicht sähe nach dem Drehen anders aus.
+ */
+html {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 /* dvh statt vh: Auf Mobilgeräten wächst der Viewport mit der Adressleiste mit. */
 body {
   min-height: 100dvh;
@@ -45,7 +55,8 @@ app-root { display: block; }
 :root { --gl-btn-primary-bg: linear-gradient(135deg, var(--gl-color-primary-fill), color-mix(in srgb, var(--gl-color-primary-dark) 80%, #000)); }
 
 /* ---------- Schalen: Telefon · Tablet · Desktop ---------- */
-.vo-shell { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); }
+/* border-box: Der Rand der Tablet-Schale zählt zur Fensterhöhe, sonst ließ sich die Seite um ihn verschieben. */
+.vo-shell { height: 100dvh; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr); }
 .vo-shell--tablet {
   grid-template-columns: 96px minmax(0, 1fr); gap: 16px;
   padding: calc(16px + var(--safe-t)) calc(16px + var(--safe-r)) calc(16px + var(--safe-b)) calc(16px + var(--safe-l));
@@ -64,22 +75,6 @@ app-root { display: block; }
 }
 .vo-view { display: block; height: 100%; min-height: 0; }
 .vo-shell--phone .vo-view { height: auto; }
-
-/*
- * Telefon: schwebende Leiste unten. Zentriert per Flexbox statt GlassKits
- * left:50% + translateX(-50%): Ein transform isoliert den Hintergrund, den das
- * backdrop-filter der Leiste verwischen soll — der Blur bliebe sonst leer.
- */
-.vo-shell--phone .glass-tab-bar-dock {
-  left: 0; right: 0; transform: none; max-width: none;
-  justify-content: center;
-  padding-inline: calc(16px + var(--safe-l)) calc(16px + var(--safe-r));
-  pointer-events: none;
-}
-.vo-shell--phone .glass-tab-bar-dock > * { pointer-events: auto; }
-/* Live-Punkt: GlassKit setzt den Badge auf display:flex, das schlägt das hidden-Attribut —
-   ohne diese Regel leuchtet der Punkt auch, wenn kein Anruf läuft. */
-.glass-tab-bar__badge[hidden] { display: none; }
 
 /* Tablet: schwebende Leiste mit Beschriftung */
 .vo-rail { --gl-tab-bar-rail-width: 96px; --gl-tab-bar-label-size: 12px; height: 100%; }

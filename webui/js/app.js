@@ -8,6 +8,7 @@
  *  - Theme dunkel → hell → automatisch (folgt dem System), gespeichert in localStorage.
  *  - Punkt am Live-Reiter, solange Anrufe laufen. App-Shell-Cache via Service Worker, neue
  *    Versionen bietet ein Toast „Neu laden" an (sw-update.js).
+ *  - Kein Vergrößern auf Telefon und Tablet, auch nicht mit zwei Fingern (no-zoom.js).
  *
  * Routing-Variante HASH: Der statische Server liefert keinen SPA-Fallback für tiefe Pfade.
  * Die Schale selbst ist bewusst kein Hybrids-Element: Sie tauscht nur die Ansicht und baut
@@ -15,6 +16,7 @@
  */
 import { api } from "./api.js";
 import { getLayout, onLayout } from "./layout.js";
+import { preventZoom } from "./no-zoom.js";
 import { registerServiceWorker } from "./sw-update.js";
 
 // View-Definitionen registrieren (Seiteneffekt: define()).
@@ -456,6 +458,7 @@ onLayout(() => {
 
 async function start() {
   applyTheme(storedTheme(), { persist: false });
+  preventZoom();
   registerServiceWorker();
   const requested = currentRoute();
   try {
