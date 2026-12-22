@@ -80,6 +80,7 @@ API-First, **Node/TypeScript** (kein Python). Ein eigener **Fastify**-Prozess (`
 - **Auth:** UI-Login per `ADMIN_PASSWORD` → signiertes Session-Cookie; zusätzlich API-Key (`x-api-key` = `ADMIN_API_KEY`) für externen Zugriff.
 - **OpenAPI:** Spec unter `/openapi.json`, Swagger-UI unter `/docs` (`@fastify/swagger`).
 - **Frontend** (`webui/`): **Hybrids.js**-SPA mit **GlassKit**-CSS im Glas-Look, **ohne Build** (native ES-Module + Import-Map; GlassKit/Hybrids aus `node_modules` ausgeliefert). Die Ansichten rendern ins Light DOM und nutzen die GlassKit-Klassen direkt, seit 0.19.0 ohne GlassKit Elements. Vier Geräteklassen ([layout.js](../webui/js/layout.js)): Telefon unter 768 px mit schwebender Leiste unten, Tablet unter 1200 px mit beschrifteter Leiste links und Details als Sheet, Desktop mit fester Seitenleiste, breit mit eigener Spalte für die Agentenliste. Views: Login, Dashboard (Kennzahlen, Anrufe pro Tag, letzte Anrufe), Live (laufende Anrufe, Polling alle 3 s, Beenden), Agents (Karten; Formular in acht Blöcken mit Überblick, Hörprobe, Tool-/MCP-Editoren und übersetzten Ansagen), Anrufe (Tabelle mit Filter, Kalender und Suche; Detail als Sheet mit Audio-Player, Transkript, Summary und Metriken). Ein Service Worker liefert die Oberfläche als geschlossenen Stand aus dem Cache (Cache-first): Version und Dateiliste setzt der Server in `/sw.js` ein, aus einer Prüfsumme über die ausgelieferten Dateien ([serviceWorker.ts](../src/admin/serviceWorker.ts)). Ein neuer Stand lädt im Hintergrund vollständig und wartet, bis der Hinweis „Neue Version · Neu laden“ angeklickt wird ([sw-update.js](../webui/js/sw-update.js)); `/api/**`, `/docs` und das Web-Widget laufen am Cache vorbei.
+- **Komprimierung** (seit 0.19.3, [compress.ts](../src/admin/compress.ts)): Feste Dateien gehen mit Brotli oder gzip hinaus, je nachdem, was der Browser anbietet: die Oberfläche unter `/` samt `/sw.js`, alles unter `/vendor/` (GlassKit, Hybrids, sip.js), die Widget-Seite `/widget/:key` und die Oberfläche der API-Doku unter `/docs/static/`. Jede Datei wird je Verfahren einmal gepackt und kommt danach aus dem Speicher; Schlüssel ist die Prüfsumme des Inhalts, nicht die Adresse. Nie gepackt werden `/api/**`, denn aus der komprimierten Größe einer Antwort mit Geheimnis und Eingaben von außen ließe sich das Geheimnis erschließen (BREACH), ebenso der Transkript-Strom, `/ws`, Teilabrufe, 304, Fehlerseiten, Bilder und Dateien unter 1 KB. Die Liste nennt, was gepackt wird: Eine neue Route bleibt unkomprimiert, bis sie dort eingetragen ist. Ein Proxy davor muss dafür nichts tun.
 
 ## Verzeichnisstruktur
 
@@ -94,7 +95,7 @@ src/
   tools/              Function-Calling (registry + handlers der Built-ins, per-Call-Toolset mit HTTP-Tools)
   llm/                Post-Call-Summary via Requesty
   db/                 Mongoose-Connection, Models, GridFS, Repository
-  admin/              Admin-UI/API: Fastify-Server, Auth, Routen (agents, requests, stats, tts, tools, ambience, widget)
+  admin/              Admin-UI/API: Fastify-Server, Auth, Komprimierung, Service Worker, Routen (agents, requests, stats, tts, tools, ambience, widget)
   scripts/            seedAgents.ts (Demo-Agents)
   util/               Logger, Audio-Helfer
 webui/                Statisches Admin-Frontend (Hybrids-SPA + GlassKit, kein Build)

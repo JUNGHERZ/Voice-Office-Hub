@@ -4,6 +4,15 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.3] – 2026-12-22
+
+### Changed
+
+- **Oberfläche, Web-Widget und API-Doku kommen komprimiert.** CSS, JavaScript und Seiten gehen mit Brotli oder gzip hinaus, je nachdem, was der Browser anbietet. Bisher kamen sie unkomprimiert, und ob ein Proxy davor packt, entscheidet bei einer Appliance der Betreiber. Der Stand der Oberfläche, den der Service Worker beim ersten Besuch und bei jeder neuen Version komplett lädt, schrumpft von 603 auf 147 KB. Am meisten bringt es beim Web-Widget auf fremden Websites, denn dort hilft kein Service Worker: Beim ersten Öffnen lädt es 207 statt 901 KB, weil sip.js aus 191 Modulen besteht. Die API-Doku unter `/docs` lädt 473 statt 2.090 KB.
+- Jede Datei wird je Verfahren einmal gepackt und kommt danach aus dem Speicher; alle 101 Dateien ab 1 KB brauchten im Test zusammen gut 100 ms. Das geschieht im Admin-Prozess, nicht in der Telefonie. Eine neue Abhängigkeit gibt es nicht (`src/admin/compress.ts` mit `node:zlib`).
+- **Nie komprimiert** werden `/api/**`, denn aus der komprimierten Größe einer Antwort mit Geheimnis und Eingaben von außen ließe sich das Geheimnis erschließen (BREACH), ebenso der Transkript-Strom, `/ws`, Teilabrufe wie die Aufnahmen, 304, Fehlerseiten, Bilder und Dateien unter 1 KB. Die Liste nennt, was gepackt wird, nicht was ausgenommen ist: Eine neue Route bleibt unkomprimiert, bis sie dort eingetragen ist.
+- Der Stand der Oberfläche bleibt derselbe, denn keine ihrer Dateien hat sich geändert: Nach dem Update erscheint kein Hinweis „Neu laden“.
+
 ## [0.19.2] – 2026-12-21
 
 ### Changed

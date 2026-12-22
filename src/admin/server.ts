@@ -16,6 +16,7 @@ import { config } from "../config.js";
 import { appVersion } from "../util/banner.js";
 import { logger } from "../util/logger.js";
 import { clearSession, passwordValid, requireAuth, setSession } from "./auth.js";
+import { registerCompression } from "./compress.js";
 import { agentRoutes } from "./routes/agents.js";
 import { ambienceRoutes } from "./routes/ambience.js";
 import { requestRoutes } from "./routes/requests.js";
@@ -34,6 +35,9 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
   const app = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
 
   await app.register(cookie, { secret: config.admin.sessionSecret });
+  // Feste Dateien mit Brotli oder gzip (0.19.3). Vor Swagger und allen Mounts: Ein Haken gilt nur
+  // für Plugins, die nach ihm registriert werden. Was gepackt wird, steht in compress.ts.
+  registerCompression(app);
 
   // OpenAPI: muss VOR den Routen registriert werden (sammelt deren Schemas).
   await app.register(swagger, {

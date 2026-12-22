@@ -110,6 +110,7 @@ Der „Orb" im Widget pulsiert **echt pegelgesteuert**: ein Web-Audio-`AnalyserN
 
 - **Kein neuer Host-Port, keine Sonderroute.** Die bestehende Domain (→ interner Port 8080) reicht — `/ws` proxyt der Admin-Server selbst. `/ari` bleibt komplett intern (Asterisks HTTP-Server hört weiter nur auf 127.0.0.1).
 - **Medien:** Die RTP-Range 10000–10100/udp ist für den Trunk bereits **host-mode** publiziert — WebRTC nutzt dieselbe Range. `PUBLIC_IP` muss gesetzt sein (ICE/SDP), sonst droht einseitiges Audio.
+- **Komprimierung:** Widget-Seite und sip.js packt die Appliance selbst (Brotli oder gzip, seit 0.19.3). Beim ersten Öffnen lädt der Browser 207 statt 901 KB, denn sip.js besteht aus 191 Modulen. Der Proxy muss dafür nichts tun.
 - **Verifikation nach Redeploy:** `pjsip show transports` (transport-ws), `http show status` (/ws-Handler), `curl -i https://<domain>/ws` → 426; Browser-Test mit `chrome://webrtc-internals` (Candidate-Pair = `PUBLIC_IP:10000-10100`).
 
 ### Grenzen / Ausbaustufen
