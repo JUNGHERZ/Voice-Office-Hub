@@ -148,6 +148,12 @@ export interface VoiceAgentSessionEvents {
   userStartedSpeaking: () => void;
   agentStartedSpeaking: (latency: VoiceAgentLatency) => void;
   agentAudioDone: () => void;
+  /**
+   * Mailbox (0.21.2, nur native Kaskade, nur Aufträge mit `voicemail`): `detected` = die
+   * Gegenseite ist eine Mailbox, die Ansage läuft noch. `message` = die Nachricht wird jetzt
+   * gesprochen, danach auflegen. `hangup` = auflegen ohne Nachricht.
+   */
+  voicemail: (step: "detected" | "message" | "hangup") => void;
   error: (description: string) => void;
   close: (code: number) => void;
 }

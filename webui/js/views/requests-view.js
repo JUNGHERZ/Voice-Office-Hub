@@ -511,6 +511,7 @@ const END_NOTES = {
   expired: "Frist verstrichen – nicht gewählt.",
   preparation_failed: "Vorbereitung gescheitert – nicht gewählt.",
   engine_restart: "Durch einen Neustart der Engine beendet.",
+  voicemail: "Mailbox erreicht – Auftrag wie vorgegeben erledigt.",
 };
 
 function metricBadges(r) {

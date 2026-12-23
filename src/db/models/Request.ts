@@ -137,6 +137,9 @@ const OutboundSchema = new Schema(
     firstSpeaker: { type: String, enum: ["agent", "callee"], default: "agent" },
     // Aufnahme nur, wenn der Auftrag sie einschaltet — unabhängig von der Vorgabe am Agenten.
     recording: { type: Boolean, default: false },
+    // Mailbox (0.21.2): `{ message }`, `message: null` = auflegen ohne Nachricht. Mixed, damit
+    // das `null` gespeichert bleibt. Wie das Overlay nach dem Ende entfernt.
+    voicemail: { type: Schema.Types.Mixed },
     ringTimeoutSec: { type: Number },
     // Bis wann gewählt werden darf. Danach verfällt der Auftrag (`expired`).
     notAfter: { type: Date },
@@ -196,6 +199,7 @@ const RequestSchema = new Schema(
     // abandoned | failed | engine_restart; ausgehend (0.20.0) zusätzlich callee | no_answer |
     // busy | rejected | unreachable | cancelled | expired | preparation_failed. Testsitzungen
     // (0.21.0): resolver_unavailable | resolver_rejected | invalid_overlay | preparation_failed.
+    // Mailbox (0.21.2): voicemail — Nachricht hinterlassen oder ohne Nachricht aufgelegt.
     endedReason: { type: String },
     forwardedTo: { type: String },
     language: { type: String },

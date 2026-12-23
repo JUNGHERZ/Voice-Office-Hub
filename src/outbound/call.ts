@@ -84,6 +84,7 @@ export async function runOutboundOrder(
       notAfter: order.notAfter,
       firstSpeaker: order.firstSpeaker,
       recording: order.recording,
+      ...(order.voicemail ? { voicemail: order.voicemail } : {}),
     },
     deps.check(),
   );
@@ -185,6 +186,7 @@ export async function runOutboundOrder(
         answeredAt: answeredAt.getTime(),
         firstSpeaker: valid.firstSpeaker,
         recording: valid.recording,
+        ...(valid.voicemail ? { voicemail: valid.voicemail } : {}),
         cancelSignal: signal,
         onEnded: resolveEnded,
       },

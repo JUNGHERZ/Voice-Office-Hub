@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.2] – 2026-12-23
+
+### Added
+
+- **Mailbox erkennen und eine Nachricht hinterlassen: `voicemail: { message }` im Auftrag.** Bisher sprach der Agent nach der Ansage einer Mailbox seine Begrüßung. Machte die Ansage eine Pause und lief dann weiter, wiederholte er sie, und auf dem Band endete die Nachricht mit einer Frage. Mit dem neuen Feld hört der Agent zuerst zu. Klingt das Gesagte eindeutig nach einer Mailbox („… nach dem Signalton“, „Mailbox“, „hinterlassen Sie eine Nachricht“, die Ansage des Netzes), wartet er das Ende der Ansage samt Piepton ab, spricht statt der Begrüßung die Nachricht und legt auf, sobald sie ausgespielt ist. Mit `message: null` legt er ohne Nachricht auf. Das Gespräch endet mit `endedReason: "voicemail"` als `call.ended`. Im Zweifel ist es ein Mensch: „nicht erreichbar“ allein und das Angebot „Möchten Sie eine Nachricht hinterlassen?“ zählen nicht, so melden sich auch Assistenten, die ein Gespräch führen. Ein Mensch bekommt nach seiner Meldung höchstens 0,8 s später die Begrüßung, wie mit `firstSpeaker: "callee"`. Macht eine Ansage nach dem ersten Satz eine lange Pause, begrüßt der Agent zwar in diese Pause, doch spricht die Ansage dann in die Begrüßung hinein und klingt nach einer Mailbox, folgt keine Wiederholung, sondern nach dem Ton die Nachricht. Fehlt das Feld, bleibt alles wie bisher. Nur mit der nativen Kaskade, beim gebündelten Provider wird der Auftrag mit `voicemail` als `unsupported` abgelehnt.
+
+
 ## [0.21.1] – 2026-12-23
 
 ### Added

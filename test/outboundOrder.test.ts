@@ -418,3 +418,46 @@ test("API: Grenzen entsprechen der Prüfung — auch ausgeschaltet lesbar", () =
     maxNotAfterSec: 86_400,
   });
 });
+
+// ── Mailbox (0.21.2) ──────────────────────────────────────────────────────────────────
+
+test("Auftrag mit voicemail: Nachricht oder null, der Agent hört zuerst zu", async () => {
+  const msg = await checkOrder(
+    { agentId: AGENT_ID, to: "+4915112345678", voicemail: { message: "  Hier ist die Praxis Muster, bitte rufen Sie zurück.  " } },
+    deps(),
+  );
+  assert.ok(msg.ok);
+  assert.deepEqual(msg.order.voicemail, { message: "Hier ist die Praxis Muster, bitte rufen Sie zurück." });
+  assert.equal(msg.order.firstSpeaker, "callee", "erkannt wird an der Ansage — also erst zuhören");
+
+  const hangup = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", voicemail: { message: null } }, deps());
+  assert.ok(hangup.ok);
+  assert.deepEqual(hangup.order.voicemail, { message: null });
+
+  const without = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", voicemail: null }, deps());
+  assert.ok(without.ok);
+  assert.equal("voicemail" in without.order, false, "null = wie ohne Feld");
+  assert.equal(without.order.firstSpeaker, "agent");
+});
+
+test("Auftrag mit voicemail: falsche Form, fehlende Nachricht, Widerspruch und gebündelter Provider → Feldnamen", async () => {
+  const fields = async (body: Record<string, unknown>, doc = agentDoc()) => {
+    const res = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", ...body }, deps({}, doc));
+    assert.equal(res.ok, false, JSON.stringify(body));
+    return res.ok ? [] : res.errors.map((e) => `${e.field}:${e.reason}`).sort();
+  };
+  assert.deepEqual(await fields({ voicemail: "Bitte zurückrufen" }), ["voicemail:type"]);
+  assert.deepEqual(await fields({ voicemail: {} }), ["voicemail.message:required"]);
+  assert.deepEqual(await fields({ voicemail: { message: "" } }), ["voicemail.message:type"]);
+  assert.deepEqual(await fields({ voicemail: { message: 42 } }), ["voicemail.message:type"]);
+  assert.deepEqual(await fields({ voicemail: { message: "x".repeat(1001) } }), ["voicemail.message:length"]);
+  assert.deepEqual(await fields({ voicemail: { message: "Hallo", mesage: "Tippfehler" } }), ["voicemail.mesage:unknown"]);
+  assert.deepEqual(await fields({ voicemail: { message: "Hallo" }, firstSpeaker: "agent" }), ["firstSpeaker:conflict"]);
+  assert.deepEqual(await fields({ voicemail: { message: "Hallo" } }, agentDoc({ voiceProvider: "deepgram" })), [
+    "voicemail:unsupported",
+  ]);
+  assert.deepEqual(
+    await fields({ voicemail: { message: "Hallo" }, firstSpeaker: "callee" }, agentDoc({ voiceProvider: "deepgram" })),
+    ["firstSpeaker:unsupported", "voicemail:unsupported"],
+  );
+});

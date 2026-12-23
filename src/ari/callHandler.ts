@@ -26,6 +26,7 @@ import type { ResolvedAgent, ResolvedAmbience } from "../types.js";
 import { logger } from "../util/logger.js";
 import { createVoiceAgentSession } from "../voice/factory.js";
 import { withOutboundHint } from "../outbound/promptHint.js";
+import type { VoicemailPlan } from "../outbound/voicemail.js";
 import type { VoiceAgentSession } from "../voice/types.js";
 import { consumeWidgetSession, type TestSessionOptions } from "../db/widgetSessions.js";
 import { findAgent, defaultAgent } from "./agentResolver.js";
@@ -741,6 +742,8 @@ interface OutboundRun extends Omit<OutboundPreparation, "dispose"> {
   firstSpeaker: "agent" | "callee";
   /** Aufnahme nur, wenn der Auftrag sie einschaltet. */
   recording: boolean;
+  /** Mailbox (0.21.2): Nachricht hinterlassen oder auflegen, Grund `voicemail`. */
+  voicemail?: VoicemailPlan;
   /** Abbruch über die API: legt sofort auf, Grund `cancelled`. */
   cancelSignal?: AbortSignal;
   /** Wird nach dem Abschluss gerufen — die Engine zählt den Anruf bis dahin als laufend. */
@@ -828,6 +831,9 @@ async function runAgentCall(
   // Warum der Anruf endet. Gesetzt wird er dort, wo die Engine selbst auflegt; bleibt er
   // leer, hat der Anrufer aufgelegt (oder ein durchgestelltes Gespräch endete, s. u.).
   let hangupReason: string | undefined;
+  // Mailbox erkannt (0.21.2): Ab da keine Stille-Ansagen mehr — die Stille nach der Ansage
+  // gehört der Nachricht.
+  let voicemailReached = false;
   let maxDurationTimer: NodeJS.Timeout | undefined;
   // Bricht ein laufendes Klingeln beim Weiterleitungsziel ab, sobald der Anrufer weg ist.
   const transferAbort = new AbortController();
@@ -1152,6 +1158,8 @@ async function runAgentCall(
       ...(firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
       // Ausgehend muss die Begrüßung ankommen — unterbrochen wird sie einmal wiederholt (0.20.1).
       ...(asOutbound ? { outbound: true } : {}),
+      // Mailbox (0.21.2): erst zuhören, bei einer Mailbox die Nachricht statt der Begrüßung.
+      ...(outbound?.voicemail ? { voicemail: outbound.voicemail } : {}),
     });
 
     /**
@@ -1281,7 +1289,13 @@ async function runAgentCall(
           now - lastAudioAt < AGENT_AUDIBLE_GRACE_MS ||
           now < agentSpeechUntil,
         isBlocked: () =>
-          transferActive || transferRinging || endRequested || cleaned || toolsInFlight > 0 || !session,
+          transferActive ||
+          transferRinging ||
+          endRequested ||
+          cleaned ||
+          toolsInFlight > 0 ||
+          voicemailReached ||
+          !session,
         phrase: (stage) => localizer.resolve("idle", stage),
         speak: (text, stage) => {
           // stage 0-basiert → 1-basiert loggen, damit "1/2" ohne Umrechnen lesbar ist.
@@ -1328,6 +1342,24 @@ async function runAgentCall(
 
     // ── Session-Events ───────────────────────────────────────────────────────
     session.on("welcome", (rid) => log.info("Voice-Session Welcome", { rid }));
+    // Mailbox (0.21.2). Der Grund steht ab der Erkennung fest: Legt die Mailbox auf, bevor
+    // die Nachricht lief, war es trotzdem keine Person, die aufgelegt hat.
+    session.on("voicemail", (step) => {
+      if (cleaned) return;
+      if (step === "detected") {
+        voicemailReached = true;
+        if (!endRequested) hangupReason = "voicemail";
+        return;
+      }
+      if (step === "message") {
+        void requestHangup("voicemail");
+        return;
+      }
+      // Ohne Nachricht: sofort auflegen, es gibt nichts auszuspielen.
+      endRequested = true;
+      hangupReason = "voicemail";
+      void hangup();
+    });
     session.on("userStartedSpeaking", () => {
       // Barge-in nur zählen, wenn der Agent gerade hörbar war (Puffer spielt noch oder
       // Audio kam eben) — sonst ist es schlicht der nächste reguläre Nutzer-Turn.

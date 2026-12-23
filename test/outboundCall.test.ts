@@ -302,7 +302,9 @@ test("Abschluss: nachgeholtes Ende startet die Zusammenfassung erst danach", asy
   const s = outboundCall({
     agent: testAgent({ voiceProvider: "native", summary: { enabled: true, prompt: "", model: "openai/gpt-4.1-mini" } }),
     deps: {
-      endWriteRetryMs: [5],
+      // Großzügig: Unter hoher Last dauern die acht settle-Runden länger als 5 ms, dann
+      // käme die Wiederholung samt Zusammenfassung vor der ersten Prüfung.
+      endWriteRetryMs: [250],
       runPostCallSummary: async () => {
         summaries++;
       },
@@ -346,4 +348,57 @@ test("Gespräch: Weiterleitung mit useTransferCallerId zeigt die Gegenseite als 
   await s.session.emitFunctionCall([{ name: "transfer_call" }]);
   await settle(6);
   assert.equal(s.transfers[0]?.caller, REMOTE);
+});
+
+// ── Mailbox (0.21.2) ──────────────────────────────────────────────────────────
+
+test("Mailbox: Der Plan des Auftrags geht an die Sitzung", async () => {
+  const s = outboundCall({ run: { firstSpeaker: "callee", voicemail: { message: "Bitte rufen Sie zurück." } } });
+  await s.start();
+  assert.deepEqual(s.sessionOpts[0]?.voicemail, { message: "Bitte rufen Sie zurück." });
+  const plain = outboundCall();
+  await plain.start();
+  assert.equal(plain.sessionOpts[0]?.voicemail, undefined, "ohne Feld wie bisher");
+});
+
+test("Mailbox mit Nachricht: Nachricht ausspielen, dann auflegen → completed/voicemail", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 100_000 });
+  const s = outboundCall({ run: { firstSpeaker: "callee", voicemail: { message: "Bitte rufen Sie zurück." } } });
+  await s.start();
+  s.session.emit("voicemail", "detected");
+  s.session.emit("voicemail", "message");
+  assert.equal(s.channel.hangups.length, 0, "erst die Nachricht ausspielen");
+  s.session.emitAudio(); // die Nachricht fließt
+  s.media.pending = 0;
+  t.mock.timers.tick(150);
+  await settle();
+  assert.equal(s.channel.hangups.length, 0);
+  t.mock.timers.tick(900); // Puffer leer, > 800 ms kein Audio, Nachricht gespielt → auflegen
+  await settle();
+  assert.equal(s.channel.hangups.length, 1);
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "voicemail" }]);
+  assert.equal(s.ended(), 1);
+});
+
+test("Mailbox ohne Nachricht: sofort auflegen → completed/voicemail", async () => {
+  const s = outboundCall({ run: { firstSpeaker: "callee", voicemail: { message: null } } });
+  await s.start();
+  s.session.emit("voicemail", "detected");
+  s.session.emit("voicemail", "hangup");
+  await settle();
+  assert.equal(s.channel.hangups.length, 1);
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "voicemail" }]);
+});
+
+test("Mailbox legt selbst auf, bevor die Nachricht lief: trotzdem voicemail, nicht callee", async () => {
+  const s = outboundCall({ run: { firstSpeaker: "callee", voicemail: { message: "Bitte rufen Sie zurück." } } });
+  await s.start();
+  s.session.emit("voicemail", "detected");
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "voicemail" }]);
 });

@@ -12,6 +12,7 @@ import { config } from "../config.js";
 import { Agent } from "../db/models/Agent.js";
 import { RequestModel } from "../db/models/Request.js";
 import type { FirstSpeaker, ValidOrder } from "./order.js";
+import type { VoicemailPlan } from "./voicemail.js";
 
 /** Ein Auftrag, wie API und Engine ihn sehen. */
 export interface StoredOrder {
@@ -26,6 +27,8 @@ export interface StoredOrder {
   overlay?: Record<string, unknown>;
   firstSpeaker: FirstSpeaker;
   recording: boolean;
+  /** Mailbox (0.21.2). Wie das Overlay nur, solange die Engine es braucht. */
+  voicemail?: VoicemailPlan;
   ringTimeoutSec: number;
   notAfter: Date;
   createdAt: Date;
@@ -53,6 +56,9 @@ function toStored(doc: Record<string, any>): StoredOrder {
     ...(o.overlay && typeof o.overlay === "object" ? { overlay: o.overlay } : {}),
     firstSpeaker: o.firstSpeaker === "callee" ? "callee" : "agent",
     recording: o.recording === true,
+    ...(o.voicemail && typeof o.voicemail === "object"
+      ? { voicemail: { message: typeof o.voicemail.message === "string" ? o.voicemail.message : null } }
+      : {}),
     ringTimeoutSec: o.ringTimeoutSec ?? config.outbound.ringTimeoutSec,
     notAfter: new Date(o.notAfter),
     createdAt: new Date(doc.createdAt),
@@ -104,6 +110,7 @@ export async function insertOrder(order: ValidOrder): Promise<StoredOrder> {
         ...(order.overlay ? { overlay: order.overlay } : {}),
         firstSpeaker: order.firstSpeaker,
         recording: order.recording,
+        ...(order.voicemail ? { voicemail: { message: order.voicemail.message } } : {}),
         ringTimeoutSec: order.ringTimeoutSec,
         notAfter: order.notAfter,
       },

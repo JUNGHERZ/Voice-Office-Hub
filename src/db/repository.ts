@@ -112,7 +112,7 @@ export async function markAnswered(id: string): Promise<Date> {
 export async function failOrder(id: string, endedReason: string): Promise<boolean> {
   const res = await RequestModel.updateOne(
     { _id: id, status: { $in: ["queued", "preparing"] } },
-    { $set: { status: "failed", endedReason, endedAt: new Date() }, $unset: { "outbound.overlay": 1 } },
+    { $set: { status: "failed", endedReason, endedAt: new Date() }, $unset: { "outbound.overlay": 1, "outbound.voicemail": 1 } },
   );
   return res.modifiedCount > 0;
 }
@@ -305,7 +305,7 @@ export async function finalizeRequest(
   if (endedReason) set.endedReason = endedReason;
   await RequestModel.updateOne(
     { _id: id },
-    { $set: set, ...(doc?.direction === "outbound" ? { $unset: { "outbound.overlay": 1 } } : {}) },
+    { $set: set, ...(doc?.direction === "outbound" ? { $unset: { "outbound.overlay": 1, "outbound.voicemail": 1 } } : {}) },
   );
 }
 
@@ -325,7 +325,7 @@ export async function failOrphanedRequests(): Promise<string[]> {
   const ids = orphans.map((o) => o._id);
   await RequestModel.updateMany(
     { _id: { $in: ids }, status: "in_progress" },
-    { $set: { status: "failed", endedReason: "engine_restart" }, $unset: { "outbound.overlay": 1 } },
+    { $set: { status: "failed", endedReason: "engine_restart" }, $unset: { "outbound.overlay": 1, "outbound.voicemail": 1 } },
   );
   return ids.map(String);
 }

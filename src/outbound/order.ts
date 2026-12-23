@@ -15,6 +15,7 @@ import { Types } from "mongoose";
 import { resolveWithOverlay } from "../ari/agentResolver.js";
 import type { ResolvedAgent } from "../types.js";
 import { callerIdCandidates, checkTargetNumber, chooseCallerId } from "./numbers.js";
+import { MAX_VOICEMAIL_MESSAGE_LENGTH, type VoicemailPlan } from "./voicemail.js";
 
 /** Felder eines Auftrags. Jedes andere Feld lehnt ihn ab. */
 export const ORDER_FIELDS = [
@@ -28,6 +29,7 @@ export const ORDER_FIELDS = [
   "notAfter",
   "firstSpeaker",
   "recording",
+  "voicemail",
 ] as const;
 
 /** Ohne `notAfter` verfällt ein Auftrag nach 15 Minuten — nach einem Ausfall wird nicht nachts nachgewählt. */
@@ -62,6 +64,8 @@ export interface ValidOrder {
   notAfter: Date;
   firstSpeaker: FirstSpeaker;
   recording: boolean;
+  /** Mailbox (0.21.2): Nachricht hinterlassen (`message`) oder auflegen (`null`). */
+  voicemail?: VoicemailPlan;
 }
 
 export interface OrderCheckDeps {
@@ -107,6 +111,39 @@ function parseNotAfter(value: unknown, now: Date, errors: FieldError[]): Date {
     return date;
   }
   return new Date(now.getTime() + DEFAULT_NOT_AFTER_MS);
+}
+
+/**
+ * `voicemail: { message }` (0.21.2). `message: null` heißt auflegen ohne Nachricht, darum ist
+ * der Schlüssel Pflicht: Ein vergessenes `message` soll nicht stillschweigend auflegen.
+ */
+function parseVoicemail(value: unknown, errors: FieldError[]): VoicemailPlan | undefined {
+  if (!isPlainObject(value)) {
+    errors.push({ field: "voicemail", reason: "type" });
+    return undefined;
+  }
+  let ok = true;
+  for (const key of Object.keys(value)) {
+    if (key !== "message") {
+      errors.push({ field: `voicemail.${key}`, reason: "unknown" });
+      ok = false;
+    }
+  }
+  if (!("message" in value)) {
+    errors.push({ field: "voicemail.message", reason: "required" });
+    return undefined;
+  }
+  const message = value.message;
+  if (message === null) return ok ? { message: null } : undefined;
+  if (typeof message !== "string" || !message.trim()) {
+    errors.push({ field: "voicemail.message", reason: "type" });
+    return undefined;
+  }
+  if (message.length > MAX_VOICEMAIL_MESSAGE_LENGTH) {
+    errors.push({ field: "voicemail.message", reason: "length" });
+    return undefined;
+  }
+  return ok ? { message: message.trim() } : undefined;
 }
 
 /**
@@ -157,6 +194,15 @@ export async function checkOrder(body: unknown, deps: OrderCheckDeps): Promise<O
     else errors.push({ field: "firstSpeaker", reason: "enum" });
   }
 
+  // Mailbox (0.21.2): Erkannt wird sie an dem, was die Gegenseite vor der Begrüßung sagt —
+  // der Agent hört also zuerst zu. Ein ausdrückliches `firstSpeaker: "agent"` widerspricht dem.
+  let voicemail: VoicemailPlan | undefined;
+  if (body.voicemail !== undefined && body.voicemail !== null) {
+    voicemail = parseVoicemail(body.voicemail, errors);
+    if (body.firstSpeaker === "agent") errors.push({ field: "firstSpeaker", reason: "conflict" });
+    else firstSpeaker = "callee";
+  }
+
   let recording = false;
   if (body.recording !== undefined && body.recording !== null) {
     if (typeof body.recording === "boolean") recording = body.recording;
@@ -200,9 +246,12 @@ export async function checkOrder(body: unknown, deps: OrderCheckDeps): Promise<O
       else errors.push({ field: "callerId", reason: caller.reason });
 
       // Der gebündelte Voice-Agent spricht seine Begrüßung selbst, sobald die Verbindung
-      // steht — „erst zuhören“ lässt sich dort nicht steuern.
-      if (firstSpeaker === "callee" && agent.voiceProvider === "deepgram") {
-        errors.push({ field: "firstSpeaker", reason: "unsupported" });
+      // steht — „erst zuhören“ lässt sich dort nicht steuern, also auch keine Mailbox erkennen.
+      if (agent.voiceProvider === "deepgram") {
+        if (body.voicemail !== undefined && body.voicemail !== null) {
+          errors.push({ field: "voicemail", reason: "unsupported" });
+        }
+        if (body.firstSpeaker === "callee") errors.push({ field: "firstSpeaker", reason: "unsupported" });
       }
       // Ein Auftrag darf eine Aufnahme nicht gegen die Entscheidung am Agenten erzwingen.
       if (recording && !agent.recording.enabled) {
@@ -226,6 +275,7 @@ export async function checkOrder(body: unknown, deps: OrderCheckDeps): Promise<O
       notAfter,
       firstSpeaker,
       recording,
+      ...(voicemail ? { voicemail } : {}),
     },
   };
 }

@@ -26,6 +26,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 
 import { config } from "../config.js";
+import { hasEndCue, looksLikeVoicemail, pcmRms, type VoicemailPlan } from "../outbound/voicemail.js";
 import type { TurnGate } from "../duplex/controller.js";
 import { modelSupportsTemperature, parseModelChain } from "../llm/models.js";
 import { BUILTIN_TOOL_NAMES } from "../tools/names.js";
@@ -66,6 +67,8 @@ export interface NativeSessionDeps {
   setTimer: (fn: () => void, ms: number) => () => void;
   /** Zufall für die Pause der Kollisionsbremse (0.20.3), Werte in [0, 1). Tests setzen ihn fest. */
   random: () => number;
+  /** Uhr der Mailbox-Erkennung (0.21.2), in ms. Tests stellen sie von Hand. */
+  now: () => number;
 }
 
 /** Minimaler Localizer-Vertrag für den Filler (CallLocalizer erfüllt ihn strukturell; Tests: Fake). */
@@ -83,6 +86,7 @@ const defaultDeps: NativeSessionDeps = {
     return () => clearTimeout(h);
   },
   random: Math.random,
+  now: () => Date.now(),
 };
 
 interface ToolRound {
@@ -121,6 +125,29 @@ export const CALLEE_FIRST_WAIT_MS = 3000;
  * hängen bleiben.
  */
 export const CALLEE_FIRST_SPEECH_CAP_MS = 8000;
+
+/**
+ * Mailbox (0.21.2): Nach einem Satz der Gegenseite ohne Hinweis auf eine Mailbox so lange auf
+ * eine Fortsetzung warten. Eine Ansage macht Pausen zwischen ihren Sätzen, ein Mensch wartet
+ * nach seiner Meldung auf Antwort.
+ */
+export const VOICEMAIL_CONTINUE_MS = 800;
+/** Obergrenze für einen Turn ohne Turn-Ende, solange auf eine Mailbox geachtet wird: Ansagen sind länger als eine Meldung. */
+export const VOICEMAIL_SPEECH_CAP_MS = 15_000;
+/** Stille nach der Ansage, bevor die Nachricht beginnt, wenn die Ansage mit der Aufforderung endete: Danach kommt nur noch der Ton. */
+export const VOICEMAIL_QUIET_AFTER_CUE_MS = 1_200;
+/** Dieselbe Stille ohne Aufforderung am Ende: Die Ansage kann nach einer Pause weitergehen. */
+export const VOICEMAIL_QUIET_MS = 3_000;
+/** Längstes Warten auf das Ende der Ansage. Danach wird die Nachricht trotzdem gesprochen. */
+export const VOICEMAIL_MAX_WAIT_MS = 20_000;
+/** Prüftakt, solange auf das Ende der Ansage gewartet wird. */
+export const VOICEMAIL_TICK_MS = 200;
+/**
+ * Ab diesem Pegel (Effektivwert, 16 bit) zählt Eingangs-Audio als Ton der Gegenseite, also
+ * Sprache oder der Ton der Mailbox, den die Spracherkennung nicht meldet. Etwa −36 dBFS;
+ * Leitungsrauschen liegt deutlich darunter.
+ */
+export const VOICEMAIL_SOUND_RMS = 500;
 /**
  * Ausgehend (0.20.1): So viel der Begrüßung muss erklungen sein, damit sie als angekommen
  * gilt. Darunter wiederholt der Agent sie einmal ganz, sobald die Gegenseite ausgeredet hat.
@@ -226,6 +253,29 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private awaitingCallee = false;
   private cancelCalleeTimer?: () => void;
+  /**
+   * Mailbox-Erkennung (0.21.2), nur bei Aufträgen mit `voicemail`. `listening`: Es ist noch
+   * offen, wer abgehoben hat. `waiting`: Mailbox erkannt, ihre Ansage läuft noch. `delivering`:
+   * Die Nachricht läuft (oder es wird ohne Nachricht aufgelegt).
+   */
+  private vm?: {
+    phase: "listening" | "waiting" | "delivering";
+    /** Fertige Turns der Gegenseite vor der Begrüßung. */
+    text: string;
+    /** Laufender Turn (Flux-Zwischenstand). */
+    live: string;
+    /** Letzte Sprache oder letzter lauter Ton der Gegenseite. */
+    lastActivityAt: number;
+    waitStartedAt: number;
+  };
+  /**
+   * Späte Mailbox-Erkennung (0.21.2): Nach der Entscheidung „Mensch“ bleibt bis zum nächsten
+   * Turn-Ende der Gegenseite gemerkt, was sie vorher sagte. Spricht sie in die laufende
+   * Begrüßung hinein (`overGreeting`), kann es eine Ansage sein, die nach einer langen Pause
+   * weiterlief — dann zählt das Gesagte zusammen. Wer erst nach der Begrüßung spricht,
+   * antwortet auf sie: Das prüft niemand mehr.
+   */
+  private vmLate?: { text: string; overGreeting: boolean };
   /** Ist die laufende Sprecheinheit die Begrüßung? (0.20.1, nur ausgehend ausgewertet) */
   private greetingUnit = false;
   /**
@@ -313,6 +363,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
      * der Gegenseite einmal ganz, statt frei weiterzureden. Eingehend bleibt alles wie bisher.
      */
     private readonly outbound: boolean = false,
+    /**
+     * Mailbox (0.21.2, nur ausgehend): Der Agent hört zuerst zu. Klingt das Gesagte eindeutig
+     * nach einer Mailbox, wartet er das Ende der Ansage ab, spricht statt der Begrüßung die
+     * Nachricht (oder keine) und meldet `voicemail`. Im Zweifel ist es ein Mensch.
+     */
+    private readonly voicemail?: VoicemailPlan,
   ) {
     super();
     this.deps = { ...defaultDeps, ...depsOverride };
@@ -379,6 +435,13 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.emit("welcome", randomUUID());
     this.emit("settingsApplied");
 
+    if (this.voicemail && this.listen) {
+      // Mailbox (0.21.2): erst zuhören, auch ohne Begrüßung — erkannt wird an der Ansage.
+      this.vm = { phase: "listening", text: "", live: "", lastActivityAt: this.deps.now(), waitStartedAt: 0 };
+      this.awaitingCallee = true;
+      this.armCalleeTimer(CALLEE_FIRST_WAIT_MS, () => this.voicemailHuman("silence"));
+      return;
+    }
     if (!this.agent.greeting) return;
     if (this.firstSpeaker === "callee" && this.listen) {
       // Erst zuhören: Die Begrüßung fällt nach dem ersten Turn-Ende der Gegenseite oder
@@ -404,23 +467,153 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.flushTts();
   }
 
-  private armCalleeTimer(ms: number): void {
+  private armCalleeTimer(ms: number, onExpire: () => void = () => this.finishCalleeWait("timeout")): void {
     this.cancelCalleeTimer?.();
-    this.cancelCalleeTimer = this.deps.setTimer(() => this.finishCalleeWait("timeout"), ms);
+    this.cancelCalleeTimer = this.deps.setTimer(onExpire, ms);
   }
 
   /** Warten auf die Gegenseite beenden und begrüßen (0.20.0). */
   private finishCalleeWait(why: "turn" | "timeout"): void {
     if (!this.awaitingCallee || this.closed) return;
     this.awaitingCallee = false;
+    this.vm = undefined;
     this.cancelCalleeTimer?.();
     this.cancelCalleeTimer = undefined;
     this.log.info(why === "turn" ? "Gegenseite hat sich gemeldet — Begrüßung" : "Gegenseite schweigt — Begrüßung");
     this.speakGreeting();
   }
 
+  // ── Mailbox (0.21.2) ────────────────────────────────────────────────────────
+
+  /** Ein Turn der Gegenseite, solange auf eine Mailbox geachtet wird. */
+  private voicemailTurn(transcript: string): void {
+    const vm = this.vm;
+    if (!vm) return;
+    // Was die Gegenseite sagt, steht im Transkript — auch die Ansage, sie belegt die Entscheidung.
+    this.takeCalleeWords(transcript);
+    if (vm.phase === "delivering") return;
+    vm.text = `${vm.text} ${transcript.trim()}`.trim();
+    vm.live = "";
+    vm.lastActivityAt = this.deps.now();
+    if (vm.phase === "waiting") return; // Die Ansage geht weiter, der Prüftakt läuft.
+    if (looksLikeVoicemail(vm.text)) {
+      this.voicemailDetected();
+      return;
+    }
+    // Noch kein Hinweis: kurz abwarten, ob die Gegenseite weiterspricht. Spricht sie, ersetzt
+    // die Turn-Grenze diese Frist (speechStarted).
+    this.armCalleeTimer(VOICEMAIL_CONTINUE_MS, () => this.voicemailHuman("pause"));
+  }
+
+  /** Die Gegenseite spricht ohne Turn-Ende über die Grenze: entscheiden mit dem, was da ist. */
+  private voicemailAtCap(): void {
+    const vm = this.vm;
+    if (!vm || vm.phase !== "listening") return;
+    if (looksLikeVoicemail(`${vm.text} ${vm.live}`)) this.voicemailDetected();
+    else this.voicemailHuman("cap");
+  }
+
+  /** Es ist ein Mensch: weiter wie ohne `voicemail`. */
+  private voicemailHuman(why: "silence" | "pause" | "cap"): void {
+    const vm = this.vm;
+    if (!vm || vm.phase !== "listening" || this.closed) return;
+    this.log.info("Mailbox-Erkennung: Mensch", { why });
+    if (this.agent.greeting) {
+      this.vmLate = { text: vm.text, overGreeting: false };
+      this.finishCalleeWait(why === "silence" ? "timeout" : "turn");
+      return;
+    }
+    // Ohne Begrüßung antwortet das Modell auf die Meldung, wie bei einem Anruf ohne Erkennung.
+    this.vm = undefined;
+    this.awaitingCallee = false;
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = undefined;
+    if (vm.text) {
+      this.answerOwed = false;
+      void this.runAssistantTurn(this.generation);
+    }
+  }
+
+  /**
+   * Die Ansage lief nach einer Pause über die Begrüßung weiter und klingt jetzt nach einer
+   * Mailbox. Was der Agent in die Ansage sprach, landet nicht auf dem Band — aufgenommen wird
+   * erst nach dem Ton. Also keine Wiederholung der Begrüßung, sondern warten wie sonst auch.
+   */
+  private voicemailLate(heard: string, transcript: string): void {
+    this.greetingRepeatPending = false;
+    this.takeCalleeWords(transcript);
+    this.log.info("Mailbox erst nach der Begrüßung erkannt — die Ansage lief nach einer Pause weiter");
+    this.vm = { phase: "listening", text: heard, live: "", lastActivityAt: this.deps.now(), waitStartedAt: 0 };
+    this.voicemailDetected();
+  }
+
+  private voicemailDetected(): void {
+    const vm = this.vm;
+    if (!vm) return;
+    vm.phase = "waiting";
+    vm.waitStartedAt = this.deps.now();
+    this.log.info("Mailbox erkannt — warte auf das Ende der Ansage", {
+      endCue: hasEndCue(`${vm.text} ${vm.live}`),
+    });
+    this.emit("voicemail", "detected");
+    this.armVoicemailTick();
+  }
+
+  private armVoicemailTick(): void {
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = this.deps.setTimer(() => this.voicemailTick(), VOICEMAIL_TICK_MS);
+  }
+
+  /**
+   * Ist die Ansage zu Ende? Dann, wenn seit der letzten Sprache und dem letzten lauten Ton
+   * (dem Ton der Mailbox) genug Stille war. Endete die Ansage mit der Aufforderung, genügt
+   * weniger; sonst kann sie nach einer Pause weitergehen.
+   */
+  private voicemailTick(): void {
+    const vm = this.vm;
+    if (!vm || vm.phase !== "waiting" || this.closed) return;
+    const now = this.deps.now();
+    const quietMs = hasEndCue(`${vm.text} ${vm.live}`) ? VOICEMAIL_QUIET_AFTER_CUE_MS : VOICEMAIL_QUIET_MS;
+    const waited = now - vm.waitStartedAt;
+    if (now - vm.lastActivityAt >= quietMs || waited >= VOICEMAIL_MAX_WAIT_MS) {
+      this.deliverVoicemail(waited);
+      return;
+    }
+    this.armVoicemailTick();
+  }
+
+  /** Statt der Begrüßung: die Nachricht, dann auflegen (der callHandler wartet das Ausspielen ab). */
+  private deliverVoicemail(waitedMs: number): void {
+    const vm = this.vm;
+    if (!vm) return;
+    vm.phase = "delivering";
+    this.awaitingCallee = false;
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = undefined;
+    const message = this.voicemail?.message ?? null;
+    if (!message) {
+      this.log.info("Mailbox: Ansage zu Ende — auflegen ohne Nachricht", { waitedMs });
+      this.emit("voicemail", "hangup");
+      return;
+    }
+    this.log.info("Mailbox: Ansage zu Ende — Nachricht", { waitedMs });
+    this.startSpeechUnit();
+    this.scriptedUnit = true;
+    this.history.addAssistant(message);
+    this.assistantTurnRecorded = true;
+    this.emit("conversationText", { role: "assistant", content: message });
+    this.speak(message, this.generation);
+    this.flushTts();
+    this.emit("voicemail", "message");
+  }
+
   sendAudio(chunk: Buffer): void {
-    if (!this.closed && this.listen) this.stt.sendAudio(chunk);
+    if (this.closed || !this.listen) return;
+    // Mailbox (0.21.2): Den Ton nach der Ansage meldet die Spracherkennung nicht — der Pegel schon.
+    if (this.vm?.phase === "waiting" && config.audio.encoding === "linear16" && pcmRms(chunk) >= VOICEMAIL_SOUND_RMS) {
+      this.vm.lastActivityAt = this.deps.now();
+    }
+    this.stt.sendAudio(chunk);
   }
 
   sendFunctionResponse(id: string, _name: string, result: unknown): void {
@@ -445,6 +638,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       this.cancelCalleeTimer?.();
       this.cancelCalleeTimer = undefined;
     }
+    // Mailbox-Erkennung (0.21.2): Nach einer Ansage des Agenten ist sie hinfällig.
+    if (this.vm && this.vm.phase !== "delivering") this.vm = undefined;
+    this.vmLate = undefined;
     // Ebenso eine ausstehende Wiederholung der Begrüßung (0.20.1): Nach der Ansage geht
     // das Gespräch normal weiter, eine nachgeschobene Begrüßung passte nicht mehr.
     this.greetingRepeatPending = false;
@@ -533,6 +729,10 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
      */
     this.stt.on("update", (ev: TurnUpdate) => {
       if (this.closed) return;
+      if (this.vm && this.vm.phase !== "delivering" && ev.transcript) {
+        this.vm.live = ev.transcript;
+        this.vm.lastActivityAt = this.deps.now();
+      }
       // Die Konfidenz des LETZTEN Update mit Text ist der Wert, auf dem die
       // Gesprächsführung entscheidet — beim EndOfTurn selbst liefert Flux keinen.
       if (ev.transcript) this.lastConfidence = ev.confidence;
@@ -553,6 +753,10 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     });
     this.stt.on("speechStarted", () => {
       if (this.closed) return;
+      // Mailbox (0.21.2): Läuft die Nachricht, gibt es kein Barge-in. Eine Mailbox fällt nicht
+      // ins Wort, und ein Abbruch ließe nur einen halben Satz auf dem Band.
+      if (this.vm?.phase === "delivering") return;
+      if (this.vm) this.vm.lastActivityAt = this.deps.now();
       // Der Anrufer spricht weiter → ein laufender Halt hat sich erledigt. Der Text
       // BLEIBT stehen: Er gehört zum selben Gedanken und wird gleich zusammengeführt.
       this.cancelHoldTimer?.();
@@ -564,6 +768,14 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Ausgehend (0.20.1): Kam die Begrüßung an? Ebenfalls VOR dem Abbruch lesen — er
       // verwirft, was die Sprechuhr über die laufende Einheit weiß.
       const greetingCut = this.greetingCutShort(unplayed);
+      // Mailbox (0.21.2): Fällt die Gegenseite der laufenden Begrüßung ins Wort, kann es die
+      // Ansage sein, die nach einer Pause weiterläuft. Spricht sie erst danach, ist es eine
+      // Antwort auf die Begrüßung — die späte Erkennung ist dann vorbei.
+      if (this.vmLate && !this.vmLate.overGreeting) {
+        const heardAll = this.clock.spokenAt(this.clock.emittedMs() - unplayed).complete;
+        if (this.greetingUnit && !heardAll) this.vmLate.overGreeting = true;
+        else this.vmLate = undefined;
+      }
       // Kollision oder angekommen (0.20.3)? Aus demselben Grund vor dem Abbruch.
       this.judgeUnit(unplayed);
       // Hält die Bremse gerade eine Antwort zurück, hat die Gegenseite jetzt den Vortritt.
@@ -578,11 +790,32 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       this.emit("userStartedSpeaking");
       this.cancelActiveTurn(unplayed);
       if (greetingCut) this.greetingRepeatPending = true;
-      // Die Gegenseite meldet sich (0.20.0): auf ihr Turn-Ende warten, aber nicht endlos.
-      if (this.awaitingCallee) this.armCalleeTimer(CALLEE_FIRST_SPEECH_CAP_MS);
+      // Die Gegenseite meldet sich (0.20.0): auf ihr Turn-Ende warten, aber nicht endlos. Wird
+      // auf eine Mailbox geachtet (0.21.2), ist die Grenze länger; läuft schon das Warten auf
+      // das Ende ihrer Ansage, verlängert Sprache nur die Stille-Frist im Prüftakt.
+      if (this.awaitingCallee) {
+        if (this.vm?.phase === "listening") {
+          this.armCalleeTimer(VOICEMAIL_SPEECH_CAP_MS, () => this.voicemailAtCap());
+        } else if (!this.vm) {
+          this.armCalleeTimer(CALLEE_FIRST_SPEECH_CAP_MS);
+        }
+      }
     });
     this.stt.on("turnEnded", (transcript: string) => {
       if (this.closed) return;
+      if (this.vm) {
+        this.voicemailTurn(transcript);
+        return;
+      }
+      if (this.vmLate) {
+        const late = this.vmLate;
+        this.vmLate = undefined;
+        const heard = `${late.text} ${transcript.trim()}`.trim();
+        if (late.overGreeting && looksLikeVoicemail(heard)) {
+          this.voicemailLate(heard, transcript);
+          return;
+        }
+      }
       if (this.awaitingCallee) {
         // Erstes Turn-Ende der Gegenseite (0.20.0): Was sie gesagt hat, gehört in die
         // Historie — gesprochen wird aber die Begrüßung, kein LLM-Turn. Spekulation und
@@ -661,6 +894,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         this.closed ||
         !this.eagerEnabled ||
         this.awaitingCallee ||
+        this.vm !== undefined ||
+        this.vmLate?.overGreeting === true ||
         this.greetingRepeatPending ||
         this.braking
       ) {

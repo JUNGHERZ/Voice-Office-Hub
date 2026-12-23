@@ -10,6 +10,7 @@ import { AgentSession } from "../deepgram/agentSession.js";
 import { createTurnGate } from "../duplex/controller.js";
 import { buildSettings } from "../deepgram/settings.js";
 import { NativeSession, type FillerLocalizer } from "../native/nativeSession.js";
+import type { VoicemailPlan } from "../outbound/voicemail.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
 import type { FunctionDefinition, VoiceAgentSession } from "./types.js";
@@ -49,6 +50,11 @@ export interface VoiceSessionOptions {
    * Der gebündelte Provider ignoriert die Angabe: Seine Begrüßung führt der Anbieter selbst.
    */
   outbound?: boolean;
+  /**
+   * Mailbox (0.21.2, nur ausgehend, nur native Kaskade). Der Agent hört zuerst zu; erkennt er
+   * eine Mailbox, spricht er nach ihrer Ansage die Nachricht und meldet `voicemail`.
+   */
+  voicemail?: VoicemailPlan;
 }
 
 export function createVoiceAgentSession(
@@ -87,6 +93,7 @@ export function createVoiceAgentSession(
         config.native.duplexEnabled ? createTurnGate() : undefined,
         opts.firstSpeaker ?? "agent",
         opts.outbound ?? false,
+        opts.voicemail,
       );
     }
     case "native":
@@ -103,6 +110,7 @@ export function createVoiceAgentSession(
         undefined,
         opts.firstSpeaker ?? "agent",
         opts.outbound ?? false,
+        opts.voicemail,
       );
     // Geplante Adapter — Enum im Agent-Schema erst bei Implementierung freischalten:
     case "elevenlabs":
