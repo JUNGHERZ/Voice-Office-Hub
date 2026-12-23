@@ -241,6 +241,7 @@ export function fromDoc(doc: Record<string, any>): ResolvedAgent {
       enabled: s.enabled ?? true,
       toolFilter: Array.isArray(s.toolFilter) ? s.toolFilter.map(String) : [],
       timeoutMs: s.timeoutMs ?? 8000,
+      callContext: s.callContext === "ids" || s.callContext === "full" ? s.callContext : "none",
     })),
     summary: {
       enabled: doc.summary?.enabled ?? config.summary.enabled,

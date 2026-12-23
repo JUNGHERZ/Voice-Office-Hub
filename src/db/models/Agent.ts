@@ -135,6 +135,9 @@ const McpServerSchema = new Schema(
     // Leer = alle Tools; sonst Whitelist der (unpräfixierten) Tool-Namen.
     toolFilter: { type: [String], default: [] },
     timeoutMs: { type: Number, default: 8000, min: 500, max: 30000 },
+    // Anrufkontext in `_meta` jedes Tool-Aufrufs (0.19.6): none = nichts (Vorgabe, Server gehören
+    // oft Dritten), ids = Kennungen/Richtung/Kanal, full = dazu die Rufnummern.
+    callContext: { type: String, enum: ["none", "ids", "full"], default: "none" },
   },
   { _id: false },
 );

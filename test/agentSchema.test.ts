@@ -35,3 +35,15 @@ test("maxDurationSec: unbrauchbar kleine Werte werden abgewiesen", () => {
   assert.match(String(err), /maxDurationSec/);
   assert.equal(new Agent({ name: "Stub", maxDurationSec: 5 }).validateSync(), undefined);
 });
+
+// Anrufkontext je MCP-Server (0.19.6): Vorgabe aus, nur die drei Stufen sind gültig.
+test("mcpServers.callContext: Vorgabe none, nur none/ids/full gültig", () => {
+  const server = { name: "crm", url: "https://mcp.example.com/mcp" };
+  const a = new Agent({ name: "Stub", mcpServers: [server] });
+  assert.equal(a.get("mcpServers")[0].callContext, "none");
+  for (const level of ["ids", "full"]) {
+    assert.equal(new Agent({ name: "Stub", mcpServers: [{ ...server, callContext: level }] }).validateSync(), undefined);
+  }
+  const err = new Agent({ name: "Stub", mcpServers: [{ ...server, callContext: "alles" }] }).validateSync();
+  assert.match(String(err), /callContext/);
+});

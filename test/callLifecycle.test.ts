@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { handleStasisStart, resetCallDedup, type CallHandlerDeps } from "../src/ari/callHandler.js";
 import { config } from "../src/config.js";
-import { registerAllTools } from "../src/tools/index.js";
+import { registerAllTools, type ToolContext } from "../src/tools/index.js";
 import type { ResolvedAgent } from "../src/types.js";
 import {
   channelGoneError,
@@ -155,6 +155,45 @@ test("FunctionCall: Dispatch mit korrelierter Response; server-side wird übersp
   assert.equal(s.repo.functionCalls.length, 1);
   assert.equal(s.repo.functionCalls[0]?.status, "ok");
   assert.deepEqual(s.repo.functionCalls[0]?.arguments, { a: 1 });
+});
+
+// 6b ─ Kontext für Werkzeuge (0.19.6): agentRef aus dem Overlay, externalRef vom Agenten,
+//      Richtung und Kanal — dieselben Kennungen, die auch in den Ereignissen stehen.
+test("FunctionCall: ToolContext trägt agentRef, externalRef, direction und channel", async () => {
+  for (const [args, channel] of [[undefined, "phone"], [["120", "web-1234", "a".repeat(32)], "web"]] as const) {
+    const seenCtx: ToolContext[] = [];
+    const s = makeCall({
+      agent: testAgent({ externalRef: "ext-1" }),
+      deps: {
+        resolveOverlay: async (agent) => ({
+          kind: "run",
+          agent,
+          agentRef: "cust-7",
+          resolverStatus: "ok",
+          report: true,
+          announce: false,
+        }),
+        buildCallToolset: async () => ({
+          definitions: [],
+          dispatch: async (_name, _rawArgs, ctx) => {
+            seenCtx.push(ctx);
+            return { ok: true, result: { ok: true } };
+          },
+          close: async () => {},
+        }),
+      },
+    });
+    await s.start(args ? [...args] : undefined);
+    await s.session.emitFunctionCall([{ id: "f1", name: "crm_lookup", argumentsJson: "{}" }]);
+    const ctx = seenCtx[0];
+    assert.ok(ctx, `Dispatch erfolgt (${channel})`);
+    assert.equal(ctx.callId, "req-1", "dieselbe ID wie call.id in den Ereignissen");
+    assert.equal(ctx.agentRef, "cust-7");
+    assert.equal(ctx.externalRef, "ext-1");
+    assert.equal(ctx.direction, "inbound");
+    assert.equal(ctx.channel, channel);
+    assert.equal(ctx.test, undefined, "Testsitzungen kommen erst mit Teil 2");
+  }
 });
 
 // 7 ─ Unbekanntes Tool (realer Dispatch): Fehlertext als Response + status "error", Call lebt weiter.

@@ -12,7 +12,7 @@
  */
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
-import type { ResolvedAgent, ResolvedCustomTool, ResolvedMcpServer } from "../types.js";
+import type { McpCallContext, ResolvedAgent, ResolvedCustomTool, ResolvedMcpServer } from "../types.js";
 import { fetchWithTimeout, substituteEnvPlaceholders } from "../util/http.js";
 import { logger } from "../util/logger.js";
 import type { FunctionDefinition } from "../voice/types.js";
@@ -23,6 +23,9 @@ const log = logger.child({ mod: "toolset" });
 
 /** Ergebnisse/Fehlertexte kappen, damit kein Endpoint das LLM-Kontextfenster flutet. */
 const MAX_RESULT_CHARS = 4096;
+
+/** Kontext-Parameter der GET-Tools seit 0.19.6 — nur die Engine darf sie setzen. */
+const GET_CONTEXT_PARAMS = ["call_agent_ref", "call_external_ref", "call_direction", "call_channel", "call_test"];
 
 export interface DispatchOutcome {
   ok: boolean;
@@ -82,8 +85,8 @@ export async function buildCallToolset(agent: ResolvedAgent): Promise<CallToolse
         continue;
       }
       definitions.push({ name: prefixed, description: t.description, parameters: t.parameters });
-      dispatchers.set(prefixed, (rawArgs) =>
-        dispatchMcpTool(server, t.name, parseArgs(rawArgs), mcpConnections),
+      dispatchers.set(prefixed, (rawArgs, ctx) =>
+        dispatchMcpTool(server, t.name, parseArgs(rawArgs), mcpConnections, mcpCallMeta(ctx, server.callContext)),
       );
     }
   }
@@ -117,6 +120,37 @@ export async function buildCallToolset(agent: ResolvedAgent): Promise<CallToolse
 }
 
 /**
+ * Anrufkontext für Werkzeuge (0.19.6) — EINE Quelle für den `call`-Block der HTTP-Tools und
+ * `_meta` der MCP-Aufrufe, damit beide Empfänger dieselben Felder sehen. `full` enthält die
+ * Rufnummern, `ids` nicht. Optionale Felder fehlen, statt leer zu sein; `test` erscheint nur
+ * als `true`. Bestehende Empfänger sehen nur zusätzliche Felder.
+ */
+export function callEnvelope(ctx: ToolContext, level: Exclude<McpCallContext, "none">): Record<string, unknown> {
+  const full = level === "full";
+  return {
+    callId: ctx.callId,
+    ...(full && ctx.callerNumber ? { callerNumber: ctx.callerNumber } : {}),
+    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+    ...(full && ctx.targetNumber ? { targetNumber: ctx.targetNumber } : {}),
+    ...(ctx.agentRef ? { agentRef: ctx.agentRef } : {}),
+    ...(ctx.externalRef ? { externalRef: ctx.externalRef } : {}),
+    ...(ctx.direction ? { direction: ctx.direction } : {}),
+    ...(ctx.channel ? { channel: ctx.channel } : {}),
+    ...(ctx.test ? { test: true } : {}),
+  };
+}
+
+/**
+ * `_meta`-Inhalt eines MCP-Aufrufs nach der Stufe des Servers. `none` schickt nichts — außer in
+ * einer Testsitzung das Kennzeichen selbst: Nur der Empfänger kann verhindern, dass ein Test
+ * einen echten Termin bucht, und das Kennzeichen ist keine personenbezogene Angabe.
+ */
+export function mcpCallMeta(ctx: ToolContext, level: McpCallContext): Record<string, unknown> | undefined {
+  if (level === "ids" || level === "full") return callEnvelope(ctx, level);
+  return ctx.test ? { test: true } : undefined;
+}
+
+/**
  * MCP-Dispatch mit lazy Verbindungsaufbau: erste Nutzung eines Servers verbindet,
  * weitere Aufrufe teilen die Verbindung (Promise im Map). Ein fehlgeschlagener
  * Aufbau wird entfernt, damit der nächste Aufruf neu verbinden kann.
@@ -126,6 +160,7 @@ async function dispatchMcpTool(
   toolName: string,
   args: Record<string, unknown>,
   connections: Map<string, Promise<Client>>,
+  callMeta: Record<string, unknown> | undefined,
 ): Promise<unknown> {
   let pending = connections.get(server.name);
   if (!pending) {
@@ -139,13 +174,14 @@ async function dispatchMcpTool(
     connections.delete(server.name);
     throw err;
   }
-  return callMcpTool(client, server, toolName, args);
+  return callMcpTool(client, server, toolName, args, callMeta);
 }
 
 /**
  * HTTP-Ausführung eines Custom-Tools.
- *   POST: JSON-Envelope {arguments, call:{callId, callerNumber?, agentId?, targetNumber?}}.
- *   GET:  Argumente flach als Query-Parameter + call_id/caller_number.
+ *   POST: JSON-Envelope {arguments, call} — `call` siehe callEnvelope() (Stufe `full`).
+ *   GET:  Argumente flach als Query-Parameter + call_id/caller_number, seit 0.19.6 dazu
+ *         call_agent_ref, call_external_ref, call_direction, call_channel, call_test.
  * Antwort: JSON → Objekt als Tool-Result; sonst Text (gekappt) unter {result}.
  */
 async function executeHttpTool(
@@ -162,18 +198,24 @@ async function executeHttpTool(
     for (const [k, v] of Object.entries(args)) url.searchParams.set(k, stringifyParam(v));
     url.searchParams.set("call_id", ctx.callId);
     if (ctx.callerNumber) url.searchParams.set("caller_number", ctx.callerNumber);
+    // Neue Felder (0.19.6) mit Präfix `call_`: Namen wie `direction`, `channel` oder
+    // `external_ref` kommen als eigene Argumente eines Werkzeugs vor und würden sonst
+    // überschrieben — bestehende Empfänger müssen ohne Anpassung weiterlaufen. Was das Modell
+    // unter diesen Namen selbst mitschickt, fliegt vorher raus: Sonst ließe sich ein fehlender
+    // Wert (kein agentRef, keine Testsitzung) per Prompt unterschieben.
+    for (const name of GET_CONTEXT_PARAMS) url.searchParams.delete(name);
+    if (ctx.agentRef) url.searchParams.set("call_agent_ref", ctx.agentRef);
+    if (ctx.externalRef) url.searchParams.set("call_external_ref", ctx.externalRef);
+    if (ctx.direction) url.searchParams.set("call_direction", ctx.direction);
+    if (ctx.channel) url.searchParams.set("call_channel", ctx.channel);
+    if (ctx.test) url.searchParams.set("call_test", "true");
     res = await fetchWithTimeout(url.toString(), {
       method: "GET",
       headers,
       timeoutMs: tool.endpoint.timeoutMs,
     });
   } else {
-    const call = {
-      callId: ctx.callId,
-      ...(ctx.callerNumber ? { callerNumber: ctx.callerNumber } : {}),
-      ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
-      ...(ctx.targetNumber ? { targetNumber: ctx.targetNumber } : {}),
-    };
+    const call = callEnvelope(ctx, "full");
     res = await fetchWithTimeout(url.toString(), {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },

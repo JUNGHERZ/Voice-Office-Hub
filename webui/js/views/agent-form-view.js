@@ -726,8 +726,15 @@ function removeCustomTool(host) {
 // MCP-Server-Editor
 
 function emptyMcpDraft() {
-  return { name: "", url: "", timeoutMs: "8000", enabled: true, toolFilter: "", headers: [] };
+  return { name: "", url: "", timeoutMs: "8000", enabled: true, toolFilter: "", headers: [], callContext: "none" };
 }
+
+/** Anrufkontext je MCP-Server (0.19.6): Beschriftung für Auswahl und Liste. */
+const MCP_CONTEXT_LABELS = {
+  none: "Nein",
+  ids: "Nur Kennungen",
+  full: "Mit Rufnummern",
+};
 
 function openMcpEditor(host, index) {
   const s = index >= 0 ? host.form.mcpServers[index] : null;
@@ -741,6 +748,7 @@ function openMcpEditor(host, index) {
         enabled: s.enabled !== false,
         toolFilter: (s.toolFilter || []).join(", "),
         headers: Object.entries(s.headers || {}).map(([k, v]) => ({ k, v })),
+        callContext: MCP_CONTEXT_LABELS[s.callContext] ? s.callContext : "none",
       }
     : emptyMcpDraft();
   openModal(host, "mcp");
@@ -775,6 +783,7 @@ function saveMcpDraft(host) {
       .map((s) => s.trim())
       .filter(Boolean),
     timeoutMs: clampTimeout(d.timeoutMs),
+    callContext: MCP_CONTEXT_LABELS[d.callContext] ? d.callContext : "none",
   };
   const list = [...host.form.mcpServers];
   if (host.mcpEditIndex >= 0) list[host.mcpEditIndex] = server;
@@ -1608,7 +1617,7 @@ function toolsBlock(host, f) {
           <span class="glass-list__leading">${icon(ICON.server)}</span>
           <span class="glass-list__content">
             <span class="glass-list__title">${s.name}${s.enabled === false ? " (inaktiv)" : ""}</span>
-            <span class="glass-list__subtitle">${s.url || ""}${s.toolFilter && s.toolFilter.length ? ` · Filter: ${s.toolFilter.join(", ")}` : ""}</span>
+            <span class="glass-list__subtitle">${s.url || ""}${s.toolFilter && s.toolFilter.length ? ` · Filter: ${s.toolFilter.join(", ")}` : ""}${s.callContext === "ids" || s.callContext === "full" ? ` · Anrufkontext: ${MCP_CONTEXT_LABELS[s.callContext]}` : ""}</span>
           </span>
         </button>`,
       )}
@@ -2132,6 +2141,15 @@ function mcpModal(host) {
           <input class="glass-input" id="m-timeout" type="number" min="500" max="30000" step="100" aria-describedby="h-m-timeout" value="${d.timeoutMs}" oninput="${(h, e) => setMcpDraft(h, "timeoutMs", e.target.value)}" />
           <span class="glass-hint" id="h-m-timeout">500–30000; gilt für Verbindung und Tool-Aufrufe</span>
         </div>
+      </div>
+      <div class="glass-input-group">
+        <label class="glass-label" for="m-context">Anrufkontext an den Server senden</label>
+        <select class="glass-select" id="m-context" aria-describedby="h-m-context" onchange="${(h, e) => setMcpDraft(h, "callContext", e.target.value)}">
+          ${opt("none", MCP_CONTEXT_LABELS.none, d.callContext)}
+          ${opt("ids", MCP_CONTEXT_LABELS.ids, d.callContext)}
+          ${opt("full", MCP_CONTEXT_LABELS.full, d.callContext)}
+        </select>
+        <span class="glass-hint" id="h-m-context">Kennungen: Gespräch, Agent, Richtung, Kanal. Mit Rufnummern: dazu Anrufer und gewählte Nummer. Eine Testsitzung erfährt der Server immer.</span>
       </div>
       ${headerRows(
         d.headers,

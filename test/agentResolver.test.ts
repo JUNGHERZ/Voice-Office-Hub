@@ -72,3 +72,16 @@ test("recording: fehlendes Feld gilt als aktiv, gespeichertes false gewinnt", ()
     false,
   );
 });
+
+// Anrufkontext je MCP-Server (0.19.6): fehlend oder unbekannt heißt none — nie mehr als gewollt.
+test("mcpServers.callContext: fehlend/unbekannt → none, ids/full bleiben", () => {
+  const doc = (callContext?: string) => ({
+    _id: "x",
+    name: "Stub",
+    mcpServers: [{ name: "crm", url: "https://mcp.example.com/mcp", ...(callContext ? { callContext } : {}) }],
+  });
+  assert.equal(fromDoc(doc() as never).mcpServers[0]?.callContext, "none");
+  assert.equal(fromDoc(doc("alles") as never).mcpServers[0]?.callContext, "none");
+  assert.equal(fromDoc(doc("ids") as never).mcpServers[0]?.callContext, "ids");
+  assert.equal(fromDoc(doc("full") as never).mcpServers[0]?.callContext, "full");
+});

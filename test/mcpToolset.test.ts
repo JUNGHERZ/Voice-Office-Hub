@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 
 import { buildCallToolset, registerAllTools, type ToolContext } from "../src/tools/index.js";
-import { resetMcpToolCache } from "../src/tools/mcp.js";
+import { MCP_CALL_META_KEY, resetMcpToolCache } from "../src/tools/mcp.js";
 import type { ResolvedMcpServer } from "../src/types.js";
 import { testAgent } from "./helpers/fakes.js";
 
@@ -18,8 +18,22 @@ registerAllTools();
 
 // ── Mini-MCP-Server (stateless Streamable HTTP; frische Instanz pro Request) ──
 
-function buildMcp(): McpServer {
+/**
+ * `tenant` kommt aus der Kopfzeile `x-tenant` (0.19.6): Mit ihr bietet der Server zusätzlich
+ * `whoami_<tenant>` an, das den Anrufkontext aus `_meta` zurückgibt. Ohne die Kopfzeile bleibt
+ * die Liste wie bisher — die älteren Tests zählen genau diese drei Tools.
+ */
+function buildMcp(tenant?: string): McpServer {
   const mcp = new McpServer({ name: "test-mcp", version: "1.0.0" });
+  if (tenant) {
+    mcp.registerTool(
+      `whoami_${tenant}`,
+      { description: "gibt den Anrufkontext aus _meta zurück", inputSchema: {} },
+      async (_args, extra) => ({
+        content: [{ type: "text", text: JSON.stringify(extra._meta?.[MCP_CALL_META_KEY] ?? null) }],
+      }),
+    );
+  }
   mcp.registerTool(
     "say_hello",
     { description: "Grüßt eine Person", inputSchema: { name: z.string() } },
@@ -45,7 +59,8 @@ let httpRequests = 0;
 const httpServer = createServer((req, res) => {
   httpRequests += 1;
   void (async () => {
-    const mcp = buildMcp();
+    const tenant = req.headers["x-tenant"];
+    const mcp = buildMcp(typeof tenant === "string" ? tenant : undefined);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
       void transport.close();
@@ -70,7 +85,16 @@ after(() => {
 // ── Fixtures ─────────────────────────────────────────────────────────────────
 
 function mcpServerCfg(overrides: Partial<ResolvedMcpServer> = {}): ResolvedMcpServer {
-  return { name: "crm", url: base, headers: {}, enabled: true, toolFilter: [], timeoutMs: 5_000, ...overrides };
+  return {
+    name: "crm",
+    url: base,
+    headers: {},
+    enabled: true,
+    toolFilter: [],
+    timeoutMs: 5_000,
+    callContext: "none",
+    ...overrides,
+  };
 }
 
 const ctx: ToolContext = { callId: "req-99" };
@@ -143,4 +167,78 @@ test("MCP: unerreichbarer Server → Toolset ohne MCP-Tools, Call startet trotzd
   );
   assert.deepEqual(ts.definitions.map((d) => d.name), ["end_call"]);
   await ts.close();
+});
+
+// ── Kontext für Werkzeuge (0.19.6) ───────────────────────────────────────────
+
+const callCtx: ToolContext = {
+  callId: "req-7",
+  callerNumber: "+4915112345678",
+  agentId: "agent-1",
+  targetNumber: "120",
+  agentRef: "v7",
+  externalRef: "ext-1",
+  direction: "inbound",
+  channel: "phone",
+};
+
+async function whoami(callContext: ResolvedMcpServer["callContext"], c: ToolContext): Promise<unknown> {
+  const ts = await buildCallToolset(
+    testAgent({
+      tools: [],
+      customTools: [],
+      mcpServers: [mcpServerCfg({ headers: { "x-tenant": "a" }, callContext })],
+    }),
+  );
+  try {
+    const out = await ts.dispatch("crm_whoami_a", "{}", c);
+    assert.equal(out.ok, true);
+    return JSON.parse(String((out.result as { result: string }).result));
+  } finally {
+    await ts.close();
+  }
+}
+
+test("MCP: Anrufkontext in _meta je nach Stufe des Servers, test in jeder Stufe", async () => {
+  resetMcpToolCache();
+  assert.equal(await whoami("none", callCtx), null, "Vorgabe: nichts");
+  assert.deepEqual(await whoami("none", { ...callCtx, test: true }), { test: true });
+  assert.deepEqual(await whoami("ids", callCtx), {
+    callId: "req-7",
+    agentId: "agent-1",
+    agentRef: "v7",
+    externalRef: "ext-1",
+    direction: "inbound",
+    channel: "phone",
+  }, "ids: keine Rufnummern");
+  assert.deepEqual(await whoami("full", { ...callCtx, test: true }), {
+    callId: "req-7",
+    callerNumber: "+4915112345678",
+    agentId: "agent-1",
+    targetNumber: "120",
+    agentRef: "v7",
+    externalRef: "ext-1",
+    direction: "inbound",
+    channel: "phone",
+    test: true,
+  });
+});
+
+test("MCP: gleiche URL, verschiedene Kopfzeilen → getrennte Werkzeuglisten", async () => {
+  resetMcpToolCache();
+  const names = async (tenant: string) => {
+    const ts = await buildCallToolset(
+      testAgent({ tools: [], customTools: [], mcpServers: [mcpServerCfg({ headers: { "x-tenant": tenant } })] }),
+    );
+    await ts.close();
+    return ts.definitions.map((d) => d.name);
+  };
+  assert.ok((await names("a")).includes("crm_whoami_a"));
+  const b = await names("b");
+  assert.ok(b.includes("crm_whoami_b"), "eigene Liste statt der zwischengespeicherten von a");
+  assert.ok(!b.includes("crm_whoami_a"));
+
+  const before = httpRequests;
+  assert.ok((await names("a")).includes("crm_whoami_a"));
+  assert.equal(httpRequests, before, "dieselben Kopfzeilen: weiterhin aus dem Zwischenspeicher");
 });

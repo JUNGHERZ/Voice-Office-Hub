@@ -42,18 +42,27 @@ Anlegen/ändern per `PATCH /api/agents/:id` (Feld `customTools`) oder ab 0.6.2 i
     "callId": "665f0c…",           // Anruf-ID (= requests-Dokument, transportneutral)
     "callerNumber": "+49151…",     // falls übermittelt
     "agentId": "664a…",            // DB-Id des Agenten (fehlt beim Default-Agenten)
-    "targetNumber": "+49221…"      // angerufene DDI
+    "targetNumber": "+49221…",     // angerufene DDI
+    "agentRef": "cust-7@v12",      // seit 0.19.6: Kennung aus der Antwort des Overlay-Hooks (fehlt ohne Hook)
+    "externalRef": "crm-42",       // seit 0.19.6: Feld `externalRef` am Agenten (falls gesetzt)
+    "direction": "inbound",        // seit 0.19.6: Richtung des Gesprächs
+    "channel": "phone",            // seit 0.19.6: "phone" oder "web" (Web-Widget)
+    "test": true                   // seit 0.19.6: nur in einer Testsitzung, sonst fehlt das Feld
   }
 }
 ```
 
+Seit 0.19.6 stehen im `call`-Block dieselben Kennungen wie in den Ereignissen (`callId` = `call.id`, `agentRef`, `externalRef`). Damit erkennt der Empfänger, zu welchem Gespräch und welcher Fassung des Agenten ein Aufruf gehört. Für bestehende Empfänger kommen nur Felder hinzu; optionale Felder fehlen, statt leer zu sein. `test: true` heißt: Testgespräch, nichts Echtes auslösen (keinen Termin buchen, keine Nachricht verschicken) — das kann nur der Empfänger verhindern.
+
 > `callId` ist hier die **Request-ID** (`_id` des `requests`-Dokuments), aus der sich z. B. `<base>/api/requests/<id>/recording` bauen lässt. Nicht zu verwechseln mit der Kanal-Kennung `channelId` aus dem Overlay-Hook und den Ereignissen (siehe [configuration.md](configuration.md#externe-anbindung-overlay--ereignisse)). Bei Anrufen, die laut Overlay-Hook nicht protokolliert werden (`report: false`), trägt `callId` eine erkennbare Ersatzkennung der Form `unreported:<channelId>` — sie ist bewusst **keine** ObjectId.
 
-**GET** — Argumente flach als Query-Parameter (Nicht-Strings JSON-serialisiert) plus `call_id` und `caller_number`:
+**GET** — Argumente flach als Query-Parameter (Nicht-Strings JSON-serialisiert) plus `call_id` und `caller_number`, seit 0.19.6 dazu `call_agent_ref`, `call_external_ref`, `call_direction`, `call_channel` und in einer Testsitzung `call_test=true`:
 
 ```
-GET /voice-tools/crm-lookup?query=Meier&call_id=665f0c…&caller_number=%2B49151…
+GET /voice-tools/crm-lookup?query=Meier&call_id=665f0c…&caller_number=%2B49151…&call_direction=inbound&call_channel=phone
 ```
+
+Die neuen Parameter tragen das Präfix `call_`, weil Namen wie `direction`, `channel` oder `external_ref` auch als eigene Argumente eines Werkzeugs vorkommen; ein solches Argument kommt unverändert an. Schickt das Modell selbst einen der `call_`-Parameter mit, wird er verworfen — nur die Engine setzt sie.
 
 **Antwort:** Idealerweise JSON (`2xx`) — das Objekt wird dem LLM als Tool-Ergebnis gegeben. Nicht-JSON-Antworten werden als `{ "result": "<text>" }` gekapselt. Ergebnisse werden bei ~4 kB gekappt (`{"truncated":true,…}`), damit kein Endpoint das LLM-Kontextfenster flutet.
 
@@ -78,6 +87,7 @@ Statt einzelne Endpoints zu pflegen, kann ein Agent komplette **MCP-Server** ein
   "headers": { "authorization": "Bearer ${ENV:MCP_API_KEY}" },
   "toolFilter": ["search_customer"],       // optional: Whitelist (unpräfixierte Namen); leer = alle
   "timeoutMs": 8000,                       // 500–30000; gilt für Verbindung + Tool-Aufrufe
+  "callContext": "none",                   // seit 0.19.6: none | ids | full, siehe unten
   "enabled": true
 }
 ```
@@ -85,11 +95,12 @@ Statt einzelne Endpoints zu pflegen, kann ein Agent komplette **MCP-Server** ein
 **Verhalten:**
 
 - **Tool-Namen** werden mit `<server>_` präfixiert (`crm_search_customer`) — kollisionsfrei zu Built-ins/Custom-Tools und kompatibel zum Zeichensatz der Voice-Provider.
-- **Tool-Listen-Cache** (~5 min pro Server-URL, prozessweit): der Call-Aufbau wartet nicht pro Anruf auf `tools/list`; neue Tools eines Servers erscheinen nach spätestens 5 Minuten.
+- **Tool-Listen-Cache** (~5 min pro Server-URL und Kopfzeilen, prozessweit): der Call-Aufbau wartet nicht pro Anruf auf `tools/list`; neue Tools eines Servers erscheinen nach spätestens 5 Minuten. Seit 0.19.6 gehören die aufgelösten Kopfzeilen (als Hash) zum Schlüssel: Zwei Agenten mit derselben URL, aber anderem Schlüssel oder Mandanten-Header bekommen getrennte Listen.
 - **Lazy Connect:** die Verbindung entsteht erst beim ersten Tool-Aufruf des Gesprächs, lebt für die Call-Dauer und wird im Teardown geschlossen.
 - **Fehlertoleranz:** ist der Server beim Call-Aufbau nicht erreichbar, startet der Anruf ohne dessen Tools (Warn-Log) — die Begrüßung verzögert sich nicht. Tool-Fehler (`isError`) werden wie bei HTTP-Tools zum sprechbaren `{error}`-Ergebnis.
 - **Ergebnis-Normalisierung:** `structuredContent` wird direkt übernommen, sonst werden die Text-Content-Teile konkateniert; Kappung ~4 kB wie bei HTTP-Tools.
 - **Auth v1:** statische Header (mit `${ENV:NAME}`), kein OAuth-Flow.
+- **Anrufkontext** *(0.19.6)*: `callContext` legt je Server fest, was er in `_meta` jedes Tool-Aufrufs unter dem Schlüssel `com.jungherz.voice-office-hub/call` erfährt — dieselben Felder wie der `call`-Block der HTTP-Tools. `none` (Vorgabe): nichts. `ids`: `callId`, `agentId`, `agentRef`, `externalRef`, `direction`, `channel`, aber keine Rufnummern. `full`: dazu `callerNumber` und `targetNumber`. Die Vorgabe ist aus, weil MCP-Server oft Dritten gehören und die Rufnummer des Anrufers dort bisher nicht ankam. Das Kennzeichen einer Testsitzung (`{ "test": true }`) geht in **jeder** Stufe mit, auch bei `none`: Es ist keine personenbezogene Angabe, und nur der Server kann verhindern, dass ein Test etwas Echtes auslöst. Der Schlüssel folgt der Regel der MCP-Spezifikation für eigene `_meta`-Schlüssel (Präfix in Reverse-DNS-Schreibweise).
 
 **Latenz-Hinweis:** Für Gesprächs-Tools gilt dieselbe Dead-Air-Regel wie oben — MCP-Server mit trägen Tools (Web-Recherche etc.) lieber per `toolFilter` auf die schnellen Tools begrenzen.
 
@@ -110,4 +121,4 @@ createServer((req, res) => {
 }).listen(8090);
 ```
 
-Test ohne Telefon: [test/toolset.test.ts](../test/toolset.test.ts) zeigt den kompletten HTTP-Kontrakt (Envelope, GET-Query, `${ENV:}`, Timeout- und Fehlerverhalten) gegen einen lokalen HTTP-Server; [test/mcpToolset.test.ts](../test/mcpToolset.test.ts) dasselbe für MCP gegen einen Mini-MCP-Server (list + call, toolFilter, Cache, unerreichbarer Server).
+Test ohne Telefon: [test/toolset.test.ts](../test/toolset.test.ts) zeigt den kompletten HTTP-Kontrakt (Envelope, GET-Query, `${ENV:}`, Timeout- und Fehlerverhalten) gegen einen lokalen HTTP-Server; [test/mcpToolset.test.ts](../test/mcpToolset.test.ts) dasselbe für MCP gegen einen Mini-MCP-Server (list + call, toolFilter, Cache, getrennte Listen je Kopfzeilen, Anrufkontext in `_meta`, unerreichbarer Server).

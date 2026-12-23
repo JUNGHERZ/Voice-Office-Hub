@@ -101,6 +101,33 @@ test("HTTP-Tool POST: Envelope {arguments, call} + JSON-Ergebnis", async () => {
   assert.equal(result.received.call.targetNumber, "120");
 });
 
+// Kontext (0.19.6): Ohne die neuen Angaben bleibt der `call`-Block wie bisher — bestehende
+// Empfänger sehen nur zusätzliche Felder, nie geänderte.
+test("HTTP-Tool POST: Kontext agentRef/externalRef/direction/channel, test nur als true", async () => {
+  const ts = await buildCallToolset(testAgent({ tools: [], customTools: [customTool()] }));
+  const call = async (c: ToolContext) => {
+    const out = await ts.dispatch("crm_lookup", "{}", c);
+    assert.equal(out.ok, true);
+    return (out.result as { received: { call: Record<string, unknown> } }).received.call;
+  };
+
+  assert.deepEqual(Object.keys(await call(ctx)).sort(), ["agentId", "callId", "callerNumber", "targetNumber"]);
+
+  const full: ToolContext = { ...ctx, agentRef: "v7", externalRef: "ext-1", direction: "inbound", channel: "web" };
+  assert.deepEqual(await call(full), {
+    callId: "req-42",
+    callerNumber: "+4915112345678",
+    agentId: "agent-1",
+    targetNumber: "120",
+    agentRef: "v7",
+    externalRef: "ext-1",
+    direction: "inbound",
+    channel: "web",
+  });
+  assert.equal((await call({ ...full, test: true })).test, true);
+  assert.equal("test" in (await call({ ...full, test: false })), false, "false erscheint gar nicht");
+});
+
 test("HTTP-Tool: ${ENV:}-Platzhalter in URL und Headern werden aufgelöst", async () => {
   process.env.TOOLSET_TEST_KEY = "geheim-123";
   process.env.TOOLSET_TEST_PATH = "echo";
@@ -139,6 +166,34 @@ test("HTTP-Tool GET: Argumente als Query-Parameter + call_id/caller_number", asy
   assert.equal(url.searchParams.get("limit"), "5", "Nicht-Strings werden JSON-serialisiert");
   assert.equal(url.searchParams.get("call_id"), "req-42");
   assert.equal(url.searchParams.get("caller_number"), "+4915112345678");
+});
+
+// Kontext für GET (0.19.6): eigene Argumente gleichen Namens bleiben unangetastet, und was das
+// Modell unter den neuen `call_`-Namen selbst mitschickt, kommt nie beim Empfänger an.
+test("HTTP-Tool GET: Kontext mit Präfix call_, ohne Kollision und ohne Unterschieben", async () => {
+  const ts = await buildCallToolset(
+    testAgent({ tools: [], customTools: [customTool({ endpoint: { method: "GET" } })] }),
+  );
+  const query = async (args: Record<string, unknown>, c: ToolContext) => {
+    const out = await ts.dispatch("crm_lookup", JSON.stringify(args), c);
+    assert.equal(out.ok, true);
+    return new URL(base + seen.at(-1)!.url).searchParams;
+  };
+  const own = { direction: "nord", channel: "c1", call_agent_ref: "untergeschoben", call_test: "true" };
+
+  let q = await query(own, { ...ctx, externalRef: "ext-1", direction: "inbound", channel: "phone" });
+  assert.equal(q.get("direction"), "nord", "eigenes Argument bleibt");
+  assert.equal(q.get("channel"), "c1", "eigenes Argument bleibt");
+  assert.equal(q.get("call_agent_ref"), null, "ohne agentRef im Anruf: Wert des Modells verworfen");
+  assert.equal(q.get("call_test"), null, "keine Testsitzung: Wert des Modells verworfen");
+  assert.equal(q.get("call_external_ref"), "ext-1");
+  assert.equal(q.get("call_direction"), "inbound");
+  assert.equal(q.get("call_channel"), "phone");
+
+  q = await query({}, { ...ctx, agentRef: "v7", direction: "inbound", channel: "web", test: true });
+  assert.equal(q.get("call_agent_ref"), "v7");
+  assert.equal(q.get("call_channel"), "web");
+  assert.equal(q.get("call_test"), "true");
 });
 
 test("HTTP-Tool: Text-Antwort wird als {result} gekapselt", async () => {

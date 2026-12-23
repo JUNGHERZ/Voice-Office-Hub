@@ -4,6 +4,19 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.6] – 2026-12-23
+
+### Added
+
+- **Werkzeuge erfahren, zu welchem Gespräch und welcher Fassung des Agenten ein Aufruf gehört.** Der `call`-Block der HTTP-Werkzeuge trägt jetzt zusätzlich `agentRef` (Kennung aus der Antwort des Overlay-Hooks), `externalRef` (Feld am Agenten), `direction` und `channel` (`phone` oder `web`). `callId` ist dieselbe ID wie `call.id` in den Ereignissen. Bestehende Empfänger sehen nur zusätzliche Felder, optionale Felder fehlen statt leer zu sein.
+- **Kennzeichen für Testsitzungen im Werkzeug-Umschlag.** `test: true` steht im `call`-Block, als `call_test=true` bei GET und in `_meta` der MCP-Aufrufe, sobald ein Gespräch als Testsitzung läuft; sonst fehlt es. Gesetzt wird es mit den Testsitzungen eines späteren Releases, der Umschlag ist schon vorbereitet.
+- **GET-Werkzeuge bekommen die neuen Angaben als Parameter** `call_agent_ref`, `call_external_ref`, `call_direction`, `call_channel` und `call_test`. Das Präfix verhindert Zusammenstöße mit eigenen Argumenten wie `direction` oder `channel`; schickt das Modell selbst einen dieser Parameter mit, wird er verworfen.
+- **Anrufkontext für MCP-Server, je Server einschaltbar.** Neues Feld `callContext` am MCP-Server: `none` (Vorgabe) schickt nichts, `ids` die Kennungen samt Richtung und Kanal, `full` dazu die Rufnummern. Der Kontext steht in `_meta` jedes Tool-Aufrufs unter `com.jungherz.voice-office-hub/call`, einem Schlüssel nach der Regel der MCP-Spezifikation. Das Kennzeichen einer Testsitzung geht in jeder Stufe mit. Im Agent-Formular steht die Auswahl im Dialog des MCP-Servers („Anrufkontext an den Server senden“).
+
+### Fixed
+
+- **Zwei Agenten mit derselben MCP-URL, aber verschiedenen Kopfzeilen teilten sich die Werkzeugliste.** Der Zwischenspeicher der Liste hatte nur die URL als Schlüssel, ein Agent sah damit bis zu fünf Minuten lang die Werkzeuge eines anderen Schlüssels oder Mandanten. Jetzt gehören die aufgelösten Kopfzeilen als Hash zum Schlüssel; im Speicher liegt dabei kein Geheimnis im Klartext.
+
 ## [0.19.5] – 2026-12-23
 
 ### Added

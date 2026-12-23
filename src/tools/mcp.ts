@@ -8,7 +8,15 @@
  *     Dispatch und hält die Verbindung für die Call-Dauer (close() im Teardown).
  *
  * Auth v1: statische Header (mit `${ENV:NAME}`-Platzhaltern), kein OAuth.
+ *
+ * Anrufkontext (0.19.6): Je nach `server.callContext` trägt jeder Tool-Aufruf in `_meta` unter
+ * MCP_CALL_META_KEY dieselben Felder wie der `call`-Block der HTTP-Tools. Der Schlüssel hat
+ * ein Reverse-DNS-Präfix, wie es die MCP-Spezifikation (2025-11-25, „General fields“) für
+ * eigene Schlüssel empfiehlt; Präfixe mit `mcp`/`modelcontextprotocol` als zweitem Label sind
+ * dem Protokoll vorbehalten.
  */
+import { createHash } from "node:crypto";
+
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -25,6 +33,9 @@ export interface McpToolInfo {
   parameters: Record<string, unknown>;
 }
 
+/** Schlüssel des Anrufkontexts in `_meta` eines Tool-Aufrufs (0.19.6). */
+export const MCP_CALL_META_KEY = "com.jungherz.voice-office-hub/call";
+
 const listCache = new Map<string, { at: number; tools: McpToolInfo[] }>();
 const LIST_CACHE_TTL_MS = 5 * 60_000;
 
@@ -39,6 +50,23 @@ function resolvedHeaders(server: ResolvedMcpServer): Record<string, string> {
   return headers;
 }
 
+/**
+ * Cache-Schlüssel der Tool-Liste (0.19.6): aufgelöste URL plus Hash der aufgelösten Kopfzeilen.
+ * Zwei Agenten mit derselben URL, aber anderem Schlüssel oder Mandanten-Header sehen beim
+ * Server womöglich verschiedene Tools — vorher teilten sie sich fünf Minuten lang eine Liste.
+ * Gehasht, damit kein Geheimnis im Speicher als Klartext-Schlüssel liegt.
+ */
+export function mcpListCacheKey(server: ResolvedMcpServer): string {
+  const headers = resolvedHeaders(server);
+  const canonical = JSON.stringify(
+    Object.keys(headers)
+      .map((k) => [k.toLowerCase(), headers[k]] as const)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  const digest = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
+  return `${substituteEnvPlaceholders(server.url)}#${digest}`;
+}
+
 /** Baut eine verbundene MCP-Client-Session zum Server auf (Timeout = server.timeoutMs). */
 export async function connectMcp(server: ResolvedMcpServer): Promise<Client> {
   const client = new Client({ name: "voice-office-hub", version: appVersion() });
@@ -51,11 +79,12 @@ export async function connectMcp(server: ResolvedMcpServer): Promise<Client> {
 }
 
 /**
- * Tool-Liste eines MCP-Servers (gecacht pro URL). Wirft bei unerreichbarem Server —
- * der Aufrufer (Toolset) überspringt den Server dann mit Warn-Log.
+ * Tool-Liste eines MCP-Servers (gecacht pro URL und Kopfzeilen). Wirft bei unerreichbarem
+ * Server — der Aufrufer (Toolset) überspringt den Server dann mit Warn-Log.
  */
 export async function listMcpTools(server: ResolvedMcpServer): Promise<McpToolInfo[]> {
-  const hit = listCache.get(server.url);
+  const key = mcpListCacheKey(server);
+  const hit = listCache.get(key);
   if (hit && Date.now() - hit.at < LIST_CACHE_TTL_MS) return hit.tools;
 
   const client = await connectMcp(server);
@@ -66,7 +95,7 @@ export async function listMcpTools(server: ResolvedMcpServer): Promise<McpToolIn
       description: t.description ?? "",
       parameters: (t.inputSchema as Record<string, unknown>) ?? { type: "object", properties: {} },
     }));
-    listCache.set(server.url, { at: Date.now(), tools });
+    listCache.set(key, { at: Date.now(), tools });
     return tools;
   } finally {
     await client.close().catch(() => undefined);
@@ -82,16 +111,26 @@ export function mcpContentText(content: unknown): string {
     .join("\n");
 }
 
-/** Ruft ein Tool über eine bestehende Client-Verbindung auf und normalisiert das Ergebnis. */
+/**
+ * Ruft ein Tool über eine bestehende Client-Verbindung auf und normalisiert das Ergebnis.
+ * `callMeta` ist der Anrufkontext für `_meta` (fehlt, wenn der Server keinen bekommt).
+ */
 export async function callMcpTool(
   client: Client,
   server: ResolvedMcpServer,
   toolName: string,
   args: Record<string, unknown>,
+  callMeta?: Record<string, unknown>,
 ): Promise<unknown> {
-  const res = await client.callTool({ name: toolName, arguments: args }, undefined, {
-    timeout: server.timeoutMs,
-  });
+  const res = await client.callTool(
+    {
+      name: toolName,
+      arguments: args,
+      ...(callMeta ? { _meta: { [MCP_CALL_META_KEY]: callMeta } } : {}),
+    },
+    undefined,
+    { timeout: server.timeoutMs },
+  );
   const text = mcpContentText(res.content);
   if (res.isError) {
     log.warn("MCP-Tool meldet Fehler", { server: server.name, tool: toolName });

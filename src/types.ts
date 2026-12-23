@@ -75,7 +75,16 @@ export interface ResolvedMcpServer {
   /** Leer = alle Tools des Servers; sonst Whitelist der (unpräfixierten) Tool-Namen. */
   toolFilter: string[];
   timeoutMs: number;
+  /**
+   * Wie viel Anrufkontext der Server in `_meta` jedes Tool-Aufrufs bekommt (0.19.6):
+   * `none` (Vorgabe) nichts, `ids` Kennungen, Richtung und Kanal, `full` dazu die Rufnummern.
+   * Das Kennzeichen einer Testsitzung geht in jeder Stufe mit. Server gehören oft Dritten,
+   * deshalb ist die Vorgabe aus.
+   */
+  callContext: McpCallContext;
 }
+
+export type McpCallContext = "none" | "ids" | "full";
 
 export interface ResolvedSummary {
   enabled: boolean;

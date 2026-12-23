@@ -14,6 +14,19 @@ export interface ToolContext {
   agentId?: string;
   /** Angerufene DDI. */
   targetNumber?: string;
+  /**
+   * Opake Kennung aus der Antwort des Overlay-Hooks (0.19.6): Sie sagt dem Empfänger, welche
+   * Fassung des Agenten gerade spricht. Fehlt, wenn der Anruf nicht über den Hook lief.
+   */
+  agentRef?: string;
+  /** Kennung des Agenten im anbindenden System (Feld `externalRef` am Agenten, 0.19.6). */
+  externalRef?: string;
+  /** Richtung des Gesprächs (0.19.6). Der Anruf-Handler setzt sie immer. */
+  direction?: "inbound" | "outbound";
+  /** `web` = Anruf über das Web-Widget, sonst `phone` (0.19.6). Der Anruf-Handler setzt ihn immer. */
+  channel?: "phone" | "web";
+  /** Testsitzung (0.19.6): nur `true` wird gemeldet, sonst fehlt das Feld überall. */
+  test?: boolean;
   /** Weiterleitung anstoßen (vom ARI-Layer implementiert). */
   requestTransfer?: (target: string) => Promise<{ connected: boolean }>;
   /** Gespräch beenden/auflegen (vom ARI-Layer implementiert; legt nach Verabschiedung auf). */

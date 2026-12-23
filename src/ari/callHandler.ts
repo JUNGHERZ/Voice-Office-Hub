@@ -970,6 +970,11 @@ async function runAgentCall(
       ...(meta.callerNumber ? { callerNumber: meta.callerNumber } : {}),
       ...(agent.id ? { agentId: agent.id } : {}),
       ...(meta.targetNumber ? { targetNumber: meta.targetNumber } : {}),
+      // Kontext für Werkzeuge (0.19.6): dieselben Kennungen wie in den Ereignissen.
+      ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
+      ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
+      direction: "inbound",
+      channel: meta.widgetToken ? "web" : "phone",
       requestTransfer: async (target: string) => {
         // Klingel-Phase: Agent hört nicht mehr auf den Anrufer (reagiert nicht), ABER die bereits
         // begonnene Ansage ("Einen Moment bitte…") darf noch ausgespielt werden (kein flush, Output offen).
