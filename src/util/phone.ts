@@ -14,7 +14,10 @@
  */
 export function normalizePhone(input: string | undefined | null): string {
   if (!input) return "";
-  let s = String(input).trim().replace(/[\s\-()/.]/g, "");
+  // `(0)` ist die deutsche Schreibweise der Verkehrsausscheidungsziffer hinter der
+  // Ländervorwahl (`+49 (0)221 …`) und wird nie gewählt. Ohne diese Zeile blieb die Null
+  // stehen, und aus `+49 (0)221 …` wurde `490221…` — eine andere Nummer (0.19.7).
+  let s = String(input).trim().replace(/\(0\)/g, "").replace(/[\s\-()/.]/g, "");
   if (s.startsWith("+")) s = s.slice(1);
   else if (s.startsWith("00")) s = s.slice(2);
   return s;
@@ -47,4 +50,17 @@ export function toSipgateCli(input: string | undefined | null): string {
   if (s.startsWith("+")) s = s.slice(1);
   else if (s.startsWith("0")) s = "49" + s.slice(1);
   return s.replace(/\D/g, "");
+}
+
+/**
+ * Sieht die Eingabe wie eine wählbare Rufnummer oder Durchwahl aus? Erlaubt sind Ziffern,
+ * die üblichen Trennzeichen und ein führendes `+`; nach der Normalisierung bleiben 2 bis 15
+ * Ziffern (E.164 erlaubt höchstens 15). Buchstaben, SIP-Adressen und Endpunkt-Namen fallen
+ * durch — so prüft die Liste erlaubter Weiterleitungsziele ihre Einträge (0.19.7).
+ */
+export function isPhoneLike(input: unknown): boolean {
+  if (typeof input !== "string") return false;
+  const raw = input.trim();
+  if (!/^\+?[\d\s\-()/.]+$/.test(raw)) return false;
+  return /^\d{2,15}$/.test(normalizePhone(raw));
 }

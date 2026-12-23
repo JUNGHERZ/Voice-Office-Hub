@@ -154,6 +154,7 @@ Alle Felder sind über Admin-UI **und** API (`PATCH /api/agents/:id`) pflegbar; 
 | `customTools[]` *(0.6.1)* | **Eigene HTTP-Tools** (Name, Beschreibung, JSON-Schema, Endpoint mit Methode/Headern/Timeout, `${ENV:}`-Secrets; optional `fillerPhrase` = eigene Warte-Ansage, nur native — s. `fillers`) — Kontrakt in [docs/tools.md](tools.md). |
 | `mcpServers[]` *(0.6.5)* | **MCP-Server** als Tool-Quellen (Streamable HTTP; Tools präfixiert `<server>_<tool>`, optional `toolFilter`) — siehe [docs/tools.md](tools.md). |
 | `useTransferCallerId` | Original-Anrufernummer als Absender bei externem Transfer (setzt `TRUNK_CLIP_NO_SCREENING=true` voraus). |
+| `transferTargets[]` *(0.19.7)* | **Erlaubte Weiterleitungsziele** `{ number, label? }`. Fehlt = `transfer_call` wählt jedes Ziel wie bisher; gesetzt = nur Ziele aus der Liste (Vergleich unabhängig von der Schreibweise), leer = keine Weiterleitung. Höchstens 20 Ziele. UI: „Nur an hinterlegte Ziele weiterleiten“. Details in [docs/tools.md](tools.md#transfer_call-erlaubte-ziele). |
 | `summary.enabled` / `prompt` / `model` | Post-Call-Summary pro Agent (Override der `SUMMARY_*`-ENV). |
 | `transferFailedAnnouncement` *(0.6.26)* | Ansage bei fehlgeschlagener Weiterleitung (leer = `TRANSFER_FAILED_ANNOUNCEMENT`). Beide Provider; bei mehrsprachigen Agenten in die Anrufersprache übersetzt. |
 | `fillers.enabled` / `delayMs` / `phrases[]` *(0.6.26)* | **Timer-Filler** bei Tool-Wartezeiten (**nur native**): kurze Ansage aus `phrases` (rotierend) nach `delayMs` ms, wenn ein langsames customTool/MCP sonst zu Stille führt. NICHT bei `end_call`/`transfer_call`. Phrasen nur in der Standardsprache pflegen — die Übersetzung in die Anrufersprache passiert zur Laufzeit. Per-Tool-Override: `customTools[].fillerPhrase`. |
@@ -299,7 +300,9 @@ Antworten (immer HTTP 200):
 { "verdict": "reject" }           // vor dem Answer ablehnen
 ```
 
-- **Overlay-Felder (Whitelist):** `prompt`, `greeting`, `tools`, `language`, `speak`, `think`, `listen`. Ersetzt wird flach je Feld: ein gesetztes Feld gilt vollständig, ein nicht gesetztes bleibt aus dem gespeicherten Agenten. Alles andere — insbesondere `id`/`_id`, `name` und die Rufnummern — wird verworfen und einmal pro Anruf als `warn` protokolliert; ein unbekannter Schlüssel bricht **nie** einen Anruf ab. Der Agent bleibt damit der gespeicherte Agent: Anrufliste, Übersetzungen und Anrufer-Gedächtnis hängen weiter an seiner `id`.
+- **Overlay-Felder (Whitelist):** `prompt`, `greeting`, `greetingPrompt`, `maxDurationSec`, `tools`, `language`, `speak`, `think`, `listen` und seit 0.19.7 `transferTargets`. Ersetzt wird flach je Feld: ein gesetztes Feld gilt vollständig, ein nicht gesetztes bleibt aus dem gespeicherten Agenten. Alles andere — insbesondere `id`/`_id`, `name` und die Rufnummern — wird verworfen und einmal pro Anruf als `warn` protokolliert; ein unbekannter Schlüssel bricht **nie** einen Anruf ab. Der Agent bleibt damit der gespeicherte Agent: Anrufliste, Übersetzungen und Anrufer-Gedächtnis hängen weiter an seiner `id`.
+
+  `transferTargets` wird strenger geprüft als die übrigen Felder, weil ein Fehler hier keine Tür öffnen darf: Ist der Wert kein Array, auch `null`, gilt eine leere Liste und es wird an niemanden weitergeleitet. Einzelne ungültige Einträge entfallen, die gültigen bleiben. Beides protokolliert die Engine einmal pro Anruf als `warn` (`Overlay-Werte ungültig`, mit Feldnamen wie `transferTargets[2]`), der Anruf läuft weiter. Details in [tools.md](tools.md#transfer_call-erlaubte-ziele).
 
   „Flach" heißt wörtlich: ein Overlay `speak: {provider:"azure"}` ersetzt das **ganze** `speak`-Objekt, das Modell des gespeicherten Agenten ist damit weg und es greift der anbieter-**unabhängige** Default aus `DEFAULT_SPEAK_MODEL` — bei Azure ist der Modellname aber die Stimme. Zusammengesetzte Felder (`speak`, `listen`, `think`) also immer vollständig senden. Wechselt ein Overlay `speak.provider` ohne `speak.model`, protokolliert die Engine das als `warn` und führt den Anruf weiter (die TTS-Auswahl fällt im Zweifel auf Aura zurück).
 - **`agentRef`** wird am `requests`-Dokument vermerkt und unverändert in allen Ereignissen gespiegelt — der Aufrufer erkennt seine eigene Kennung wieder.
@@ -409,7 +412,7 @@ Läuft der eingebettete Asterisk hinter NAT — also praktisch **immer**, wenn d
 `transfer_call` leitet je nach Ziel unterschiedlich weiter ([transfer.ts](../src/ari/transfer.ts)):
 
 - **Internes Ziel** (kurze Durchwahl, z. B. `101`) → `PJSIP/<ziel>` wie bisher (registriertes Softphone).
-- **Externes Ziel** (PSTN/Mobil, ≥ 7 Ziffern bzw. `+`) → `PJSIP/<e164>@TRUNK_OUTBOUND_ENDPOINT`, also **raus über den Trunk**. Die angezeigte **Absender-Rufnummer** wird über den SIP-Header `P-Preferred-Identity: <sip:49…@TRUNK_SERVER>` gesetzt (sipgate-Format `49…`, kein `+`/keine `0`).
+- **Externes Ziel** (PSTN/Mobil, ≥ 7 Ziffern bzw. `+`) → `PJSIP/<e164>@TRUNK_OUTBOUND_ENDPOINT`, also **raus über den Trunk**. Die Schreibweise `+49 (0)221 …` wird seit 0.19.7 richtig gewählt, vorher blieb die eingeklammerte Null stehen. Die angezeigte **Absender-Rufnummer** wird über den SIP-Header `P-Preferred-Identity: <sip:49…@TRUNK_SERVER>` gesetzt (sipgate-Format `49…`, kein `+`/keine `0`).
 
 **Welche Absendernummer?** Zwei Stufen:
 
@@ -498,7 +501,7 @@ Treffer und Schreibvorgänge sind **Teilmengen** von `llmPromptTokens`, nicht zu
 Pro Anruf wird **ein Toolset** aus drei Quellen zusammengeführt ([tools/toolset.ts](../src/tools/toolset.ts)); Details + Endpoint-Kontrakt: **[docs/tools.md](tools.md)**.
 
 1. **Eingebaute Tools** (`agent.tools`, im UI Toggle-Liste; [src/tools/handlers/](../src/tools/handlers/)):
-   - `transfer_call` — Weiterleitung mit Auto-Rückkehr (Vorstufe Warm Transfer). Parameter `target` = Ziel-Durchwahl (nur bekannte verwenden; ohne Angabe `PASSTHROUGH_TARGET`). Während des Klingelns läuft die Ansage weiter, der Agent hört nicht mehr zu; nach Connect ist er stumm.
+   - `transfer_call` — Weiterleitung mit Auto-Rückkehr (Vorstufe Warm Transfer). Parameter `target` = Ziel-Durchwahl (nur bekannte verwenden; ohne Angabe `PASSTHROUGH_TARGET`). Mit `transferTargets` (0.19.7) wählt es nur Ziele aus dieser Liste. Während des Klingelns läuft die Ansage weiter, der Agent hört nicht mehr zu; nach Connect ist er stumm.
    - `end_call` — Gespräch beenden/auflegen (nach dem gesprochenen Abschied).
    - `get_weather` — Demo. Neue eingebaute Tools: Handler unter `handlers/` anlegen, in [tools/index.ts](../src/tools/index.ts) registrieren und den Namen in [tools/names.ts](../src/tools/names.ts) ergänzen.
 2. **Eigene HTTP-Tools** (`agent.customTools[]`, UI-Editor im Agent-Formular): Fachlogik als externer Endpoint. Die Engine ruft selbst auf (POST-Envelope `{arguments, call}` bzw. GET-Query; `call` trägt seit 0.19.6 auch `agentRef`, `externalRef`, `direction`, `channel` und in Testsitzungen `test`), `${ENV:NAME}`-Platzhalter halten Secrets aus der DB, hartes Timeout; Fehler werden zum sprechbaren `{error}`-Ergebnis (`functionCalls[].status: "error"`) — der Anruf hängt nie.

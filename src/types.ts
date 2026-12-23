@@ -140,6 +140,14 @@ export interface ResolvedRecording {
   enabled: boolean;
 }
 
+/** Ein erlaubtes Weiterleitungsziel (0.19.7). Das Modell wählt nach `label`, gewählt wird `number`. */
+export interface ResolvedTransferTarget {
+  /** Rufnummer oder interne Durchwahl, wie eingetragen (Vergleich unabhängig von der Schreibweise). */
+  number: string;
+  /** Bezeichnung, unter der das Modell das Ziel sieht und nennt (z. B. „Vertrieb“). */
+  label?: string;
+}
+
 export interface ResolvedCallerMemory {
   /** Zuletzt bestätigte Gesprächssprache merken → Begrüßung beim nächsten Anruf. */
   language: boolean;
@@ -158,6 +166,13 @@ export interface ResolvedAgent {
   targetNumbers: string[];
   /** Bei externem Transfer die Original-Anrufernummer als Absender präsentieren (CLIP no screening). */
   useTransferCallerId: boolean;
+  /**
+   * Erlaubte Weiterleitungsziele (0.19.7). Fehlt = `transfer_call` wählt wie bisher jedes Ziel.
+   * Gesetzt = nur Ziele aus dieser Liste; eine LEERE Liste sperrt die Weiterleitung ganz. Was
+   * ungültig ist, öffnet nie etwas: ungültige Einträge entfallen, ein ungültiges Feld im
+   * Overlay zählt als leere Liste (siehe tools/transferTargets.ts).
+   */
+  transferTargets?: ResolvedTransferTarget[];
   /** STT-Sprache → agent.listen.provider.language ("multi" für nova-3 multilingual, "de", "en", …). */
   language: string;
   /**

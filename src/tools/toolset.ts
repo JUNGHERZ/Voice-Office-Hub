@@ -49,14 +49,25 @@ export async function buildCallToolset(agent: ResolvedAgent): Promise<CallToolse
       log.warn("Unbekanntes eingebautes Tool am Agent — übersprungen", { agent: agent.name, name });
       continue;
     }
-    definitions.push({ name: tool.name, description: tool.description, parameters: tool.parameters });
+    const parts = tool.definitionFor
+      ? tool.definitionFor(agent)
+      : { description: tool.description, parameters: tool.parameters };
+    if (!parts) {
+      // Bewusst auch nicht dispatchbar: Ruft das Modell es trotzdem, kommt „Unbekanntes Tool“.
+      log.info("Eingebautes Tool in diesem Anruf nicht angeboten", { agent: agent.name, name });
+      continue;
+    }
+    definitions.push({ name: tool.name, ...parts });
     dispatchers.set(tool.name, (rawArgs, ctx) => tool.handler(parseArgs(rawArgs), ctx));
   }
 
   for (const tool of agent.customTools) {
     if (!tool.enabled) continue;
     // Schema-Validierung verhindert Built-in-Kollisionen bereits beim Speichern; hier nur Netz.
-    if (dispatchers.has(tool.name)) {
+    // Eingebaute Namen bleiben auch dann reserviert, wenn das Tool in diesem Anruf nicht
+    // angeboten wird (0.19.7: transfer_call bei leerer Zielliste) — sonst könnte ein
+    // gleichnamiges HTTP-Tool genau die gesperrte Weiterleitung ersetzen.
+    if (dispatchers.has(tool.name) || getTool(tool.name)) {
       log.warn("Custom-Tool kollidiert mit aktivem Tool — übersprungen", { agent: agent.name, name: tool.name });
       continue;
     }

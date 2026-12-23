@@ -8,6 +8,7 @@
 import { config } from "../config.js";
 import { languageHintsFor } from "../native/fluxLanguages.js";
 import { Agent } from "../db/models/Agent.js";
+import { resolveTransferTargets, sanitizeTransferTargets } from "../tools/transferTargets.js";
 import type { ResolvedAgent, ThinkSource, VoiceProvider } from "../types.js";
 import { logger } from "../util/logger.js";
 import { normalizePhone } from "../util/phone.js";
@@ -114,7 +115,8 @@ export function defaultAgent(): ResolvedAgent {
  * Felder, die ein Overlay pro Anruf ersetzen darf (Whitelist, 0.9.0). Alles andere —
  * insbesondere `_id`/`id`, `name`, `targetNumbers` und die Tool-Anbindungen — bleibt
  * Sache des gespeicherten Agenten: Ein Anruf soll die Konfiguration überlagern, nicht
- * die Identität des Assistenten tauschen.
+ * die Identität des Assistenten tauschen. `transferTargets` (0.19.7) gehört dazu, weil das
+ * anbindende System die erlaubten Ziele je nach Uhrzeit wählt.
  */
 export const OVERLAY_FIELDS = [
   "prompt",
@@ -126,6 +128,7 @@ export const OVERLAY_FIELDS = [
   "speak",
   "think",
   "listen",
+  "transferTargets",
 ] as const;
 
 /**
@@ -135,25 +138,49 @@ export const OVERLAY_FIELDS = [
  *     Sprachhinweise und `smart_format`),
  *   - `id` entsteht ausschließlich aus `doc._id` und ist damit strukturell unantastbar.
  * Ersetzt wird flach je Top-Level-Feld: das Overlay-Feld gilt vollständig, nicht gemischt.
- * Liefert das bereinigte Dokument und die Namen der verworfenen Schlüssel (der Aufrufer
- * loggt sie einmal pro Anruf — ein unbekanntes Feld bricht nie einen Anruf ab).
+ * Liefert das bereinigte Dokument, die Namen der verworfenen Schlüssel und die der ungültigen
+ * Werte (der Aufrufer loggt beides einmal pro Anruf — ein Overlay bricht nie einen Anruf ab).
+ *
+ * `transferTargets` (0.19.7) wird hier schon geprüft, und zwar strenger als jedes andere Feld:
+ * Ist der Wert kein Array (auch `null`), gilt eine LEERE Liste, also keine Weiterleitung.
+ * Einzelne ungültige Einträge entfallen (gemeldet als `transferTargets[i]`), die gültigen
+ * bleiben. „Feld verwerfen“ hieße hier, die gespeicherte Liste oder gar keine gelten zu lassen
+ * — genau die offene Tür, die die Liste schließen soll.
  */
 export function applyOverlay(
   doc: Record<string, any>,
   overlay: Record<string, unknown> | undefined,
-): { doc: Record<string, any>; ignored: string[] } {
-  if (!overlay || typeof overlay !== "object") return { doc, ignored: [] };
+): { doc: Record<string, any>; ignored: string[]; invalid: string[] } {
+  if (!overlay || typeof overlay !== "object") return { doc, ignored: [], invalid: [] };
   const allowed = new Set<string>(OVERLAY_FIELDS);
   const merged = { ...doc };
   const ignored: string[] = [];
+  const invalid: string[] = [];
   for (const [key, value] of Object.entries(overlay)) {
     if (!allowed.has(key) || value === undefined) {
       ignored.push(key);
       continue;
     }
+    if (key === "transferTargets") {
+      if (!Array.isArray(value)) {
+        merged[key] = [];
+        invalid.push(key);
+        continue;
+      }
+      const { targets, dropped } = sanitizeTransferTargets(value);
+      merged[key] = targets;
+      for (const i of dropped) invalid.push(`${key}[${i}]`);
+      continue;
+    }
     merged[key] = value;
   }
-  return { doc: merged, ignored };
+  return { doc: merged, ignored, invalid };
+}
+
+/** `{ transferTargets }` nur, wenn eine Liste gesetzt ist — sonst kein Schlüssel (0.19.7). */
+function transferTargetsField(value: unknown): Pick<ResolvedAgent, "transferTargets"> {
+  const targets = resolveTransferTargets(value);
+  return targets ? { transferTargets: targets } : {};
 }
 
 /** Mongoose-Map | Plain-Object → Plain-Object (lean() liefert je nach Pfad beides). */
@@ -178,6 +205,8 @@ export function fromDoc(doc: Record<string, any>): ResolvedAgent {
     passthroughTarget: doc.passthroughTarget ?? config.transfer.passthroughTarget ?? undefined,
     targetNumbers: doc.targetNumbers ?? [],
     useTransferCallerId: doc.useTransferCallerId ?? false,
+    // Nur gesetzt, wenn es eine Liste gibt: Fehlt der Schlüssel, wählt transfer_call wie bisher.
+    ...transferTargetsField(doc.transferTargets),
     language: doc.language ?? doc.listen?.language ?? config.defaultAgent.language,
     // Leer bedeutet „noch nie gespeichert/erkannt" — für den Anruf reicht der Config-Default;
     // der konkrete Wert entsteht beim nächsten Speichern über den Agent-Endpoint.

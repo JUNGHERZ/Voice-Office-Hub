@@ -2,7 +2,7 @@
 
 **🇬🇧 English** · [🇩🇪 Deutsch](README.de.md)
 
-[![Version](https://img.shields.io/badge/version-0.19.6-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.6-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.7-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Part of the **"*-Office-Hub"** product family
 > (sister project: Message-Office-Hub for chat/email/WhatsApp/SMS).
@@ -19,7 +19,7 @@
 - 🗣️ **TTS voices** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Berlin-based, EU processing by default, ~100 ms to first audio in live calls, reads numbers and dates reliably), **Mistral Voxtral** (EU processing, ~7× cheaper than ElevenLabs, voice cloning from ~3 s of reference audio) or **ElevenLabs** per agent — picked from a server-side catalogue that also carries the GDPR classification. API keys stay in the server env, never in the database
 - 🎧 **Background ambience** — optional per-agent room tone under and between agent speech (bundled license-free presets: office/room/rain)
 - 🌐 **Embeddable web widget** — visitors call the agent right in the browser (one script tag; WebRTC via Asterisk, level-driven speaking animation, optional live transcript)
-- 🔀 **Transfer & hang-up** — warm transfer to humans, autonomous call ending
+- 🔀 **Transfer & hang-up** — warm transfer to humans, autonomous call ending; optionally only to listed transfer targets, so no caller can talk the agent into dialling another number
 - ⏳ **No dead air** — a short filler phrase while a slow tool is working; follow-up prompts when the caller goes quiet (escalating, optionally ending in an automatic hang-up — abandoned calls end instead of running up the line)
 - 🌍 **Announcements translated automatically** — you maintain each announcement **once** in your own language; if the caller switches languages, the engine translates them at runtime — keeping the level of formality used in the conversation
 - 👋 **Greeting in the caller's language** — the agent remembers which language a number spoke and greets it that way next time, before a single word is said; phone numbers are stored pseudonymised and expire on their own (opt-in per agent)

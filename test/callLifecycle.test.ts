@@ -289,6 +289,51 @@ test("Transfer failed: Agent übernimmt wieder (injectMessage, Gates offen)", as
   assert.equal(s.session.sentAudio.length, 1, "Anrufer-Audio fließt wieder zur Session");
 });
 
+// 10b ─ Erlaubte Weiterleitungsziele (0.19.7), echter Dispatch von der Agent-Konfiguration bis
+//       zum Wählen: Das Modell sieht die Bezeichnungen, ein Ziel außerhalb der Liste klingelt
+//       nirgends, und der Agent bleibt am Gespräch.
+test("Weiterleitungsziele: Ziel außerhalb der Liste wird nicht gewählt, die Bezeichnung schon", async () => {
+  const dialed: string[] = [];
+  let offered: Array<{ name: string; parameters: Record<string, any> }> = [];
+  const callee = new FakeChannel("callee-1");
+  const s = makeCall({
+    agent: testAgent({ transferTargets: [{ number: "1 01", label: "Technik" }] }),
+    deps: {
+      transferIntoBridge: async (_client, _bridge, target) => {
+        dialed.push(target);
+        return { connected: true, channel: callee.asAri() };
+      },
+    },
+  });
+  const inner = s.deps.createSession!;
+  s.deps.createSession = ((a: ResolvedAgent, o: { functions: typeof offered }) => {
+    offered = o.functions;
+    return inner(a, o as never);
+  }) as typeof s.deps.createSession;
+  await s.start();
+
+  const def = offered.find((f) => f.name === "transfer_call");
+  assert.deepEqual(def?.parameters.properties.target.enum, ["Technik", "1 01"], "das Modell sieht die Liste");
+
+  await s.session.emitFunctionCall([
+    { id: "t1", name: "transfer_call", argumentsJson: JSON.stringify({ target: "+49 151 99999999" }) },
+  ]);
+  assert.deepEqual(dialed, [], "es klingelt nirgends");
+  assert.deepEqual(s.repo.transfers, [], "kein Weiterleitungsversuch");
+  const refused = s.session.functionResponses[0]?.result as { connected?: boolean; error?: string };
+  assert.equal(refused.connected, false);
+  assert.match(String(refused.error), /kein freigegebenes Ziel/);
+  s.media.pushCallerAudio();
+  assert.equal(s.session.sentAudio.length, 1, "der Agent hört weiter zu");
+  assert.equal(s.repo.finalized.length, 0, "das Gespräch geht weiter");
+
+  await s.session.emitFunctionCall([
+    { id: "t2", name: "transfer_call", argumentsJson: JSON.stringify({ target: "technik" }) },
+  ]);
+  assert.deepEqual(dialed, ["101"], "gewählt wird die Nummer der Liste, ohne Trennzeichen");
+  assert.deepEqual(s.repo.transfers[0], { attempted: true, target: "101" });
+});
+
 // 11 ─ Klingelphase: Agent hört nicht zu, Ansage darf noch raus.
 test("Transfer-Klingelphase: Caller-Audio blockiert, Ansage fließt weiter", async () => {
   let resolveTransfer!: (r: { connected: boolean }) => void;

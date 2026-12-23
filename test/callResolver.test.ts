@@ -296,3 +296,46 @@ test("Overlay: greetingPrompt und maxDurationSec sind überlagerbar", async () =
   assert.equal(res.agent.greetingPrompt, "Begrüße knapp, es ist Abend.");
   assert.equal(res.agent.maxDurationSec, 20);
 });
+
+// 12 ─ Erlaubte Weiterleitungsziele (0.19.7): Das Overlay ersetzt die Liste ganz.
+const storedWithTargets = () => ({ ...stubDoc(), transferTargets: [{ number: "101", label: "Technik" }] });
+
+test("Overlay: transferTargets ersetzt die gespeicherte Liste ganz", async () => {
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({ verdict: "allow", overlay: { transferTargets: [{ number: "102", label: "Nachtdienst" }] } }),
+  });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTargets() }));
+  assert.equal(res.kind, "run");
+  if (res.kind !== "run") return;
+  assert.deepEqual(res.agent.transferTargets, [{ number: "102", label: "Nachtdienst" }]);
+});
+
+// 13 ─ Ungültig heißt leer: „Feld verwerfen“ ließe die gespeicherte oder gar keine Liste gelten.
+test("Overlay: ungültiges transferTargets zählt als leere Liste, der Anruf läuft", async () => {
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: { transferTargets: null } }) });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTargets() }));
+  assert.equal(res.kind, "run");
+  if (res.kind !== "run") return;
+  assert.deepEqual(res.agent.transferTargets, [], "gesperrt, nicht offen und nicht die gespeicherte Liste");
+
+  for (const bad of [null, "101", { number: "101" }, 5, true]) {
+    const { doc, invalid } = applyOverlay(storedWithTargets(), { transferTargets: bad });
+    assert.deepEqual(doc.transferTargets, [], `${JSON.stringify(bad)} öffnet nichts`);
+    assert.deepEqual(invalid, ["transferTargets"]);
+  }
+});
+
+test("Overlay: ungültige Einträge in transferTargets entfallen, die gültigen bleiben", () => {
+  const { doc, invalid, ignored } = applyOverlay(storedWithTargets(), {
+    transferTargets: [{ number: "x" }, { number: "102", label: "Nacht" }, "103"],
+  });
+  assert.deepEqual(doc.transferTargets, [{ number: "102", label: "Nacht" }]);
+  assert.deepEqual(invalid, ["transferTargets[0]", "transferTargets[2]"]);
+  assert.deepEqual(ignored, []);
+  assert.deepEqual(
+    applyOverlay(storedWithTargets(), { prompt: "x" }).doc.transferTargets,
+    [{ number: "101", label: "Technik" }],
+    "ohne Angabe im Overlay bleibt die gespeicherte Liste",
+  );
+});

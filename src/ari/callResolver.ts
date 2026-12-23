@@ -167,10 +167,12 @@ async function mergeOverlay(
     return agent;
   }
 
-  const { doc: merged, ignored } = applyOverlay(doc, overlay as Record<string, unknown>);
+  const { doc: merged, ignored, invalid } = applyOverlay(doc, overlay as Record<string, unknown>);
   // Einmal pro Anruf, nicht je Feld — und nie ein Abbruch: ein unbekannter Schlüssel ist
   // ein Vertragsfehler des Aufrufers, kein Grund, einen Anruf fallen zu lassen.
   if (ignored.length) log.warn("Overlay-Felder ignoriert", { keys: ignored, agent: agent.name });
+  // Ungültige Werte (0.19.7: transferTargets). Der Anruf läuft, die Liste bleibt dabei zu.
+  if (invalid.length) log.warn("Overlay-Werte ungültig — verworfen", { keys: invalid, agent: agent.name });
 
   const resolved = fromDoc(merged);
   // Ausdrücklich leere Tool-Liste bleibt leer. `fromDoc` setzt bei leerem Array die

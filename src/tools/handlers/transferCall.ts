@@ -3,43 +3,142 @@
  * Die eigentliche ARI-Mechanik (Dial, Timeout, Rückkehr zur Agent-Bridge) liefert der
  * callHandler via ctx.requestTransfer. Schlägt die Weiterleitung fehl, kehrt der Agent
  * mit erhaltenem Kontext zurück und das Ergebnis meldet connected:false.
+ *
+ * Erlaubte Ziele (0.19.7): Hat der Agent `transferTargets`, wählt das Werkzeug nur Ziele
+ * daraus. Das Modell sieht die Bezeichnungen in der Beschreibung und im `enum`, gewählt wird
+ * die Nummer aus der Liste, nie die Zeichenkette des Modells. Alles andere liefert
+ * connected:false mit Grund, und das Gespräch geht weiter. Ohne Liste bleibt alles wie zuvor.
  */
 import { config } from "../../config.js";
-import type { Tool } from "../registry.js";
+import type { ResolvedTransferTarget } from "../../types.js";
+import { logger } from "../../util/logger.js";
+import type { Tool, ToolDefinitionParts } from "../registry.js";
+import {
+  matchTransferTarget,
+  transferDialString,
+  transferTargetEnum,
+  transferTargetName,
+} from "../transferTargets.js";
+
+const log = logger.child({ mod: "transfer_call" });
+
+// Die Beschreibung sagt bewusst WANN, nicht nur WAS: eine rein beschreibende
+// Fassung ("verbindet den Anrufer…") überlässt dem Modell die Auslösung, und das
+// führt zu Weiterleitungen mitten in einer laufenden Hilfestellung (live beobachtet
+// 2026-08-20: der Agent schlug bei einem Malware-Verdacht einen Spezialisten vor
+// und leitete im selben Zug weiter, ohne die Antwort des Anrufers abzuwarten).
+const WHEN =
+  "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. " +
+  "AUFRUFEN, wenn der Anrufer selbst nach einem Menschen verlangt, verärgert ist, oder " +
+  "du bei seinem Anliegen nachweislich nicht weiterhelfen kannst. " +
+  "NICHT AUFRUFEN, solange du den Anrufer noch durch Schritte führst oder das Problem " +
+  "gerade eingrenzt — ein schwieriger Befund ist für sich noch kein Grund weiterzuleiten. " +
+  "Schlägst DU die Weiterleitung vor, ist das ein Vorschlag: sprich ihn aus und warte die " +
+  "Antwort des Anrufers ab, bevor du dieses Tool aufrufst. Hat der Anrufer selbst darum " +
+  "gebeten, verbinde direkt. ";
+const RETURNS = "Nimmt niemand an, kehrt das Gespräch automatisch zum Assistenten zurück.";
+
+const FREE_TARGET =
+  "Gib in 'target' die Ziel-Durchwahl an (nur eine im System bekannte Durchwahl verwenden, " +
+  "keine erfundene Nummer). ";
+
+const FREE_PARAMETERS = {
+  type: "object",
+  properties: {
+    target: {
+      type: "string",
+      description:
+        "Ziel-Durchwahl/Nummer. Nur bekannte Durchwahlen verwenden (siehe Anweisungen im Prompt). " +
+        "Wenn leer, wird die konfigurierte Standard-Durchwahl genutzt.",
+    },
+  },
+  required: [],
+};
+
+/** Namen der Ziele, wie das Modell sie sieht — ohne Dubletten, in Listenreihenfolge. */
+function targetNames(targets: ResolvedTransferTarget[]): string {
+  return [...new Set(targets.map(transferTargetName))].join(", ");
+}
+
+/** Rückfallziel ohne Angabe: `PASSTHROUGH_TARGET`, aber nur, wenn es in der Liste steht. */
+function listedFallback(targets: ResolvedTransferTarget[]): ResolvedTransferTarget | undefined {
+  const fallback = config.transfer.passthroughTarget;
+  return fallback ? matchTransferTarget(targets, fallback) : undefined;
+}
+
+/** Definition bei gesetzter Liste; `null` bei leerer Liste (dann gibt es nichts zu wählen). */
+function listedDefinition(targets: ResolvedTransferTarget[]): ToolDefinitionParts | null {
+  if (!targets.length) return null;
+  const fallback = listedFallback(targets);
+  const withoutTarget = fallback ? ` Ohne Angabe wird mit ${transferTargetName(fallback)} verbunden.` : "";
+  return {
+    description:
+      WHEN +
+      `Erlaubt sind nur diese Ziele: ${targetNames(targets)}. ` +
+      `Gib in 'target' genau eines davon an, andere werden abgelehnt.${withoutTarget} ` +
+      RETURNS,
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          enum: transferTargetEnum(targets),
+          description: `Bezeichnung des Ziels aus der Liste der erlaubten Ziele.${withoutTarget}`,
+        },
+      },
+      required: [],
+    },
+  };
+}
+
+/** Ziel aus der Liste oder der Grund, warum nicht gewählt wird. */
+function pickListed(
+  targets: ResolvedTransferTarget[],
+  requested: string,
+): { target: ResolvedTransferTarget } | { error: string } {
+  if (!targets.length) {
+    return { error: "Weiterleitung nicht möglich: Für diesen Assistenten ist kein Ziel freigegeben." };
+  }
+  const target = requested ? matchTransferTarget(targets, requested) : listedFallback(targets);
+  if (target) return { target };
+  return {
+    error: requested
+      ? `Nicht verbunden: „${requested}“ ist kein freigegebenes Ziel. Freigegeben: ${targetNames(targets)}.`
+      : `Nicht verbunden: Kein Ziel angegeben. Freigegeben: ${targetNames(targets)}.`,
+  };
+}
 
 export const transferCall: Tool = {
   name: "transfer_call",
-  // Die Beschreibung sagt bewusst WANN, nicht nur WAS: eine rein beschreibende
-  // Fassung ("verbindet den Anrufer…") überlässt dem Modell die Auslösung, und das
-  // führt zu Weiterleitungen mitten in einer laufenden Hilfestellung (live beobachtet
-  // 2026-08-20: der Agent schlug bei einem Malware-Verdacht einen Spezialisten vor
-  // und leitete im selben Zug weiter, ohne die Antwort des Anrufers abzuwarten).
-  description:
-    "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. " +
-    "AUFRUFEN, wenn der Anrufer selbst nach einem Menschen verlangt, verärgert ist, oder " +
-    "du bei seinem Anliegen nachweislich nicht weiterhelfen kannst. " +
-    "NICHT AUFRUFEN, solange du den Anrufer noch durch Schritte führst oder das Problem " +
-    "gerade eingrenzt — ein schwieriger Befund ist für sich noch kein Grund weiterzuleiten. " +
-    "Schlägst DU die Weiterleitung vor, ist das ein Vorschlag: sprich ihn aus und warte die " +
-    "Antwort des Anrufers ab, bevor du dieses Tool aufrufst. Hat der Anrufer selbst darum " +
-    "gebeten, verbinde direkt. " +
-    "Gib in 'target' die Ziel-Durchwahl an (nur eine im System bekannte Durchwahl verwenden, " +
-    "keine erfundene Nummer). Nimmt niemand an, kehrt das Gespräch automatisch zum " +
-    "Assistenten zurück.",
-  parameters: {
-    type: "object",
-    properties: {
-      target: {
-        type: "string",
-        description:
-          "Ziel-Durchwahl/Nummer. Nur bekannte Durchwahlen verwenden (siehe Anweisungen im Prompt). " +
-          "Wenn leer, wird die konfigurierte Standard-Durchwahl genutzt.",
-      },
-    },
-    required: [],
+  description: WHEN + FREE_TARGET + RETURNS,
+  parameters: FREE_PARAMETERS,
+  definitionFor(agent) {
+    return agent.transferTargets
+      ? listedDefinition(agent.transferTargets)
+      : { description: WHEN + FREE_TARGET + RETURNS, parameters: FREE_PARAMETERS };
   },
   async handler(args, ctx) {
-    const target = String(args.target ?? "").trim() || config.transfer.passthroughTarget;
+    const requested = String(args.target ?? "").trim();
+
+    if (ctx.transferTargets) {
+      const pick = pickListed(ctx.transferTargets, requested);
+      if ("error" in pick) {
+        // Im Protokoll steht, was das Modell wollte — nur so fällt ein überredetes Modell auf.
+        log.warn("transfer_call: Ziel nicht freigegeben — nicht gewählt", {
+          requested: requested.slice(0, 60),
+          allowed: ctx.transferTargets.length,
+        });
+        return { connected: false, error: pick.error };
+      }
+      if (!ctx.requestTransfer) return { connected: false, error: "Transfer in diesem Kontext nicht verfügbar." };
+      const shown = { target: pick.target.number, ...(pick.target.label ? { label: pick.target.label } : {}) };
+      const { connected } = await ctx.requestTransfer(transferDialString(pick.target));
+      return connected
+        ? { connected: true, ...shown }
+        : { connected: false, ...shown, message: "Niemand erreichbar — zurück beim Assistenten." };
+    }
+
+    const target = requested || config.transfer.passthroughTarget;
     if (!target) return { connected: false, error: "Keine Zielrufnummer konfiguriert." };
     if (!ctx.requestTransfer) return { connected: false, error: "Transfer in diesem Kontext nicht verfügbar." };
 

@@ -4,6 +4,7 @@
  * dispatcht wird, entscheidet das per-Call-Toolset (tools/toolset.ts) — dort werden
  * Registry-Tools mit den am Agent hinterlegten HTTP-Tools zusammengeführt.
  */
+import type { ResolvedAgent, ResolvedTransferTarget } from "../types.js";
 
 /** Transportneutraler Anruf-Kontext für Tool-Handler (keine ARI-Objekte). */
 export interface ToolContext {
@@ -27,6 +28,11 @@ export interface ToolContext {
   channel?: "phone" | "web";
   /** Testsitzung (0.19.6): nur `true` wird gemeldet, sonst fehlt das Feld überall. */
   test?: boolean;
+  /**
+   * Erlaubte Weiterleitungsziele des Agenten (0.19.7). Fehlt = jedes Ziel wie bisher,
+   * leer = keines. `transfer_call` prüft dagegen, bevor es wählt.
+   */
+  transferTargets?: ResolvedTransferTarget[];
   /** Weiterleitung anstoßen (vom ARI-Layer implementiert). */
   requestTransfer?: (target: string) => Promise<{ connected: boolean }>;
   /** Gespräch beenden/auflegen (vom ARI-Layer implementiert; legt nach Verabschiedung auf). */
@@ -35,11 +41,22 @@ export interface ToolContext {
 
 export type ToolHandler = (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
 
+export interface ToolDefinitionParts {
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
 export interface Tool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
   handler: ToolHandler;
+  /**
+   * Definition je Agent (0.19.7), wenn sie von dessen Konfiguration abhängt — etwa die
+   * erlaubten Ziele von `transfer_call`. `null` = dem Modell in diesem Anruf gar nicht
+   * anbieten. Fehlt die Methode, gelten `description` und `parameters`.
+   */
+  definitionFor?: (agent: ResolvedAgent) => ToolDefinitionParts | null;
 }
 
 const registry = new Map<string, Tool>();

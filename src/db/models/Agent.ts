@@ -11,6 +11,8 @@ import { Schema, model, type InferSchemaType } from "mongoose";
 import { AMBIENCE_PRESET_IDS } from "../../audio/ambiencePresets.js";
 import { IMPLEMENTED_TTS_PROVIDER_IDS } from "../../tts/catalog.js";
 import { BUILTIN_TOOL_NAMES } from "../../tools/names.js";
+import { MAX_TRANSFER_LABEL, MAX_TRANSFER_TARGETS } from "../../tools/transferTargets.js";
+import { isPhoneLike } from "../../util/phone.js";
 import { IMPLEMENTED_VOICE_PROVIDERS } from "../../voice/types.js";
 
 export type CallMode = "agent" | "passthrough";
@@ -109,6 +111,28 @@ const CustomToolSchema = new Schema(
     enabled: { type: Boolean, default: true },
     // Optionale eigene Filler-Ansage bei Wartezeit auf dieses Tool (Standardsprache; wird lokalisiert).
     fillerPhrase: { type: String },
+  },
+  { _id: false },
+);
+
+// Ein erlaubtes Weiterleitungsziel (0.19.7). `number` ist, was gewählt wird, `label`, was das
+// Modell sieht und nennt. Verglichen wird unabhängig von der Schreibweise (tools/transferTargets.ts).
+const TransferTargetSchema = new Schema(
+  {
+    number: {
+      type: String,
+      required: [true, "transferTargets: Nummer fehlt"],
+      trim: true,
+      validate: {
+        validator: (v: string) => isPhoneLike(v),
+        message: "transferTargets: „{VALUE}“ ist keine Rufnummer oder Durchwahl",
+      },
+    },
+    label: {
+      type: String,
+      trim: true,
+      maxlength: [MAX_TRANSFER_LABEL, `transferTargets: Bezeichnung höchstens ${MAX_TRANSFER_LABEL} Zeichen`],
+    },
   },
   { _id: false },
 );
@@ -272,6 +296,18 @@ const AgentSchema = new Schema(
     // präsentieren (transparente Weiterleitung). Wirkt nur, wenn der Trunk CLIP no screening
     // erlaubt (ENV TRUNK_CLIP_NO_SCREENING). Aus = eigene Agent-Nummer (targetNumber).
     useTransferCallerId: { type: Boolean, default: false },
+    // Erlaubte Weiterleitungsziele (0.19.7). `default: undefined` ist Absicht: Mongoose gäbe
+    // einem Array sonst `[]`, und eine leere Liste sperrt die Weiterleitung. Fehlt das Feld
+    // (oder ist es `null`, so hebt die Oberfläche die Beschränkung auf), wählt transfer_call
+    // wie bisher jedes Ziel.
+    transferTargets: {
+      type: [TransferTargetSchema],
+      default: undefined,
+      validate: {
+        validator: (v: unknown[] | null | undefined) => v == null || v.length <= MAX_TRANSFER_TARGETS,
+        message: `transferTargets: höchstens ${MAX_TRANSFER_TARGETS} Ziele`,
+      },
+    },
 
     // STT-Sprache → agent.listen.provider.language ("multi", "de", "en" …). Fällt im Resolver
     // auf den Config-Default zurück, wenn leer.

@@ -2,7 +2,7 @@
 
 [🇬🇧 English](README.md) · **🇩🇪 Deutsch**
 
-[![Version](https://img.shields.io/badge/version-0.19.6-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.6-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.7-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Teil der **„*-Office-Hub"**-Produktfamilie
 > (Schwesterprojekt: Message-Office-Hub für Chat/E-Mail/WhatsApp/SMS).
@@ -19,7 +19,7 @@
 - 🗣️ **TTS-Stimmen** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Betreiber in Berlin, EU-Verarbeitung als Standard, im Anruf rund 100 ms bis zum ersten Ton, liest Zahlen und Daten sicher), **Mistral Voxtral** (EU-Verarbeitung, rund 7× günstiger als ElevenLabs, Voice-Cloning ab ~3 s Referenzaudio) oder **ElevenLabs** pro Agent — auswählbar aus einem Server-Katalog, der auch die DSGVO-Einstufung mitführt. API-Keys bleiben im Server-Env, nie in der Datenbank
 - 🎧 **Hintergrundatmosphäre** — optionale, leise Dauerschleife pro Agent unter und zwischen der Agent-Sprache (mitgelieferte lizenzfreie Presets: Büro/Raum/Regen)
 - 🌐 **Einbettbares Web-Widget** — Besucher rufen den Agenten direkt im Browser an (ein Script-Tag; WebRTC über Asterisk, pegelgesteuerte Sprech-Animation, optionales Live-Transkript)
-- 🔀 **Transfer & Auflegen** — Warm-Transfer an Menschen, selbsttätiges Beenden
+- 🔀 **Transfer & Auflegen** — Warm-Transfer an Menschen, selbsttätiges Beenden; auf Wunsch nur an hinterlegte Ziele, damit kein Anrufer den Agenten zu einer fremden Nummer überredet
 - ⏳ **Ansagen statt Totenstille** — kurze Füllansage, während ein langsames Tool arbeitet; Nachfassen, wenn der Anrufer schweigt (eskalierend, optional mit automatischem Auflegen — beendet liegengelassene Anrufe, statt die Leitung laufen zu lassen)
 - 🌍 **Ansagen automatisch übersetzt** — hinterlegte Ansagen pflegt man **einmal** in der eigenen Sprache; wechselt der Anrufer die Sprache, übersetzt die Engine sie zur Laufzeit mit — inklusive der im Gespräch verwendeten Anrede (Sie/du)
 - 👋 **Begrüßung in der Sprache des Anrufers** — der Agent merkt sich, welche Sprache eine Nummer gesprochen hat, und begrüßt sie beim nächsten Mal direkt so — noch bevor ein Wort gefallen ist; Rufnummern werden dabei pseudonymisiert abgelegt und verfallen von selbst (Opt-in pro Agent)

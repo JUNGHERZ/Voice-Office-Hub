@@ -47,3 +47,26 @@ test("mcpServers.callContext: Vorgabe none, nur none/ids/full gültig", () => {
   const err = new Agent({ name: "Stub", mcpServers: [{ ...server, callContext: "alles" }] }).validateSync();
   assert.match(String(err), /callContext/);
 });
+
+// Erlaubte Weiterleitungsziele (0.19.7). Der wichtigste Fall ist der erste: Ein Mongoose-Default
+// `[]` hätte die Weiterleitung JEDES Agenten gesperrt.
+test("transferTargets: ohne Angabe kein Feld, gültige Einträge ja, ungültige mit Grund nein", () => {
+  const plain = new Agent({ name: "Stub" });
+  assert.equal(plain.get("transferTargets"), undefined, "kein Default []");
+  assert.equal("transferTargets" in plain.toObject(), false);
+
+  const ok = new Agent({
+    name: "Stub",
+    transferTargets: [{ number: " +49 171 1234567 ", label: " Vertrieb " }, { number: "101" }],
+  });
+  assert.equal(ok.validateSync(), undefined);
+  assert.deepEqual(ok.toObject().transferTargets, [{ number: "+49 171 1234567", label: "Vertrieb" }, { number: "101" }]);
+  assert.deepEqual(new Agent({ name: "Stub", transferTargets: [] }).toObject().transferTargets, [], "leer bleibt leer");
+  assert.equal(new Agent({ name: "Stub", transferTargets: null }).validateSync(), undefined, "null hebt die Beschränkung auf");
+
+  const reason = (transferTargets: unknown) => String(new Agent({ name: "Stub", transferTargets }).validateSync());
+  assert.match(reason([{ number: "PJSIP/101" }]), /keine Rufnummer oder Durchwahl/);
+  assert.match(reason([{ label: "Vertrieb" }]), /Nummer fehlt/);
+  assert.match(reason([{ number: "101", label: "x".repeat(81) }]), /höchstens 80 Zeichen/);
+  assert.match(reason(Array.from({ length: 21 }, (_, i) => ({ number: String(200 + i) }))), /höchstens 20 Ziele/);
+});

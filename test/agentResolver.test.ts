@@ -85,3 +85,17 @@ test("mcpServers.callContext: fehlend/unbekannt → none, ids/full bleiben", () 
   assert.equal(fromDoc(doc("ids") as never).mcpServers[0]?.callContext, "ids");
   assert.equal(fromDoc(doc("full") as never).mcpServers[0]?.callContext, "full");
 });
+
+// Erlaubte Weiterleitungsziele (0.19.7): Ohne Liste kein Schlüssel, ungültig öffnet nie etwas.
+test("transferTargets: fehlt/null → kein Schlüssel, Liste geprüft, Unfug → leer", () => {
+  const doc = (transferTargets?: unknown) => ({ _id: "x", name: "Stub", ...(transferTargets !== undefined ? { transferTargets } : {}) });
+  assert.equal("transferTargets" in fromDoc(doc() as never), false, "fehlt → transfer_call wie bisher");
+  assert.equal("transferTargets" in fromDoc(doc(null) as never), false, "null = Beschränkung aufgehoben");
+  assert.equal("transferTargets" in defaultAgent(), false, "Default-Agent ohne Liste");
+  assert.deepEqual(fromDoc(doc([]) as never).transferTargets, [], "leer bleibt leer = gesperrt");
+  assert.deepEqual(
+    fromDoc(doc([{ number: "101", label: "Technik" }, { number: "abc" }]) as never).transferTargets,
+    [{ number: "101", label: "Technik" }],
+  );
+  assert.deepEqual(fromDoc(doc("101") as never).transferTargets, [], "kein Array → leer, nicht offen");
+});

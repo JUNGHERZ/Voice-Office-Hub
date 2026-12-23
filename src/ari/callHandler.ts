@@ -975,6 +975,8 @@ async function runAgentCall(
       ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
       direction: "inbound",
       channel: meta.widgetToken ? "web" : "phone",
+      // Erlaubte Weiterleitungsziele (0.19.7) — transfer_call prüft dagegen, bevor es wählt.
+      ...(agent.transferTargets ? { transferTargets: agent.transferTargets } : {}),
       requestTransfer: async (target: string) => {
         // Klingel-Phase: Agent hört nicht mehr auf den Anrufer (reagiert nicht), ABER die bereits
         // begonnene Ansage ("Einen Moment bitte…") darf noch ausgespielt werden (kein flush, Output offen).

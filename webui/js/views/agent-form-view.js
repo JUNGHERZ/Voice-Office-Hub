@@ -207,6 +207,9 @@ function emptyForm() {
     customTools: [],
     mcpServers: [],
     useTransferCallerId: false,
+    // Erlaubte Weiterleitungsziele (0.19.7): aus = jedes Ziel wie bisher (gespeichert als null).
+    transferRestrict: false,
+    transferTargets: [],
     summaryEnabled: false,
     recordingEnabled: true,
     enabled: true,
@@ -272,6 +275,8 @@ function toForm(a) {
     customTools: (a.customTools || []).map((t) => ({ ...t, endpoint: { ...(t.endpoint || {}) } })),
     mcpServers: (a.mcpServers || []).map((s) => ({ ...s })),
     useTransferCallerId: !!a.useTransferCallerId,
+    transferRestrict: Array.isArray(a.transferTargets),
+    transferTargets: (a.transferTargets || []).map((t) => ({ label: t.label || "", number: t.number || "" })),
     summaryEnabled: !!(a.summary && a.summary.enabled),
     // Fehlendes Feld = aufnehmen: Agents von vor 0.10.0 kennen es nicht.
     recordingEnabled: !(a.recording && a.recording.enabled === false),
@@ -334,6 +339,7 @@ function toBody(f) {
     customTools: f.customTools,
     mcpServers: f.mcpServers,
     useTransferCallerId: f.useTransferCallerId,
+    transferTargets: transferTargetsBody(f),
     summary: { enabled: f.summaryEnabled },
     recording: { enabled: f.recordingEnabled },
     ambience: {
@@ -544,6 +550,31 @@ function toggleBuiltinTool(host, name, checked) {
   if (checked) current.add(name);
   else current.delete(name);
   setField(host, "tools", [...current]);
+}
+
+/**
+ * Erlaubte Weiterleitungsziele (0.19.7) für den Request-Body. Ohne Beschränkung `null`: So hebt
+ * ein PATCH eine gespeicherte Liste auf. `[]` hieße „kein Ziel erlaubt“. Ganz leere Zeilen
+ * entfallen; eine Zeile ohne Nummer geht mit und wird vom Server mit Grund abgelehnt.
+ */
+function transferTargetsBody(f) {
+  if (!f.transferRestrict) return null;
+  return f.transferTargets
+    .map((row) => ({ label: row.label.trim(), number: row.number.trim() }))
+    .filter((row) => row.label || row.number)
+    .map((row) => (row.label ? row : { number: row.number }));
+}
+
+function setTransferRow(host, i, key, value) {
+  setField(host, "transferTargets", host.form.transferTargets.map((row, j) => (j === i ? { ...row, [key]: value } : row)));
+}
+
+function addTransferRow(host) {
+  setField(host, "transferTargets", [...host.form.transferTargets, { label: "", number: "" }]);
+}
+
+function removeTransferRow(host, i) {
+  setField(host, "transferTargets", host.form.transferTargets.filter((_, j) => j !== i));
 }
 
 // Chip-Felder: Enter oder Komma übernimmt, Backspace im leeren Feld entfernt den letzten Chip.
@@ -1593,6 +1624,7 @@ function toolsBlock(host, f) {
       )}
       ${flag(f, "useTransferCallerId", "Anrufer-Nr. bei externem Transfer (CLIP no screening)")}
     </div>
+    ${f.tools.indexOf("transfer_call") !== -1 && transferTargetsBlock(f)}
     <h3 class="vo-sub">Eigene HTTP-Tools</h3>
     <div class="glass-list">
       ${f.customTools.map(
@@ -1626,6 +1658,35 @@ function toolsBlock(host, f) {
     </div>
     <div class="vo-row vo-row--after">
       <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${(h) => openMcpEditor(h, -1)}">${icon(ICON.plus)}Server</button>
+    </div>
+  `;
+}
+
+/**
+ * Erlaubte Weiterleitungsziele (0.19.7). Ohne Haken wählt transfer_call wie bisher jedes Ziel,
+ * das das Modell nennt. Mit Haken nur Ziele aus der Liste — auch dann, wenn sie leer ist.
+ */
+function transferTargetsBlock(f) {
+  return html`
+    <h3 class="vo-sub">Weiterleitungsziele</h3>
+    <div class="vo-stack">
+      ${flag(f, "transferRestrict", "Nur an hinterlegte Ziele weiterleiten")}
+      ${f.transferRestrict &&
+      html`<div class="vo-stack vo-stack--tight">
+        ${f.transferTargets.map(
+          (row, i) => html`<div class="vo-hdr-row">
+            <input class="glass-input" type="text" maxlength="80" placeholder="Bezeichnung, z. B. Vertrieb" aria-label="${`Ziel ${i + 1}: Bezeichnung`}" value="${row.label}" oninput="${(h, e) => setTransferRow(h, i, "label", e.target.value)}" />
+            <input class="glass-input" type="tel" placeholder="Nummer oder Durchwahl" aria-label="${`Ziel ${i + 1}: Nummer`}" value="${row.number}" oninput="${(h, e) => setTransferRow(h, i, "number", e.target.value)}" />
+            <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--icon" type="button" aria-label="${`Ziel ${i + 1} entfernen`}" onclick="${(h) => removeTransferRow(h, i)}">${icon(ICON.close)}</button>
+          </div>`,
+        )}
+        ${!f.transferTargets.length &&
+        html`<p class="glass-hint glass-hint--error">Kein Ziel hinterlegt: Der Agent leitet an niemanden weiter.</p>`}
+        <div class="vo-row">
+          <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${addTransferRow}">${icon(ICON.plus)}Ziel</button>
+        </div>
+        <p class="glass-hint">Das Modell sieht die Bezeichnungen und kann nur diese Ziele wählen. Die Schreibweise der Nummer ist egal: 0171 … und +49 171 … sind dasselbe Ziel.</p>
+      </div>`}
     </div>
   `;
 }
@@ -1707,6 +1768,13 @@ const BLOCK_VIEWS = {
   mem: memBlock,
 };
 
+/** Zusatz zur Kurzfassung des Tools-Blocks, wenn die Weiterleitung beschränkt ist (0.19.7). */
+function transferSummary(f) {
+  if (!f.transferRestrict || f.tools.indexOf("transfer_call") === -1) return "";
+  const n = f.transferTargets.filter((row) => row.number.trim()).length;
+  return n ? ` · ${n} ${n === 1 ? "Weiterleitungsziel" : "Weiterleitungsziele"}` : " · Weiterleitung gesperrt";
+}
+
 /** Kurzfassung je Block (Navigation und Akkordeon). */
 function summaries(host, f, v) {
   const web = webExten(f);
@@ -1720,7 +1788,7 @@ function summaries(host, f, v) {
     ann: `${f.fillersEnabled ? "Wartezeit an" : "Wartezeit aus"} · ${
       f.idleEnabled ? `Stille nach ${Math.round((num(f.idleTimeoutMs) || 0) / 1000)} s` : "Stille aus"
     }`,
-    tools: `${f.tools.length} eingebaut · ${f.customTools.length} HTTP · ${f.mcpServers.length} MCP`,
+    tools: `${f.tools.length} eingebaut · ${f.customTools.length} HTTP · ${f.mcpServers.length} MCP${transferSummary(f)}`,
     widget: f.widgetEnabled ? `Aktiv · ${origins} ${origins === 1 ? "Website" : "Websites"}` : "Aus",
     mem: `${f.callerMemoryLanguage ? "Sprache merken" : "Sprache nicht merken"} · ${f.recordingEnabled ? "Aufnahme an" : "Aufnahme aus"}`,
   };

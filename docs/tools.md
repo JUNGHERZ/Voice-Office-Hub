@@ -2,9 +2,31 @@
 
 Der Voice-Agent kann während des Gesprächs Funktionen aufrufen (Function Calling). Es gibt drei Quellen, die pro Anruf zu **einem Toolset** zusammengeführt werden ([src/tools/toolset.ts](../src/tools/toolset.ts)):
 
-1. **Eingebaute Tools** (`agent.tools`, Namensliste): `transfer_call`, `end_call`, `get_weather` (Demo). Sie laufen in der Engine und haben Zugriff auf die Telefonie (Transfer, Auflegen).
+1. **Eingebaute Tools** (`agent.tools`, Namensliste): `transfer_call`, `end_call`, `get_weather` (Demo). Sie laufen in der Engine und haben Zugriff auf die Telefonie (Transfer, Auflegen). Welche Ziele `transfer_call` wählen darf, legt `transferTargets` fest — siehe [Abschnitt Weiterleitungsziele](#transfer_call-erlaubte-ziele).
 2. **Eigene HTTP-Tools** (`agent.customTools[]`): fachliche Funktionen (CRM-Lookup, Terminbuchung, Bestellstatus …), die als **HTTP-Endpoint außerhalb der Appliance** leben. Die Engine ruft den Endpoint selbst auf — URL/Header (inkl. Secrets) verlassen den Server nie Richtung Voice-Provider.
 3. **MCP-Server** (`agent.mcpServers[]`): ein Server nach dem **Model Context Protocol** stellt gleich mehrere Tools bereit — siehe [Abschnitt MCP](#mcp-server-als-tool-quelle).
+
+## transfer_call: erlaubte Ziele
+
+*Seit 0.19.7.* Ohne weitere Angabe wählt `transfer_call` jede Zeichenkette, die das Modell nennt. Dass nur bekannte Durchwahlen verwendet werden, ist dann nur eine Bitte in Beschreibung und Prompt, und ein Anrufer könnte das Modell zu einer fremden Nummer überreden. Mit `transferTargets` am Agenten wird daraus eine Prüfung:
+
+```jsonc
+"transferTargets": [
+  { "label": "Vertrieb", "number": "+49 221 123456-10" },
+  { "label": "Technik",  "number": "101" }             // interne Durchwahl
+]
+```
+
+- **Fehlt das Feld** (oder ist es `null`), bleibt alles wie bisher.
+- **Ist es gesetzt**, wählt `transfer_call` nur Ziele aus der Liste, nach Bezeichnung (Groß- und Kleinschreibung zählen nicht) oder nach Nummer, unabhängig von der Schreibweise. `0171 …`, `+49 171 …`, `0049 171 …` und `+49 (0)171 …` sind dasselbe Ziel, eine führende `0` gilt wie beim Absender als deutsche Vorwahl. Gewählt wird immer die Nummer aus der Liste, nie die Zeichenkette des Modells. Alles andere liefert `connected: false` mit Grund, und das Gespräch geht weiter.
+- **Eine leere Liste sperrt die Weiterleitung.** `transfer_call` wird dem Modell dann gar nicht erst angeboten.
+- **Ohne `target`** fällt `transfer_call` auf `PASSTHROUGH_TARGET` zurück, aber nur, wenn dieses Ziel in der Liste steht.
+- **Was das Modell sieht:** Die Beschreibung von `transfer_call` nennt die Bezeichnungen, bei einem Eintrag ohne Bezeichnung dessen Nummer. Das `enum` von `target` enthält Bezeichnungen und Nummern, damit auch ältere Prompts mit Nummer ins Schema passen. Die Regeln, *wann* weitergeleitet wird, bleiben dieselben.
+- **Prüfung:** `number` ist eine Rufnummer oder Durchwahl (Ziffern, übliche Trennzeichen, führendes `+`, 2 bis 15 Ziffern), `label` hat höchstens 80 Zeichen, die Liste höchstens 20 Ziele. Beim Speichern lehnt die API Ungültiges mit Grund ab.
+- **Im Overlay** ([`agent.resolve`](configuration.md#konfigurations-overlay-pro-anruf-agentresolve)) ersetzt `transferTargets` die Liste des Agenten ganz. Ungültig heißt dort leer: Ist der Wert kein Array, auch `null`, ist kein Ziel erlaubt. Einzelne ungültige Einträge entfallen, die gültigen bleiben. Beides steht als Warnung `Overlay-Werte ungültig` im Protokoll, der Anruf läuft weiter.
+- **Admin-UI:** Agent → „Weiterleitung & Tools“ → „Nur an hinterlegte Ziele weiterleiten“.
+
+Ein abgelehntes Ziel steht im Protokoll (`transfer_call: Ziel nicht freigegeben`) und am Gespräch unter `functionCalls[]`. So fällt auf, wenn ein Modell sich zu einer fremden Nummer hat überreden lassen.
 
 ## customTools — Felder
 

@@ -4,6 +4,20 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.7] – 2026-12-23
+
+### Added
+
+- **Erlaubte Weiterleitungsziele je Agent.** Neues Feld `transferTargets: [{ number, label }]`. Ist es gesetzt, wählt `transfer_call` nur Ziele aus dieser Liste, nach Bezeichnung oder nach Nummer, unabhängig von der Schreibweise (`0171 …` = `+49 171 …`). Gewählt wird immer die Nummer aus der Liste, nie die Zeichenkette des Modells. Ein Ziel außerhalb der Liste liefert `connected: false` mit Grund, und das Gespräch geht weiter. Bisher war die Beschränkung auf bekannte Durchwahlen nur eine Bitte im Prompt. Fehlt das Feld, bleibt alles wie bisher.
+- **Im Zweifel öffnet die Liste nichts.** Eine leere Liste sperrt die Weiterleitung, `transfer_call` wird dem Modell dann gar nicht angeboten. Ohne `target` fällt `transfer_call` auf `PASSTHROUGH_TARGET` nur zurück, wenn es in der Liste steht.
+- **Das Modell sieht die Ziele.** Bei gesetzter Liste nennt die Beschreibung von `transfer_call` die Bezeichnungen, und das `enum` von `target` enthält Bezeichnungen und Nummern, damit auch ältere Prompts mit Nummer weiter passen.
+- **`transferTargets` im Overlay von `agent.resolve`.** Das Overlay ersetzt die Liste des Agenten ganz. Ein ungültiger Wert, auch `null`, zählt dort als leere Liste, einzelne ungültige Einträge entfallen. Beides steht als Warnung im Protokoll, der Anruf läuft weiter.
+- **Eingabe im Agent-Formular** unter „Weiterleitung & Tools“: „Nur an hinterlegte Ziele weiterleiten“ mit Bezeichnung und Nummer je Ziel.
+
+### Fixed
+
+- **`+49 (0)221 …` wurde mit der eingeklammerten Null gewählt.** Die Normalisierung von Rufnummern entfernt die Schreibweise `(0)` jetzt, bevor sie Trennzeichen streicht. Das betrifft eingetragene Nummern: Weiterleitungsziele und die eigenen Rufnummern eines Agenten, also die Zuordnung eingehender Anrufe und die Absendernummer. Nummern aus dem Telefonnetz enthalten diese Schreibweise nie, gespeicherte Anrufer-Profile bleiben deshalb gültig.
+
 ## [0.19.6] – 2026-12-23
 
 ### Added
