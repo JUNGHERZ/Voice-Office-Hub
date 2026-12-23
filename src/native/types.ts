@@ -175,6 +175,12 @@ export interface TtsUsage {
   model: string;
   characters: number;
   credits?: number;
+  /**
+   * Vom Anbieter abgerechnete Audiozeit in Sekunden (0.19.5) — nur Anbieter, die nach
+   * Audiozeit abrechnen UND sie je Turn melden (heute KugelAudio). Abgebrochene Turns meldet
+   * der Anbieter nicht; mit Barge-ins ist der Wert eine Untergrenze. Alle übrigen: undefined.
+   */
+  audioSeconds?: number;
 }
 
 /**

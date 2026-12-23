@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.5] – 2026-12-23
+
+### Added
+
+- **Abgerechnete Audiozeit je Gespräch (`metrics.ttsAudioSeconds`).** Anbieter, die nach Audiozeit abrechnen und sie je Turn melden, liefern die Sekunden jetzt in den Metriken des Anrufs und damit auch im Ereignis `call.ended`, nicht mehr nur im Log. Heute betrifft das KugelAudio: Der Wert ist die Summe der gemeldeten Sekunden, auf zwei Stellen gerundet, und gleich der Zahl in der Protokollzeile „KugelAudio-Verbrauch laut Anbieter“. Wer nach Zeit abrechnet, muss die Kosten damit nicht mehr aus der Zeichenzahl schätzen. Bei allen anderen Anbietern fehlt das Feld.
+- **Grenze:** Einen abgebrochenen Turn (Barge-in, Auflegen mitten in einer Antwort) meldet der Anbieter nicht. Mit solchen Ereignissen ist der Wert eine Untergrenze; ein Gespräch mit `ttsAudioSeconds: 0` bei `ttsCharacters` über null hatte keinen einzigen vollständig gesprochenen Turn.
+- **Anruf-Detail:** Das TTS-Badge zeigt die Audiozeit mit an, etwa „TTS 230 Zeichen · 0:16 Audio“.
+
 ## [0.19.4] – 2026-12-23
 
 ### Changed

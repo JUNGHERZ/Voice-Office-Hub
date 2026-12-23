@@ -489,6 +489,8 @@ Auf dem `native`- und dem `duplex`-Pfad meldet die Engine je Anruf **Mengen, kei
 | `llmAbortedRequests` *(0.18.2)* | Streams, die vor ihrem Ergebnis endeten: verworfene Spekulation (`NATIVE_EAGER_EOT`), Barge-in, eine eingeschobene Ansage oder Auflegen während der Antwort. |
 | `llmErrors` / `llmFallbacks` | Ausfallbild der Modellkette, siehe oben. |
 
+Den TTS-Verbrauch beschreibt [docs/tts-provider.md](tts-provider.md#abrechnungsbasis): gesendete Zeichen (`ttsCharacters`), bei ElevenLabs Credits (`ttsCredits`), bei Anbietern mit Abrechnung nach Zeit die gemeldete Audiozeit (`ttsAudioSeconds`, 0.19.5).
+
 Treffer und Schreibvorgänge sind **Teilmengen** von `llmPromptTokens`, nicht zusätzlich: Zum Normalpreis zählen `llmPromptTokens − llmCachedPromptTokens − llmCacheWriteTokens`. Für abgebrochene Streams meldet der Anbieter keine Mengen, berechnet die Eingabe aber trotzdem; eine brauchbare Schätzung ist `llmAbortedRequests × llmPromptTokens / llmRequests`. `llmCacheWriteTokens`, `llmAbortedRequests`, `llmErrors` und `llmFallbacks` stehen nur dort, wo der Wert größer null ist — ein Anruf ohne solche Ereignisse trägt keine Nullen.
 
 ## Tools (Function Calling)
@@ -524,7 +526,7 @@ Eigener **Node/Fastify**-Prozess (kein Python), startet nur bei gesetztem `ADMIN
 - **OpenAPI/Doku:** Spec `/openapi.json`, Swagger-UI `/docs` (Version aus package.json).
 - **Agents pflegen:** über die UI **oder** das Seed-Skript ([seedAgents.ts](../src/scripts/seedAgents.ts), `npm run seed`) **oder** direkt per API. Im Agent-Formular: Built-in-Tools als Toggles, Editoren für Custom-HTTP-Tools und MCP-Server, STT-Modellwahl nova-3/Flux (mit eot-Feldern).
 - **Tab „Live":** laufende Anrufe mit tickender Dauer (3-s-Polling); das Anruf-Detail aktualisiert sich bei laufendem Anruf und offener Summary/Transkription selbst (2-s-Takt).
-- **Metriken im Anruf-Detail:** Badges „Erste Antwort x,x s" (`metrics.timeToFirstAudioMs`), Barge-ins, Tool-Aufrufe (inkl. Fehler) — nützlich für A/B nova-3 vs. Flux.
+- **Metriken im Anruf-Detail:** Badges „Erste Antwort x,x s" (`metrics.timeToFirstAudioMs`), Barge-ins, Tool-Aufrufe (inkl. Fehler) — nützlich für A/B nova-3 vs. Flux. Dazu der TTS-Verbrauch in Zeichen, bei Anbietern mit Abrechnung nach Zeit mit der gemeldeten Audiozeit („TTS 230 Zeichen · 0:16 Audio", `metrics.ttsAudioSeconds`, 0.19.5).
 
 ## Betrieb / Troubleshooting
 

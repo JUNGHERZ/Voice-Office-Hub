@@ -352,6 +352,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
             ttsModel: u.model,
             ttsCharacters: u.characters,
             ...(u.credits !== undefined ? { ttsCredits: u.credits } : {}),
+            ...(u.audioSeconds !== undefined ? { ttsAudioSeconds: u.audioSeconds } : {}),
           }
         : {}),
       ...(llm.requests

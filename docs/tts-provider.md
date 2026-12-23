@@ -253,7 +253,7 @@ KugelAudio bietet eine ElevenLabs-kompatible Schicht an, die der vorhandene Elev
 - **Turn-Ende ist verlässlich**, anders als bei ElevenLabs: Auf `{"flush":true}` folgen das restliche Audio, `final` und `session_closed` mit dem Verbrauch des Turns.
 - **Barge-in ohne Reconnect.** `{"cancel":true}` bestätigt der Server rund 40 ms später mit `interrupted`. Dazwischen kann noch ein Audio-Frame des alten Turns eintreffen; der Adapter verwirft deshalb alles bis zur Bestätigung (dieselbe Quarantäne wie bei Auras `Cleared`). Bleibt die Bestätigung 2 s aus, hebt er die Quarantäne mit einer Warnung auf, damit der Agent nicht verstummt.
 - **Sprache:** `speak.language`, sonst der Sprachteil der STT-Sprache (`de-DE` → `de`). Bei `multi` bleibt das Feld leer, und der Server erkennt die Sprache je Satz.
-- **Abrechnung nach Audiozeit:** 0,0525 € je erzeugter Minute. `metrics.ttsCharacters` zählt wie bei allen Anbietern die gesendeten Zeichen; die Zahlen des Anbieters (Audiosekunden, Cent) schreibt der Adapter am Anrufende ins Log (`KugelAudio-Verbrauch laut Anbieter`). Ein abgebrochener Turn meldet keinen Verbrauch.
+- **Abrechnung nach Audiozeit:** 0,0525 € je erzeugter Minute. `metrics.ttsCharacters` zählt wie bei allen Anbietern die gesendeten Zeichen. Die vom Anbieter gemeldete Audiozeit steht seit 0.19.5 in `metrics.ttsAudioSeconds` (Sekunden, zwei Nachkommastellen) und damit auch im Ereignis `call.ended`; dieselbe Zahl schreibt der Adapter am Anrufende ins Log (`KugelAudio-Verbrauch laut Anbieter`, dort zusätzlich die Cent). Ein abgebrochener Turn meldet keinen Verbrauch: Mit Barge-ins oder Auflegen mitten in einer Antwort ist der Wert eine Untergrenze. Ein Gespräch mit `ttsAudioSeconds: 0` bei `ttsCharacters` über null hatte keinen einzigen vollständig gesprochenen Turn.
 - `speed` ist auf 0,8–1,2 begrenzt; der Server liefert 8000, 16000, 22050, 24000 und 44100 Hz, ohne Resampling auf unserer Seite.
 
 ### Wie genau die Sprechuhr je Anbieter arbeitet
@@ -286,7 +286,7 @@ Ein `Flush` nach **jedem** Satz würde die Grenze exakt machen (`Flushed` trägt
 
 ### Abrechnungsbasis
 
-Gezählt wird, was tatsächlich an den Anbieter **gesendet** wurde — ein per Barge-in verworfener Satz zählt nicht. Die Werte landen pro Anruf in `metrics.ttsProvider/ttsModel/ttsCharacters/ttsCredits`.
+Gezählt wird, was tatsächlich an den Anbieter **gesendet** wurde — ein per Barge-in verworfener Satz zählt nicht. Die Werte landen pro Anruf in `metrics.ttsProvider/ttsModel/ttsCharacters/ttsCredits`. Anbieter, die nach **Audiozeit** abrechnen und sie je Turn melden (heute KugelAudio), tragen zusätzlich `metrics.ttsAudioSeconds` *(0.19.5)*, die Summe der gemeldeten Sekunden; bei allen anderen fehlt das Feld.
 
 ---
 

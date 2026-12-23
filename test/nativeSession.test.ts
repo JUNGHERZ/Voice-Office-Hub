@@ -443,7 +443,26 @@ test("NativeSession: getUsage() liefert den TTS-Verbrauch", async () => {
     ttsModel: "eleven_flash_v2_5",
     ttsCharacters: 4714,
     ttsCredits: 2357,
+  }, "ohne gemeldete Audiozeit fehlt ttsAudioSeconds");
+  s.session.close();
+});
+
+// 10b ─ Audiozeit (0.19.5): Ein Anbieter, der nach Zeit abrechnet, reicht sie durch, auch als 0.
+test("NativeSession: getUsage() reicht die abgerechnete Audiozeit durch", async () => {
+  const s = makeSession([]);
+  await s.session.start();
+
+  s.tts.usageResult = { provider: "kugelaudio", model: "kugel-3.5", characters: 230, audioSeconds: 15.9 };
+  assert.deepEqual(s.session.getUsage(), {
+    ttsProvider: "kugelaudio",
+    ttsModel: "kugel-3.5",
+    ttsCharacters: 230,
+    ttsAudioSeconds: 15.9,
   });
+
+  // Kein Turn vollständig gesprochen (Barge-in, Auflegen): 0 bleibt stehen.
+  s.tts.usageResult = { provider: "kugelaudio", model: "kugel-3.5", characters: 40, audioSeconds: 0 };
+  assert.equal(s.session.getUsage()?.ttsAudioSeconds, 0);
   s.session.close();
 });
 

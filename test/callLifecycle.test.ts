@@ -442,6 +442,28 @@ test("Metriken: TTS-Verbrauch (Zeichen/Credits) landet im finalizeRequest", asyn
   assert.equal(m?.ttsModel, "eleven_flash_v2_5");
   assert.equal(m?.ttsCharacters, 4714);
   assert.equal(m?.ttsCredits, 2357);
+  assert.equal(m?.ttsAudioSeconds, undefined, "andere Anbieter: Feld fehlt");
+});
+
+// 17b ─ Audiozeit (0.19.5): ein Anbieter, der nach Zeit abrechnet, trägt ttsAudioSeconds, auch 0.
+test("Metriken: abgerechnete Audiozeit landet im finalizeRequest, auch als 0", async () => {
+  for (const seconds of [15.9, 0]) {
+    const s = makeCall();
+    s.session.usage = {
+      ttsProvider: "kugelaudio",
+      ttsModel: "kugel-3.5",
+      ttsCharacters: 230,
+      ttsAudioSeconds: seconds,
+    };
+    await s.start();
+
+    s.client.emitStasisEnd(s.channel);
+    await waitFor(() => s.repo.finalized.length === 1);
+    const m = s.repo.metrics;
+    assert.equal(m?.ttsProvider, "kugelaudio");
+    assert.equal(m?.ttsAudioSeconds, seconds);
+    assert.equal(m?.ttsCredits, undefined);
+  }
 });
 
 // 18 ─ Lokalisierung: Transfer-Fehlschlag-Ansage kommt aus dem Localizer (beide Provider).

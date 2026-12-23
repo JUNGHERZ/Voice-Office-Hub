@@ -75,6 +75,8 @@ const MetricsSchema = new Schema(
     ttsModel: { type: String },
     ttsCharacters: { type: Number },
     ttsCredits: { type: Number },
+    // Abgerechnete Audiozeit (0.19.5), nur Anbieter, die nach Zeit abrechnen (KugelAudio).
+    ttsAudioSeconds: { type: Number },
     // LLM-/STT-Mengen (0.10.0) — Grundlage der Einkaufsrechnung auf dem native-Pfad.
     // Beim gebündelten Voice-Agent bleiben sie leer: dort denkt der Anbieter selbst.
     llmModel: { type: String },

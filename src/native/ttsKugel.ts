@@ -28,8 +28,9 @@
  *    keine `segment`-Events; die Uhr zählt wie bei Aura über die Sprechrate und kalibriert sich
  *    am `final` des ersten ungestörten Turns.
  *  - Abgerechnet wird erzeugte Audiozeit (session_closed.usage: 1,39 ct für 15,9 s, also
- *    0,0525 €/min), nicht Zeichen. `usage()` meldet wie alle Adapter die gesendeten Zeichen; die
- *    Zahlen des Anbieters landen beim Schließen im Log. Abgebrochene Turns melden keine usage.
+ *    0,0525 €/min), nicht Zeichen. `usage()` meldet wie alle Adapter die gesendeten Zeichen und
+ *    dazu die gemeldete Audiozeit (`metrics.ttsAudioSeconds`, 0.19.5); dieselbe Zahl steht beim
+ *    Schließen im Log. Abgebrochene Turns melden keine usage.
  */
 import { EventEmitter } from "node:events";
 
@@ -354,7 +355,24 @@ export class KugelTtsStream extends EventEmitter {
   }
 
   usage(): TtsUsage {
-    return { provider: "kugelaudio", model: this.opts.modelId, characters: this.charactersSent };
+    // Die Audiozeit ist die Abrechnungsbasis (0.19.5). Sie geht in die Metriken des Anrufs,
+    // auch als 0, wenn kein Turn vollständig gesprochen wurde: KugelAudio rechnet nach Zeit ab,
+    // ein solches Gespräch soll das Feld also tragen, statt wie ein anderer Anbieter auszusehen.
+    return {
+      provider: "kugelaudio",
+      model: this.opts.modelId,
+      characters: this.charactersSent,
+      audioSeconds: this.billedAudioSeconds(),
+    };
+  }
+
+  /**
+   * Abgerechnete Audiozeit auf zwei Nachkommastellen — die eine Quelle für usage() und die
+   * Protokollzeile in close(). Der Teardown liest usage() im selben Tick, in dem er close()
+   * aufruft; Metrik und Log zeigen damit dieselbe Zahl.
+   */
+  private billedAudioSeconds(): number {
+    return Math.round(this.billed.audioSeconds * 100) / 100;
   }
 
   close(): void {
@@ -365,7 +383,7 @@ export class KugelTtsStream extends EventEmitter {
       this.log.info("KugelAudio-Verbrauch laut Anbieter", {
         characters: this.charactersSent,
         turns: this.billed.turns,
-        audioSeconds: Math.round(this.billed.audioSeconds * 100) / 100,
+        audioSeconds: this.billedAudioSeconds(),
         costCents: Math.round(this.billed.costCents * 100) / 100,
         ...(this.billed.costUnavailable ? { costUnavailable: this.billed.costUnavailable } : {}),
         ...(this.droppedFrames ? { droppedFrames: this.droppedFrames } : {}),

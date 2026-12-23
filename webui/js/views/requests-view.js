@@ -497,7 +497,15 @@ function metricBadges(r) {
     });
   }
   if (m.ttsCharacters > 0) {
-    out.push({ t: `TTS ${fmtInt(m.ttsCharacters)} Zeichen`, title: [m.ttsProvider, m.ttsModel].filter(Boolean).join(" · ") });
+    // Audiozeit nur bei Anbietern, die danach abrechnen und sie melden (KugelAudio, 0.19.5).
+    const audio = typeof m.ttsAudioSeconds === "number";
+    out.push({
+      t: `TTS ${fmtInt(m.ttsCharacters)} Zeichen${audio ? ` · ${fmtDuration(m.ttsAudioSeconds)} Audio` : ""}`,
+      title: [
+        [m.ttsProvider, m.ttsModel].filter(Boolean).join(" · "),
+        audio ? "Audiozeit laut Anbieter, ohne abgebrochene Sätze" : "",
+      ].filter(Boolean).join(" – "),
+    });
   }
   return out;
 }

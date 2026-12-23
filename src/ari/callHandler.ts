@@ -747,6 +747,7 @@ async function runAgentCall(
       metrics.ttsModel = usage.ttsModel;
       metrics.ttsCharacters = usage.ttsCharacters;
       if (usage.ttsCredits !== undefined) metrics.ttsCredits = usage.ttsCredits;
+      if (usage.ttsAudioSeconds !== undefined) metrics.ttsAudioSeconds = usage.ttsAudioSeconds;
     }
     // LLM-Mengen kennt nur die native Kaskade — beim gebündelten Provider denkt der
     // Anbieter selbst und meldet keine Token.

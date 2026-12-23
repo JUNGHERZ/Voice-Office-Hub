@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 
 import { kugelCanServe, kugelRestBase, kugelVoiceId, KugelTtsStream, type KugelTtsOptions } from "../src/native/ttsKugel.js";
+import type { Logger } from "../src/util/logger.js";
 import { waitFor } from "./helpers/fakes.js";
 
 const PORT = 18102;
@@ -201,8 +202,57 @@ test("KugelTtsStream: usage() zählt gesendete Zeichen", async () => {
   tts.sendText("Noch einer."); // 11
   await waitFor(() => srv.state.msgs.length === 3);
   const u = tts.usage();
-  assert.deepEqual(u, { provider: "kugelaudio", model: "kugel-3.5", characters: 22 });
+  // Ohne gemeldeten Turn ist die Audiozeit 0 und nicht undefined: KugelAudio rechnet nach Zeit ab.
+  assert.deepEqual(u, { provider: "kugelaudio", model: "kugel-3.5", characters: 22, audioSeconds: 0 });
   tts.close();
+  await srv.close();
+});
+
+/** Ersetzt den Logger des Adapters durch einen Spion; die Teststufe `error` verschluckt Info-Zeilen. */
+function spyLog(tts: KugelTtsStream): Array<{ msg: string; meta?: Record<string, unknown> }> {
+  const lines: Array<{ msg: string; meta?: Record<string, unknown> }> = [];
+  const push = (msg: string, meta?: Record<string, unknown>) => {
+    lines.push({ msg, meta });
+  };
+  const spy: Logger = { debug: push, info: push, warn: push, error: push, child: () => spy };
+  (tts as unknown as { log: Logger }).log = spy;
+  return lines;
+}
+
+// 7b ─ Audiozeit (0.19.5): usage() summiert die gemeldeten Sekunden, auch eine Meldung, die erst
+//      in der Quarantäne eines Barge-ins eintrifft (der Turn war fertig, abgerechnet ist er).
+//      Metrik und Protokollzeile beim Schließen zeigen dieselbe gerundete Zahl.
+test("KugelTtsStream: usage() meldet die abgerechnete Audiozeit, gleich der Protokollzeile", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-7b");
+  const lines = spyLog(tts);
+  await tts.start();
+
+  tts.sendText("Erster Satz.");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
+  srv.send({ final: true });
+  srv.send({ session_closed: true, usage: { audio_seconds: 1.234, cost_cents: 0.11 } });
+  await waitFor(() => tts.usage().audioSeconds === 1.23);
+
+  // Zweiter Turn: fertig erzeugt, aber der Anrufer fällt ins Wort, bevor `final` hier ankommt.
+  tts.sendText("Zweiter Satz.");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 5);
+  tts.clear();
+  await waitFor(() => srv.state.msgs.some((m) => m.cancel === true));
+  srv.send({ final: true }); // gehört zum abgebrochenen Turn → kein Turn-Ende
+  srv.send({ session_closed: true, usage: { audio_seconds: 0.5, cost_cents: 0.04 } });
+  srv.send({ interrupted: true });
+  await waitFor(() => tts.usage().audioSeconds === 1.73);
+
+  const u = tts.usage();
+  tts.close();
+  const line = lines.find((l) => l.msg === "KugelAudio-Verbrauch laut Anbieter");
+  assert.ok(line, "Protokollzeile beim Schließen");
+  assert.equal(line.meta?.audioSeconds, u.audioSeconds, "Metrik = Protokollzeile");
+  assert.equal(line.meta?.turns, 2);
+  assert.equal(u.audioSeconds, 1.73, "1,234 + 0,5 auf zwei Stellen");
   await srv.close();
 });
 

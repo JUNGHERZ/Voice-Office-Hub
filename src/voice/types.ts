@@ -77,6 +77,11 @@ export interface VoiceSessionUsage {
   ttsCharacters?: number;
   ttsCredits?: number;
   /**
+   * Vom TTS-Anbieter abgerechnete Audiozeit in Sekunden (0.19.5) — nur bei Anbietern, die
+   * nach Zeit abrechnen und sie melden (heute KugelAudio), sonst undefined.
+   */
+  ttsAudioSeconds?: number;
+  /**
    * LLM-Mengen der Session (0.10.0) — nur auf dem `native`-Pfad. Beim gebündelten
    * Voice-Agent denkt der Anbieter selbst und meldet keine Token; die Felder bleiben dort
    * leer, und die Abrechnungsbasis ist dort ohnehin die Gesprächsdauer.

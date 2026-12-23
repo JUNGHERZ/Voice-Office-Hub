@@ -147,6 +147,12 @@ export interface CallMetrics {
   /** Nur ElevenLabs (Credit-Modell): Zeichen × Modell-Multiplikator (Flash/Turbo 0,5). */
   ttsCredits?: number;
   /**
+   * Nur Anbieter mit Abrechnung nach Audiozeit, die sie melden (heute KugelAudio, 0.19.5):
+   * Summe der gemeldeten Sekunden, gleich der Protokollzeile „KugelAudio-Verbrauch laut
+   * Anbieter". Abgebrochene Turns meldet der Anbieter nicht — mit Barge-ins eine Untergrenze.
+   */
+  ttsAudioSeconds?: number;
+  /**
    * LLM-Verbrauch (nur native — der gebündelte Voice-Agent meldet keine Token). Mengen,
    * keine Beträge: Preise sind vertragsabhängig und gehören nicht in eine Appliance.
    * `llmModel` ist das tatsächlich benutzte Modell, nicht das Feld am Agenten.
