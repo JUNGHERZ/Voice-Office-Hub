@@ -6,7 +6,13 @@ import { test } from "node:test";
 
 import { config } from "../src/config.js";
 import { createTurnGate, type TurnGate } from "../src/duplex/controller.js";
-import { CALLEE_FIRST_SPEECH_CAP_MS, CALLEE_FIRST_WAIT_MS, NativeSession } from "../src/native/nativeSession.js";
+import {
+  CALLEE_FIRST_SPEECH_CAP_MS,
+  CALLEE_FIRST_WAIT_MS,
+  COLLISION_PAUSE_MAX_MS,
+  COLLISION_PAUSE_MIN_MS,
+  NativeSession,
+} from "../src/native/nativeSession.js";
 import type { ChatStreamRequest } from "../src/native/llmStream.js";
 import type { LlmStreamResult, ChatMessage } from "../src/native/types.js";
 import type { FunctionDefinition } from "../src/voice/types.js";
@@ -120,6 +126,8 @@ function makeSession(
     firstSpeaker?: "agent" | "callee";
     /** Ausgehender Anruf (0.20.1): Die Begrüßung muss ankommen. */
     outbound?: boolean;
+    /** Zufall der Kollisionsbremse (0.20.3), sonst Math.random. */
+    random?: () => number;
   } = {},
 ) {
   const stt = new FakeStt();
@@ -151,6 +159,7 @@ function makeSession(
           entry.cancelled = true;
         };
       },
+      ...(opts.random ? { random: opts.random } : {}),
     },
     opts.localizer,
     opts.pendingPlayoutMs,
@@ -2083,5 +2092,188 @@ test("Ausgehend: eine eingespielte Ansage hebt die ausstehende Wiederholung auf"
   s.stt.turn("Ja, wer ist da?");
   await waitFor(() => s.llmCalls.length === 1);
   assert.equal(s.tts.texts.filter((t) => t === FAST_GREETING).length, 1);
+  s.session.close();
+});
+
+// ── Kollisionsbremse (0.20.3) ────────────────────────────────────────────────
+// Am 23.12.2026 auf Dev: Ein KI-Assistent nahm einen ausgehenden Anruf an. Beide brachen ab,
+// sobald der andere sprach, und setzten gleich wieder an. Der Assistent rund 0,8 s nach seinem
+// Satzende, der Agent nach 0,13 bis 0,5 s. Sechs Kollisionen in vierzehn Sekunden, bis die
+// Begrüßung durchkam.
+
+const MONA = "Guten Tag, hier spricht Mona. Was kann ich für Sie tun?";
+const pauseMs = (random: number) =>
+  Math.round(COLLISION_PAUSE_MIN_MS + random * (COLLISION_PAUSE_MAX_MS - COLLISION_PAUSE_MIN_MS));
+
+test("Kollisionsbremse: der Dev-Anruf nachgestellt — nach zwei Kollisionen hat die Gegenseite Vortritt", async () => {
+  let unplayed = 0;
+  const s = makeSession([reply(FAST_GREETING)], FAST_GREETING, {
+    outbound: true,
+    pendingPlayoutMs: () => unplayed,
+    random: () => 0.5,
+  });
+  await s.session.start();
+  // Kollision 1: Die Gegenseite meldet sich mit dem Abheben, von der Begrüßung erklang nichts.
+  emitMs(s.tts, 300);
+  unplayed = 300;
+  s.stt.speech();
+  unplayed = 0;
+  s.stt.turn("Guten Tag, hier spricht Mona.");
+  await settle();
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING], "die Wiederholung aus 0.20.1 läuft ungebremst");
+
+  // Kollision 2: Auch die Wiederholung wird nach „Hey du…“ überfahren.
+  emitMs(s.tts, 600);
+  unplayed = 240;
+  s.stt.speech();
+  unplayed = 0;
+  s.stt.turn("Guten Tag.");
+  await settle();
+  assert.equal(s.llmCalls.length, 0, "keine sofortige Antwort");
+  const pause = s.timers.at(-1)!;
+  assert.equal(pause.ms, pauseMs(0.5));
+  assert.ok(pause.ms >= COLLISION_PAUSE_MIN_MS && pause.ms <= COLLISION_PAUSE_MAX_MS);
+  assert.equal(transcriptLines(s.events).at(-1), "user:Guten Tag.", "das Gesagte steht sofort im Transkript");
+
+  // Die Gegenseite setzt in der Pause neu an: Sie hat den Vortritt und redet aus.
+  s.stt.speech();
+  assert.equal(pause.cancelled, true);
+  s.stt.turn(MONA);
+  await settle();
+  assert.equal(s.llmCalls.length, 0);
+  fireTimer(s.timers);
+  await waitFor(() => s.llmCalls.length === 1);
+  const users = s.llmCalls[0]!.messages.filter((m) => m.role === "user").map((m) => m.content);
+  assert.deepEqual(users.slice(-2), ["Guten Tag.", MONA], "beides steht im Verlauf, beantwortet wird einmal");
+  await waitFor(() => s.tts.texts.slice(2).join(" ") === FAST_GREETING); // in Sätzen gesprochen
+  s.session.close();
+});
+
+/** Session nach zwei Kollisionen: Begrüßung und erste Antwort, je nach 200–300 ms überfahren. */
+async function brakedSession(script: LlmHandler[], random = 0) {
+  let unplayed = 0;
+  const s = makeSession([reply("Hey du, ich bin Fred."), ...script], "Hallo, hier ist Fred.", {
+    pendingPlayoutMs: () => unplayed,
+    random: () => random,
+  });
+  await s.session.start();
+  emitMs(s.tts, 400);
+  unplayed = 200;
+  s.stt.speech(); // Kollision 1 (eingehend: keine Wiederholung der Begrüßung)
+  unplayed = 0;
+  s.stt.turn("Guten Tag.");
+  await waitFor(() => s.tts.texts.length === 2); // eine Kollision bremst nicht: sofort geantwortet
+  await settle();
+  assert.equal(s.timers.length, 0);
+  emitMs(s.tts, 400);
+  unplayed = 100;
+  s.stt.speech(); // Kollision 2
+  unplayed = 0;
+  return { s, setUnplayed: (ms: number) => (unplayed = ms) };
+}
+
+test("Kollisionsbremse: gilt in beiden Richtungen, die Pause liegt vor dem Modellaufruf", async () => {
+  const { s } = await brakedSession([reply("Ich bin Fred, der Weiterleitungs-Assistent.")]);
+  s.stt.turn("Hallo?");
+  await settle();
+  assert.equal(s.llmCalls.length, 1, "nur die erste Antwort");
+  assert.equal(s.timers.at(-1)!.ms, COLLISION_PAUSE_MIN_MS);
+  fireTimer(s.timers);
+  await waitFor(() => s.llmCalls.length === 2);
+  s.session.close();
+});
+
+test("Kollisionsbremse: ein ganz gehörter Beitrag löst sie — danach antwortet der Agent wieder sofort", async () => {
+  const { s } = await brakedSession([reply("Ich bin Fred."), reply("Gern.")]);
+  s.stt.turn("Hallo?");
+  fireTimer(s.timers);
+  await waitFor(() => s.tts.texts.length === 3);
+  await settle();
+  emitMs(s.tts, 1000);
+  s.tts.emitFlushed(); // ganz erzeugt und ganz erklungen
+  s.stt.speech();
+  const timersBefore = s.timers.length;
+  s.stt.turn("Ah, verstehe.");
+  await waitFor(() => s.llmCalls.length === 3);
+  assert.equal(s.timers.length, timersBefore, "keine Pause mehr");
+  s.session.close();
+});
+
+test("Kollisionsbremse: wer nach einer Sekunde unterbricht, hat etwas gehört — das löst sie auch", async () => {
+  const { s, setUnplayed } = await brakedSession([
+    reply("Ich bin Fred und rufe wegen Ihrer Anfrage an, die heute eingegangen ist."),
+    reply("Gern."),
+  ]);
+  s.stt.turn("Hallo?");
+  fireTimer(s.timers);
+  await waitFor(() => s.tts.texts.length === 3);
+  await settle();
+  emitMs(s.tts, 1400);
+  setUnplayed(200); // 1,2 s erklungen, der Satz ist noch nicht durch
+  s.stt.speech();
+  setUnplayed(0);
+  const timersBefore = s.timers.length;
+  s.stt.turn("Moment, welche Anfrage?");
+  await waitFor(() => s.llmCalls.length === 3);
+  assert.equal(s.timers.length, timersBefore);
+  s.session.close();
+});
+
+test("Kollisionsbremse: solange sie greift, wird nicht spekuliert", () =>
+  withEagerEot(async () => {
+    const { s } = await brakedSession([reply("Ich bin Fred.")]);
+    s.stt.eager("Hallo, wer");
+    await settle();
+    assert.equal(s.llmCalls.length, 1, "keine Spekulation auf das vorläufige Turn-Ende");
+    s.stt.turn("Hallo, wer ist da?");
+    await settle();
+    assert.equal(s.llmCalls.length, 1, "auch das bestätigte Turn-Ende wartet die Pause ab");
+    fireTimer(s.timers);
+    await waitFor(() => s.llmCalls.length === 2);
+    s.session.close();
+  }));
+
+test("Kollisionsbremse: endet der Turn nach einer unterbrochenen Pause ohne Text, wird die Antwort nachgeholt", async () => {
+  const { s } = await brakedSession([reply("Ich bin Fred.")]);
+  s.stt.turn("Hallo?");
+  await settle();
+  const first = s.timers.at(-1)!;
+  s.stt.speech(); // Rauschen in der Pause
+  s.stt.turn("");
+  await settle();
+  assert.equal(first.cancelled, true);
+  assert.notEqual(s.timers.at(-1), first, "neue Pause");
+  fireTimer(s.timers, s.timers.indexOf(first)); // die alte Pause ist verfallen
+  await settle();
+  assert.equal(s.llmCalls.length, 1, "der aufgehobene Timer antwortet nicht");
+  fireTimer(s.timers);
+  await waitFor(() => s.llmCalls.length === 2);
+  s.session.close();
+});
+
+test("Kollisionsbremse: eine eingespielte Ansage ersetzt die zurückgehaltene Antwort", async () => {
+  const { s } = await brakedSession([]);
+  s.stt.turn("Hallo?");
+  await settle();
+  const pause = s.timers.at(-1)!;
+  s.session.injectMessage("Sind Sie noch da?");
+  assert.equal(pause.cancelled, true);
+  fireTimer(s.timers, s.timers.indexOf(pause));
+  await settle();
+  assert.equal(s.llmCalls.length, 1);
+  assert.equal(s.tts.texts.at(-1), "Sind Sie noch da?");
+  s.session.close();
+});
+
+test("Kollisionsbremse: ein Abbruch, bevor ein Ton lief, zählt nicht", async () => {
+  const s = makeSession([reply("Gern."), reply("Natürlich.")], "Hallo!", { pendingPlayoutMs: () => 0 });
+  await s.session.start();
+  s.stt.speech(); // Begrüßung ohne Audio abgebrochen
+  s.stt.turn("Ich hätte eine Frage.");
+  await waitFor(() => s.llmCalls.length === 1);
+  s.stt.speech(); // Antwort ohne Audio abgebrochen
+  s.stt.turn("Zu meiner Rechnung.");
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.equal(s.timers.length, 0, "keine Pause");
   s.session.close();
 });

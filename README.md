@@ -2,7 +2,7 @@
 
 **🇬🇧 English** · [🇩🇪 Deutsch](README.de.md)
 
-[![Version](https://img.shields.io/badge/version-0.20.2-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.20.2-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.20.3-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.20.3-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Part of the **"*-Office-Hub"** product family
 > (sister project: Message-Office-Hub for chat/email/WhatsApp/SMS).
@@ -13,7 +13,7 @@
 
 - 📞 **Telephony AI agent** — answers calls over SIP and holds a natural voice conversation
 - 🔌 **Provider-neutral engine** — voice platforms dock behind one interface: Deepgram Voice Agent or the **built-in native pipeline** per agent; ElevenLabs S2S, OpenAI Realtime and xAI Grok are prepared seams
-- ⚡ **Native cascade (own orchestration)** — Flux STT → streaming LLM → streaming TTS with sentence overlap and two-layer barge-in cancellation; noticeably snappier turns and roughly a third of the bundled agent's media cost
+- ⚡ **Native cascade (own orchestration)** — Flux STT → streaming LLM → streaming TTS with sentence overlap, two-layer barge-in cancellation and a collision brake that lets the other side go first when both keep cutting each other off (e.g. another voice assistant); noticeably snappier turns and roughly a third of the bundled agent's media cost
 - 🧪 **Duplex turn-taking — experimental** — an opt-in third path (`voiceProvider: duplex`) that lets a conversation controller hold back a reported end-of-turn when the sentence still sounds unfinished, instead of answering a fragment. The rule was derived from a measured call, not guessed: Flux ends most turns on its silence timeout, so terminal punctuation — not the end-of-turn confidence — is what separates "finished" from "paused". Off unless an agent selects it; everything else keeps the proven behaviour
 - 🇩🇪 **Multilingual** — German-language conversation out of the box (nova-3/Flux + Aura-2, STT model selectable per agent)
 - 🗣️ **TTS voices** — Deepgram Aura-2, **Azure Neural**, **KugelAudio** (Berlin-based, EU processing by default, ~100 ms to first audio in live calls, reads numbers and dates reliably), **Mistral Voxtral** (EU processing, ~7× cheaper than ElevenLabs, voice cloning from ~3 s of reference audio) or **ElevenLabs** per agent — picked from a server-side catalogue that also carries the GDPR classification. API keys stay in the server env, never in the database

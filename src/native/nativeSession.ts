@@ -64,6 +64,8 @@ export interface NativeSessionDeps {
   streamLlm: typeof streamChatCompletion;
   /** One-shot Timer für den Filler (injizierbar: Fake-Clock statt Wall-Clock); gibt Canceler zurück. */
   setTimer: (fn: () => void, ms: number) => () => void;
+  /** Zufall für die Pause der Kollisionsbremse (0.20.3), Werte in [0, 1). Tests setzen ihn fest. */
+  random: () => number;
 }
 
 /** Minimaler Localizer-Vertrag für den Filler (CallLocalizer erfüllt ihn strukturell; Tests: Fake). */
@@ -80,6 +82,7 @@ const defaultDeps: NativeSessionDeps = {
     h.unref?.(); // ein vergessener Filler-Timer darf die Test-Suite/Event-Loop nie aufhalten
     return () => clearTimeout(h);
   },
+  random: Math.random,
 };
 
 interface ToolRound {
@@ -125,6 +128,30 @@ export const CALLEE_FIRST_SPEECH_CAP_MS = 8000;
  * anruft — ihm die Begrüßung noch einmal vorzusprechen, klänge nach Automat.
  */
 export const GREETING_HEARD_SHARE = 0.6;
+
+/**
+ * Kollisionsbremse (0.20.3): Beginnt die Gegenseite zu sprechen, bevor von einem Beitrag des
+ * Agenten so viel erklungen ist, zählt das als Kollision. Beide haben fast gleichzeitig
+ * angesetzt, keiner hat den anderen gehört. Eine Sekunde ist kaum ein Wort und keine Aussage.
+ * Wer nach einer Sekunde unterbricht, hat etwas gehört, und das ist ein gewöhnlicher Barge-in.
+ */
+export const COLLISION_HEARD_MS = 1000;
+/**
+ * Ab so vielen Kollisionen in Folge bremst der Agent. Eine einzelne ist Alltag: Die Gegenseite
+ * sagt gleichzeitig „Hallo?“, danach läuft das Gespräch. Zwei in Folge sind ein Muster.
+ */
+export const COLLISION_STREAK = 2;
+/**
+ * Zufallspause der Bremse nach dem Turn-Ende der Gegenseite, bevor der Agent seine Antwort
+ * überhaupt beginnt. Dazu kommt die Antwortzeit des Modells, denn gebremst wird auch nicht
+ * spekuliert. Im Dev-Test vom 23.12.2026 setzte ein KI-Assistent jeweils rund 0,8 s nach
+ * seinem eigenen Satzende neu an, der Agent nach 0,13 bis 0,5 s, und beide brachen sich
+ * sechsmal ab. Mit der Pause fällt der Neuansatz der Gegenseite in die Wartezeit, und der
+ * Agent lässt ihr den Vortritt. Zufällig, damit zwei gleich gebaute Agenten nicht im Takt
+ * weiter kollidieren.
+ */
+export const COLLISION_PAUSE_MIN_MS = 300;
+export const COLLISION_PAUSE_MAX_MS = 800;
 
 /** Vergleich Eager- vs. Final-Transkript: Interpunktion/Großschreibung egal, Wortlaut zählt. */
 function sameUtterance(a: string, b: string): boolean {
@@ -208,6 +235,23 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
   private greetingRepeatPending = false;
   /** Höchstens eine Wiederholung je Anruf — sonst kippt ein Dauerredner sie in eine Schleife. */
   private greetingRepeated = false;
+
+  // Kollisionsbremse (0.20.3), für beide Richtungen.
+  /** Beiträge in Folge, denen die Gegenseite ins Wort fiel, ehe COLLISION_HEARD_MS erklangen. */
+  private collisionStreak = 0;
+  /**
+   * Ist die laufende Sprecheinheit schon bewertet? Ein Beitrag zählt höchstens einmal — spricht
+   * die Gegenseite danach mehrmals, ohne dass der Agent etwas sagt, bleibt es eine Kollision.
+   */
+  private unitJudged = false;
+  /** Wartende Antwort der Bremse; ein Turn-Anfang der Gegenseite hebt sie auf. */
+  private cancelBrakeTimer?: () => void;
+  /**
+   * Die Gegenseite hat ausgeredet, die Antwort darauf steht noch aus: Die Bremse hat sie
+   * zurückgestellt, und die Gegenseite sprach in die Pause. Endet ihr nächster Turn ohne Text
+   * (Rauschen), wird die Antwort trotzdem nachgeholt — sonst bliebe die Leitung stumm.
+   */
+  private answerOwed = false;
 
   // Gesprächsführung (0.13.0) — nur wirksam, wenn ein turnGate injiziert wurde.
   /** Konfidenz des letzten Flux-Update MIT Text; beim EndOfTurn liefert Flux keine. */
@@ -404,6 +448,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     // Ebenso eine ausstehende Wiederholung der Begrüßung (0.20.1): Nach der Ansage geht
     // das Gespräch normal weiter, eine nachgeschobene Begrüßung passte nicht mehr.
     this.greetingRepeatPending = false;
+    // Und eine Antwort, die die Kollisionsbremse zurückhält (0.20.3): Die Ansage ersetzt sie.
+    this.dropBrakeAnswer();
     // Kanned-Ansage (z. B. Transfer-Fehlschlag): laufenden Turn verwerfen, Zeile sprechen.
     // Die danach eintreffende (stale) Tool-Response landet nur in der Historie — keine
     // automatische LLM-Fortsetzung, kein Doppel-Sprechen.
@@ -425,6 +471,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.cancelCalleeTimer?.();
     this.cancelCalleeTimer = undefined;
     this.heldText = undefined;
+    this.dropBrakeAnswer();
     this.cancelActiveTurn();
     this.stt.close();
     this.tts.close();
@@ -517,6 +564,16 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Ausgehend (0.20.1): Kam die Begrüßung an? Ebenfalls VOR dem Abbruch lesen — er
       // verwirft, was die Sprechuhr über die laufende Einheit weiß.
       const greetingCut = this.greetingCutShort(unplayed);
+      // Kollision oder angekommen (0.20.3)? Aus demselben Grund vor dem Abbruch.
+      this.judgeUnit(unplayed);
+      // Hält die Bremse gerade eine Antwort zurück, hat die Gegenseite jetzt den Vortritt.
+      if (this.cancelBrakeTimer) {
+        this.cancelBrakeTimer();
+        this.cancelBrakeTimer = undefined;
+        this.log.info("Kollisionsbremse: Gegenseite spricht in die Pause — Antwort wartet");
+      }
+      // Lief die gebremste Antwort schon, aber noch ohne einen Ton, bleibt sie geschuldet.
+      if (this.braking && this.responding && this.clock.emittedMs() <= 0) this.answerOwed = true;
       // Barge-in-Kette: callHandler flusht die Media-Queue; wir verwerfen LLM/TTS.
       this.emit("userStartedSpeaking");
       this.cancelActiveTurn(unplayed);
@@ -570,6 +627,15 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         }
         ready = gated;
       }
+      if (this.braking) {
+        // Kollisionsbremse (0.20.3): Was die Gegenseite sagte, steht sofort im Verlauf, die
+        // Antwort beginnt erst nach einer Zufallspause. Spricht die Gegenseite hinein, hat
+        // sie den Vortritt. Eine Spekulation gibt es dabei nicht (eagerTurnEnded).
+        if (spec) this.abortSpeculation(spec);
+        if (ready) this.recordUserTurn(ready);
+        if (ready || this.answerOwed) this.holdBrakeAnswer();
+        return;
+      }
       if (spec && spec.gen === this.generation && ready && sameUtterance(spec.transcript, ready)) {
         this.eagerOutcome = "hit";
         // Spekulation bestätigt: Historie/Transkript nachziehen, TTS-Gate öffnen —
@@ -589,8 +655,17 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     });
     this.stt.on("eagerTurnEnded", (transcript: string) => {
       // Vor der Begrüßung gibt es nichts zu spekulieren (0.20.0) — auch nicht vor ihrer
-      // Wiederholung (0.20.1): Auf das Turn-Ende folgt die Begrüßung, keine Antwort.
-      if (this.closed || !this.eagerEnabled || this.awaitingCallee || this.greetingRepeatPending) return;
+      // Wiederholung (0.20.1): Auf das Turn-Ende folgt die Begrüßung, keine Antwort. Ebenso
+      // wenig, solange die Kollisionsbremse greift (0.20.3): Die Antwort wartet ohnehin.
+      if (
+        this.closed ||
+        !this.eagerEnabled ||
+        this.awaitingCallee ||
+        this.greetingRepeatPending ||
+        this.braking
+      ) {
+        return;
+      }
       const text = transcript.trim();
       if (!text) return;
       const prev = this.speculation;
@@ -716,13 +791,81 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   /** Nutzerturn übernehmen und den Assistententurn starten. */
   private beginUserTurn(text: string): void {
+    this.recordUserTurn(text);
+    this.answerOwed = false;
+    void this.runAssistantTurn(this.generation);
+  }
+
+  /** Nutzerturn in Verlauf und Transkript. */
+  private recordUserTurn(text: string): void {
     this.history.addUser(text);
     this.emit("conversationText", {
       role: "user",
       content: text,
       ...this.independentLanguage(),
     });
-    void this.runAssistantTurn(this.generation);
+  }
+
+  // ── Kollisionsbremse (0.20.3) ───────────────────────────────────────────────
+
+  /** Greift die Bremse? Erst ab COLLISION_STREAK Kollisionen in Folge. */
+  private get braking(): boolean {
+    return this.collisionStreak >= COLLISION_STREAK;
+  }
+
+  /**
+   * Beim Turn-Anfang der Gegenseite: Kam der laufende Beitrag an, oder war es eine Kollision?
+   * Bewertet wird nur ein Beitrag, von dem schon Audio ausging. Fällt die Gegenseite ins Wort,
+   * bevor ein Ton lief, hat sie nichts überfahren, und die Antwort wird ohnehin verworfen.
+   * Angekommen ist ein Beitrag, der ganz erklang, oder einer, von dem COLLISION_HEARD_MS
+   * erklangen. Beides löst die Bremse.
+   */
+  private judgeUnit(unplayedMs: number): void {
+    const emitted = this.clock.emittedMs();
+    if (this.unitJudged || emitted <= 0 || this.closed) return;
+    this.unitJudged = true;
+    const playedMs = Math.max(0, emitted - unplayedMs);
+    const heard = !this.responding && this.clock.spokenAt(playedMs).complete;
+    if (!heard && playedMs < COLLISION_HEARD_MS) {
+      this.collisionStreak += 1;
+      if (this.collisionStreak === COLLISION_STREAK) {
+        this.log.info("Kollisionsbremse greift", {
+          streak: this.collisionStreak,
+          playedMs: Math.round(playedMs),
+        });
+      }
+      return;
+    }
+    if (this.braking) this.log.info("Kollisionsbremse gelöst", { playedMs: Math.round(playedMs) });
+    this.collisionStreak = 0;
+  }
+
+  /**
+   * Antwort nach einer Zufallspause beginnen. Die Pause läuft ab dem Turn-Ende der Gegenseite,
+   * das Modell startet erst danach. Ein Turn-Anfang der Gegenseite hebt sie auf (speechStarted),
+   * die Antwort bleibt dann geschuldet, bis die Gegenseite ausgeredet hat.
+   */
+  private holdBrakeAnswer(): void {
+    this.cancelBrakeTimer?.();
+    this.answerOwed = true;
+    const gen = this.generation;
+    const ms = Math.round(
+      COLLISION_PAUSE_MIN_MS + this.deps.random() * (COLLISION_PAUSE_MAX_MS - COLLISION_PAUSE_MIN_MS),
+    );
+    this.log.info("Kollisionsbremse: Pause vor der Antwort", { ms, streak: this.collisionStreak });
+    this.cancelBrakeTimer = this.deps.setTimer(() => {
+      this.cancelBrakeTimer = undefined;
+      if (gen !== this.generation || this.closed) return;
+      this.answerOwed = false;
+      void this.runAssistantTurn(gen);
+    }, ms);
+  }
+
+  /** Eine zurückgehaltene Antwort verwerfen (Ansage, Auflegen). */
+  private dropBrakeAnswer(): void {
+    this.cancelBrakeTimer?.();
+    this.cancelBrakeTimer = undefined;
+    this.answerOwed = false;
   }
 
   /**
@@ -1017,6 +1160,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.textSinceFlush = false;
     this.scriptedUnit = false;
     this.greetingUnit = false;
+    this.unitJudged = false;
   }
 
   /**
