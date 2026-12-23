@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.20.1] – 2026-12-23
+
+### Fixed
+
+- **Ausgehend: Eine unterbrochene Begrüßung kam nicht an, und das Modell antwortete, als hätte die Gegenseite angerufen.** Zwei Fälle aus Testanrufen. Bei `firstSpeaker: "callee"` lief die Frist von 3 Sekunden Zehntelsekunden vor dem ersten Wort der Gegenseite ab, und die Begrüßung wurde verworfen, bevor ein Ton lief. Im zweiten Fall fiel ein KI-Assistent am anderen Ende der Begrüßung nach dem ersten Wort ins Wort. Beide Male antwortete danach ein freier LLM-Turn mit „Wie kann ich Ihnen helfen?“. Jetzt gilt eine Begrüßung, von der weniger als 60 % erklungen sind, als nicht angekommen: Der Agent spricht sie nach dem nächsten Turn-Ende der Gegenseite einmal ganz, ohne LLM-Turn und ohne Spekulation. Was die Gegenseite sagte, steht in Verlauf und Transkript. Höchstens eine Wiederholung je Anruf, nur mit der nativen Kaskade (`native`, `duplex`). Eingehend bleibt alles wie bisher.
+- **Ausgehend: Das Modell wusste nicht, dass es selbst angerufen hat.** Der Prompt eines Agenten ist meist für eingehende Anrufe geschrieben. Für ausgehende Gespräche hängt die Engine jetzt einen festen Lagehinweis an, für alle Provider.
+- **`POST /api/calls/:id/cancel` mit `Content-Type: application/json` und leerem Body ergab 400.** Viele Clients setzen den Header bei jeder Anfrage. Ein leerer Body gilt in der ganzen API jetzt als fehlender Body. Alles andere liest weiter Fastifys Standardparser, einschließlich des Schutzes vor `__proto__` und `constructor`. Der `/ws`-Proxy des Web-Widgets trägt nur WebSocket-Upgrades und legt keine eigenen JSON-Parser mehr an.
+
 ## [0.20.0] – 2026-12-23
 
 ### Added

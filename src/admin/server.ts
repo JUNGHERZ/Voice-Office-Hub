@@ -17,6 +17,7 @@ import { appVersion } from "../util/banner.js";
 import { logger } from "../util/logger.js";
 import { clearSession, passwordValid, requireAuth, setSession } from "./auth.js";
 import { registerCompression } from "./compress.js";
+import { acceptEmptyJsonBody } from "./jsonBody.js";
 import { agentRoutes } from "./routes/agents.js";
 import { ambienceRoutes } from "./routes/ambience.js";
 import { callRoutes } from "./routes/calls.js";
@@ -34,6 +35,8 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
   // trustProxy: hinter Traefik (Prod) stimmen sonst req.protocol (wss-URL-Ableitung)
   // und req.ip (Rate-Limits der Widget-Endpoints) nicht; lokal ohne Proxy ein No-op.
   const app = Fastify({ logger: false, bodyLimit: 2 * 1024 * 1024, trustProxy: true });
+  // Leerer Body trotz `content-type: application/json` gilt als fehlender Body (0.20.1).
+  acceptEmptyJsonBody(app);
 
   await app.register(cookie, { secret: config.admin.sessionSecret });
   // Feste Dateien mit Brotli oder gzip (0.19.3). Vor Swagger und allen Mounts: Ein Haken gilt nur
@@ -133,6 +136,10 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
       prefix: "/ws",
       rewritePrefix: "/ws",
       websocket: true,
+      // Nur WebSocket-Upgrades, keine HTTP-Nutzlast (0.20.1): Ohne diese Angabe legt der
+      // Proxy eigene Parser für application/json an. Die kollidieren mit acceptEmptyJsonBody,
+      // und der Server startet nicht.
+      proxyPayloads: false,
     });
   }
 

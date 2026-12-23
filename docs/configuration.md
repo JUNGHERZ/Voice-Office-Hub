@@ -460,7 +460,7 @@ Content-Type: application/json
 - `400 { error: "invalid_order", message, fields: [{ field, reason }] }` — abgelehnt, mit **allen** Fehlern auf einmal. **Unbekannte Felder werden abgelehnt**, oben (`priority`) wie im Overlay (`overlay.greating`): Ein Tippfehler soll nicht mit dem gespeicherten Text anrufen. Werte werden nicht umgewandelt (`"20"` ist keine Zahl). Gründe sind Kennungen wie `unknown`, `required`, `type`, `enum`, `range`, `length`, `format`, `prefix_not_allowed`, `blocked_range`, `own_number`, `not_allowed`, `unavailable`, `not_found`, `disabled`, `passthrough`, `unsupported`, `disabled_for_agent`, `past` und `too_far`, im Overlay dieselben wie bei der Feldprüfung des Overlay-Hooks — nie der Wert selbst.
 - `403 outbound_disabled` — `OUTBOUND_ENABLED` ist aus.
 
-**Status und Abbruch:** `GET /api/calls/:id` liefert Status, Zeitpunkte (`createdAt`, `startedAt`, `ringingAt`, `answeredAt`, `endedAt`), `durationSec`, `ringSec` und `endedReason`. `POST /api/calls/:id/cancel` bricht ab: Wartend wird nicht gewählt, klingelnd endet das Klingeln, im Gespräch legt die Engine auf (`endedReason: "cancelled"`). Ein beendeter Auftrag liefert `409 already_ended`, eine unbekannte ID `404 not_found`.
+**Status und Abbruch:** `GET /api/calls/:id` liefert Status, Zeitpunkte (`createdAt`, `startedAt`, `ringingAt`, `answeredAt`, `endedAt`), `durationSec`, `ringSec` und `endedReason`. `POST /api/calls/:id/cancel` bricht ab: Wartend wird nicht gewählt, klingelnd endet das Klingeln, im Gespräch legt die Engine auf (`endedReason: "cancelled"`). Ein beendeter Auftrag liefert `409 already_ended`, eine unbekannte ID `404 not_found`. Der Abbruch braucht keinen Body. Seit 0.20.1 ist auch ein leerer Body mit `Content-Type: application/json` erlaubt, das gilt für die ganze API.
 
 **Ablauf:** `queued` → `preparing` → `in_progress` → `completed` oder `failed`.
 
@@ -468,6 +468,12 @@ Content-Type: application/json
 2. **Vorbereitung vor dem Klingeln:** Der Auftrag wird noch einmal geprüft (der Agent kann inzwischen geändert sein), dann entstehen Begrüßung und Werkzeuge. Nach dem Abheben wäre jede Wartezeit Stille. Scheitert etwas, wird nicht gewählt (`preparation_failed`). Ein nicht erreichbarer MCP-Server zählt dazu. Einzige Ausnahme: Misslingt nur die erzeugte Begrüßung (`greetingPrompt`) und das Overlay setzt `greeting`, gilt dieser Text. Der gespeicherte Text des Agenten ist dafür kein Ersatz, er kann für eingehende Anrufe geschrieben sein.
 3. **Wählen:** `in_progress` und `startedAt` stehen in der Datenbank, bevor es klingelt — ein Absturz danach endet als `engine_restart`, nie als zweites Klingeln. Nicht angenommen endet mit `no_answer`, `busy`, `rejected` oder `unreachable` (aus dem Q.850-Code des Trunks).
 4. **Gespräch:** wie eingehend, mit drei Unterschieden: kein Rufton und kein Abheben durch die Engine, die Gesprächsdauer zählt ab der Annahme, und legt die Gegenseite auf, ist der Grund `callee`.
+
+**Das Gespräch kennt seine Richtung (seit 0.20.1):**
+
+- **Lagehinweis im Prompt:** Für ausgehende Gespräche hängt die Engine einen festen Absatz an den Prompt des Agenten: „Lage: Dies ist ein ausgehender Anruf. Du hast angerufen, die Person hat abgehoben. Nicht sie hat dich angerufen: Wer anruft und worum es geht, erfährt sie von dir.“ Ohne ihn antwortete ein für eingehende Anrufe geschriebener Agent auf die Meldung der Gegenseite mit „Wie kann ich Ihnen helfen?“. Der Hinweis gilt für alle Provider und beschreibt nur die Lage. Was der Agent sagen soll, bleibt Sache von Prompt und Overlay.
+- **Die Begrüßung muss ankommen:** Fällt die Gegenseite der Begrüßung ins Wort, bevor 60 % davon erklungen sind, spricht der Agent sie nach ihrem Satz einmal ganz, statt frei zu antworten. Das deckt auch den Fall ab, dass die Frist bei `firstSpeaker: "callee"` genau mit dem ersten Wort der Gegenseite abläuft. Was die Gegenseite sagte, steht in Verlauf und Transkript. Höchstens einmal je Anruf, nur mit der nativen Kaskade (`native`, `duplex`). Der gebündelte Provider führt seine Begrüßung selbst.
+- **Anrufbeantworter und Mailboxen erkennt die Engine nicht.** Der Agent spricht mit ihnen wie mit einer Person, auch mit einem KI-Assistenten, der stellvertretend abhebt.
 
 **Zielnummern** müssen vier Schranken passieren, in dieser Reihenfolge:
 

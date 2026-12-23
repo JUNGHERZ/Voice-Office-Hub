@@ -24,6 +24,7 @@ import { buildCallToolset, type CallToolset, type ToolContext } from "../tools/i
 import type { ResolvedAgent, ResolvedAmbience } from "../types.js";
 import { logger } from "../util/logger.js";
 import { createVoiceAgentSession } from "../voice/factory.js";
+import { withOutboundHint } from "../outbound/promptHint.js";
 import type { VoiceAgentSession } from "../voice/types.js";
 import { consumeWidgetSession } from "../db/widgetSessions.js";
 import { findAgent, defaultAgent } from "./agentResolver.js";
@@ -982,8 +983,9 @@ async function runAgentCall(
     toolset = outbound ? outbound.toolset : await deps.buildCallToolset(agent);
     const callToolset = toolset; // non-optionale Bindung für die Event-Handler unten
 
-    // Steht bereits (vor dem Answer bestimmt, siehe oben).
-    const sessionAgent = greeting.agent;
+    // Steht bereits (vor dem Answer bestimmt, siehe oben). Ausgehend (0.20.1) bekommt der
+    // Gesprächs-Prompt den Lagehinweis: Das Modell muss wissen, dass es selbst angerufen hat.
+    const sessionAgent = outbound ? withOutboundHint(greeting.agent) : greeting.agent;
     // Was tatsächlich gesprochen wird, gehört ans Gespräch — nicht nur an den Agenten:
     // Beide werden zu verschiedenen Zeitpunkten gelesen, und ein später geändertes
     // `greeting` würde sonst rückwirkend einen Satz belegen, der nie fiel.
@@ -1003,6 +1005,8 @@ async function runAgentCall(
       // Ausgehend (0.20.0): Viele melden sich zuerst mit ihrem Namen — dann hört der Agent
       // erst zu und begrüßt danach.
       ...(outbound?.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
+      // Ausgehend muss die Begrüßung ankommen — unterbrochen wird sie einmal wiederholt (0.20.1).
+      ...(outbound ? { outbound: true } : {}),
     });
 
     /**

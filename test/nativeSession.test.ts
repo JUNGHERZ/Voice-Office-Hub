@@ -118,6 +118,8 @@ function makeSession(
     turnGate?: TurnGate;
     /** Wer zuerst spricht (0.20.0, ausgehende Anrufe). */
     firstSpeaker?: "agent" | "callee";
+    /** Ausgehender Anruf (0.20.1): Die Begrüßung muss ankommen. */
+    outbound?: boolean;
   } = {},
 ) {
   const stt = new FakeStt();
@@ -155,6 +157,7 @@ function makeSession(
     true,
     opts.turnGate,
     opts.firstSpeaker,
+    opts.outbound,
   );
 
   const events: Array<[string, unknown?]> = [];
@@ -1937,5 +1940,148 @@ test("firstSpeaker agent (Vorgabe): Begrüßung sofort, wie bisher", async () =>
   await s.session.start();
   assert.deepEqual(s.tts.texts, ["Guten Tag."]);
   assert.equal(s.timers.length, 0);
+  s.session.close();
+});
+
+// ── Ausgehend: die Begrüßung muss ankommen (0.20.1) ──────────────────────────
+// Am 23.12.2026 auf Dev gefunden: Die Frist bei `firstSpeaker: "callee"` lief Zehntelsekunden
+// vor dem ersten Wort der Gegenseite ab, und ein Assistent am anderen Ende fiel der Begrüßung
+// nach „Hey…" ins Wort. Beide Male antwortete danach ein freier LLM-Turn, als hätte die
+// Gegenseite angerufen.
+
+const reply = (text: string): LlmHandler => async (_req, onDelta) => {
+  onDelta(text);
+  return { content: text, toolCalls: [] };
+};
+
+const transcriptLines = (events: Array<[string, unknown?]>) =>
+  events
+    .filter(([e]) => e === "conversationText")
+    .map(([, a]) => a as { role: string; content: string; replacesPrevious?: boolean })
+    .map((t) => `${t.role}${t.replacesPrevious ? "*" : ""}:${t.content}`);
+
+test("Ausgehend: früh unterbrochene Begrüßung wird nach dem Turn-Ende wiederholt — kein LLM-Turn", async () => {
+  let unplayed = 0;
+  const s = makeSession([reply("Worum geht es Ihnen?")], FAST_GREETING, {
+    outbound: true,
+    pendingPlayoutMs: () => unplayed,
+  });
+  await s.session.start();
+  emitMs(s.tts, 1000); // erzeugt, aber erst 400 ms erklungen
+  unplayed = 600;
+  s.stt.speech();
+  unplayed = 0;
+  s.stt.turn("Guten Tag, hier ist der Anrufassistent von Herrn Kaminski.");
+  await settle();
+
+  assert.equal(s.llmCalls.length, 0, "kein freier LLM-Turn auf die Meldung der Gegenseite");
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING], "die Begrüßung fällt noch einmal ganz");
+  const lines = transcriptLines(s.events);
+  assert.equal(lines[0], `assistant:${FAST_GREETING}`);
+  assert.match(lines[1]!, /^assistant\*:.*…$/u, "der gehörte Anfang bleibt mit Auslassung stehen");
+  assert.deepEqual(lines.slice(2), [
+    "user:Guten Tag, hier ist der Anrufassistent von Herrn Kaminski.",
+    `assistant:${FAST_GREETING}`,
+  ]);
+
+  // Danach läuft das Gespräch normal — mit beidem im Verlauf.
+  s.stt.turn("Ja, worum geht es?");
+  await waitFor(() => s.llmCalls.length === 1);
+  assert.equal(assistantHistory(s.llmCalls[0]!).at(-1), FAST_GREETING);
+  s.session.close();
+});
+
+test("Ausgehend: Frist-Rennen bei callee — Begrüßung ohne einen hörbaren Ton unterbrochen → Wiederholung", async () => {
+  const s = makeSession([], FAST_GREETING, { outbound: true, firstSpeaker: "callee", pendingPlayoutMs: () => 0 });
+  await s.session.start();
+  fireTimer(s.timers); // Frist abgelaufen: Begrüßung geht in die Synthese …
+  assert.deepEqual(s.tts.texts, [FAST_GREETING]);
+  s.stt.speech(); // … und die Gegenseite meldet sich, bevor ein Ton lief
+  s.stt.turn("Kaminski?");
+  await settle();
+  assert.equal(s.llmCalls.length, 0);
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING]);
+  assert.deepEqual(transcriptLines(s.events), [
+    `assistant:${FAST_GREETING}`,
+    "assistant*:…",
+    "user:Kaminski?",
+    `assistant:${FAST_GREETING}`,
+  ]);
+  s.session.close();
+});
+
+test("Ausgehend: höchstens eine Wiederholung — wird auch sie unterbrochen, antwortet das Modell", async () => {
+  const s = makeSession([reply("Hier ist Fred, ich rufe wegen Ihrer Anfrage an.")], FAST_GREETING, {
+    outbound: true,
+    pendingPlayoutMs: () => 0,
+  });
+  await s.session.start();
+  s.stt.speech();
+  s.stt.turn("Hallo?");
+  await settle();
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING]);
+
+  s.stt.speech(); // auch die Wiederholung kommt nicht an
+  s.stt.turn("Wer ist denn da?");
+  await waitFor(() => s.llmCalls.length === 1);
+  await settle();
+  assert.equal(s.tts.texts.filter((t) => t === FAST_GREETING).length, 2, "keine dritte Begrüßung");
+  s.session.close();
+});
+
+test("Ausgehend: fast ganz gehörte Begrüßung wird nicht wiederholt", async () => {
+  let unplayed = 0;
+  const s = makeSession([reply("Schön, dass ich Sie erreiche.")], FAST_GREETING, {
+    outbound: true,
+    pendingPlayoutMs: () => unplayed,
+  });
+  await s.session.start();
+  emitMs(s.tts, FAST_GREETING_MS);
+  s.tts.emitFlushed(); // ganz erzeugt — die Sprechrate dieser Stimme ist gemessen
+  unplayed = 400; // die letzten 0,4 s („…helfen?") liefen noch, als die Antwort kam
+  s.stt.speech();
+  unplayed = 0;
+  s.stt.turn("Ja, hallo?");
+  await waitFor(() => s.llmCalls.length === 1);
+  assert.equal(s.tts.texts.filter((t) => t === FAST_GREETING).length, 1);
+  s.session.close();
+});
+
+test("Eingehend: unterbrochene Begrüßung bleibt unterbrochen — wie bisher", async () => {
+  const s = makeSession([reply("Gern, worum geht es?")], FAST_GREETING, { pendingPlayoutMs: () => 0 });
+  await s.session.start();
+  s.stt.speech();
+  s.stt.turn("Hallo, ich habe eine Frage.");
+  await waitFor(() => s.llmCalls.length === 1);
+  assert.equal(s.tts.texts.filter((t) => t === FAST_GREETING).length, 1);
+  s.session.close();
+});
+
+test("Ausgehend: vor der Wiederholung wird nicht spekuliert", () =>
+  withEagerEot(async () => {
+    const s = makeSession([], FAST_GREETING, { outbound: true, pendingPlayoutMs: () => 0 });
+    await s.session.start();
+    s.stt.speech();
+    s.stt.eager("Guten Tag, hier ist");
+    await settle();
+    assert.equal(s.llmCalls.length, 0, "keine Spekulation auf das Turn-Ende vor der Wiederholung");
+    s.stt.turn("Guten Tag, hier ist Mona.");
+    await settle();
+    assert.equal(s.llmCalls.length, 0);
+    assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING]);
+    s.session.close();
+  }));
+
+test("Ausgehend: eine eingespielte Ansage hebt die ausstehende Wiederholung auf", async () => {
+  const s = makeSession([reply("Ich rufe wegen Ihres Termins an.")], FAST_GREETING, {
+    outbound: true,
+    pendingPlayoutMs: () => 0,
+  });
+  await s.session.start();
+  s.stt.speech();
+  s.session.injectMessage("Sind Sie noch da?");
+  s.stt.turn("Ja, wer ist da?");
+  await waitFor(() => s.llmCalls.length === 1);
+  assert.equal(s.tts.texts.filter((t) => t === FAST_GREETING).length, 1);
   s.session.close();
 });

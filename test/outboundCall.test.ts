@@ -9,6 +9,7 @@ import {
   type CallHandlerDeps,
   type OutboundRun,
 } from "../src/ari/callHandler.js";
+import { OUTBOUND_PROMPT_HINT } from "../src/outbound/promptHint.js";
 import type { ToolContext } from "../src/tools/index.js";
 import type { ResolvedAgent } from "../src/types.js";
 import {
@@ -111,13 +112,15 @@ function outboundCall(opts: { agent?: ResolvedAgent; run?: Partial<OutboundRun>;
   const agent = opts.agent ?? testAgent({ voiceProvider: "native" });
   const localizer = new FakeLocalizer();
   const sessionOpts: Array<Record<string, unknown>> = [];
+  const sessionAgents: ResolvedAgent[] = [];
   const contexts: ToolContext[] = [];
   let ended = 0;
   let recordings = 0;
   const transfers: Array<{ target: string; caller?: string }> = [];
   const deps: Partial<CallHandlerDeps> = {
     createMedia: () => media,
-    createSession: (_a, o) => {
+    createSession: (a, o) => {
+      sessionAgents.push(a);
       sessionOpts.push(o as unknown as Record<string, unknown>);
       return session;
     },
@@ -163,7 +166,7 @@ function outboundCall(opts: { agent?: ResolvedAgent; run?: Partial<OutboundRun>;
   };
   const start = () =>
     runOutboundCall(client.asAri(), channel.asAri(), agent, { callerNumber: OWN, remoteNumber: REMOTE }, run, deps);
-  return { client, channel, media, session, repo, run, sessionOpts, contexts, transfers, start, ended: () => ended, recordings: () => recordings };
+  return { client, channel, media, session, repo, run, sessionOpts, sessionAgents, contexts, transfers, start, ended: () => ended, recordings: () => recordings };
 }
 
 test("Gespräch: kein Rufton, kein answer(), kein neuer Request — die Vorbereitung gilt", async () => {
@@ -176,6 +179,19 @@ test("Gespräch: kein Rufton, kein answer(), kein neuer Request — die Vorberei
   assert.ok(s.client.bridge.channels.includes("out-1"));
   assert.equal(s.sessionOpts[0]?.firstSpeaker, undefined, "Agent spricht zuerst");
   assert.equal(s.recordings(), 0, "Aufnahme nur auf Auftrag — auch wenn der Agent sie erlaubt");
+});
+
+// 0.20.1: Das Modell muss wissen, dass es selbst angerufen hat — im Dev-Test antwortete es
+// sonst auf die Meldung der Gegenseite mit „Wie kann ich Ihnen helfen?".
+test("Gespräch: Prompt mit Lagehinweis, Session weiß, dass es ausgehend ist", async () => {
+  const agent = testAgent({ voiceProvider: "native", prompt: "Du bist Fred." });
+  const s = outboundCall({ agent });
+  await s.start();
+  const prompt = s.sessionAgents[0]!.prompt;
+  assert.ok(prompt.startsWith("Du bist Fred.\n\n"), "der eigene Prompt bleibt vorn");
+  assert.ok(prompt.endsWith(OUTBOUND_PROMPT_HINT));
+  assert.equal(agent.prompt, "Du bist Fred.", "der Agent selbst bleibt unverändert");
+  assert.equal(s.sessionOpts[0]?.outbound, true);
 });
 
 test("Gespräch: erst zuhören und Aufnahme, wenn der Auftrag es sagt", async () => {

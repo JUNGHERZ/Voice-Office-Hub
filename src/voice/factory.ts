@@ -43,6 +43,12 @@ export interface VoiceSessionOptions {
    * Annahme abgewiesen.
    */
   firstSpeaker?: "agent" | "callee";
+  /**
+   * Ausgehender Anruf (0.20.1). Die native Kaskade wiederholt dann eine Begrüßung, die
+   * unterbrochen wurde, ehe sie ankam, einmal nach dem nächsten Turn-Ende der Gegenseite.
+   * Der gebündelte Provider ignoriert die Angabe: Seine Begrüßung führt der Anbieter selbst.
+   */
+  outbound?: boolean;
 }
 
 export function createVoiceAgentSession(
@@ -80,6 +86,7 @@ export function createVoiceAgentSession(
         opts.listen ?? true,
         config.native.duplexEnabled ? createTurnGate() : undefined,
         opts.firstSpeaker ?? "agent",
+        opts.outbound ?? false,
       );
     }
     case "native":
@@ -95,6 +102,7 @@ export function createVoiceAgentSession(
         opts.listen ?? true,
         undefined,
         opts.firstSpeaker ?? "agent",
+        opts.outbound ?? false,
       );
     // Geplante Adapter — Enum im Agent-Schema erst bei Implementierung freischalten:
     case "elevenlabs":

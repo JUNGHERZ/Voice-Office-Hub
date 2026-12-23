@@ -77,3 +77,21 @@ test("GET /api/calls/:id: ungültige ID → 404 ohne Datenbank", async () => {
     assert.equal(res.json().error, "not_found");
   });
 });
+
+// 0.20.1: Clients, die `content-type: application/json` pauschal setzen, schickten den
+// Abbruch ohne Body und bekamen Fastifys 400 FST_ERR_CTP_EMPTY_JSON_BODY. Ein leerer Body
+// gilt jetzt als fehlender Body — hier sichtbar daran, dass die Auftragsprüfung antwortet.
+test("POST /api/calls: leerer Body mit content-type JSON erreicht die Prüfung", async () => {
+  await withServer(true, async (app) => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/calls",
+      headers: { ...auth, "content-type": "application/json" },
+      payload: "",
+    });
+    assert.equal(res.statusCode, 400);
+    const body = res.json() as { error: string; fields: Array<{ field: string; reason: string }> };
+    assert.equal(body.error, "invalid_order", "die eigene Prüfung, nicht der Body-Parser");
+    assert.deepEqual(body.fields, [{ field: "body", reason: "type" }]);
+  });
+});

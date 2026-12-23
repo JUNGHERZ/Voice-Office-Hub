@@ -1527,3 +1527,16 @@ test("Metriken: durchgestellte Zeit zählt nicht in sttSeconds", async () => {
   await waitFor(() => s.repo.finalized.length === 1);
   assert.equal(s.repo.metrics?.sttSeconds, 1, "nur die Zeit mit dem Assistenten");
 });
+
+// 0.20.1: Der Lagehinweis und die Wiederholung der Begrüßung gelten nur ausgehend.
+test("Eingehend: Prompt ohne Lagehinweis, Session nicht als ausgehend markiert", async () => {
+  const s = makeCall({ agent: testAgent({ prompt: "Du bist Fred." }) });
+  const seen: Array<{ prompt: string; outbound?: boolean }> = [];
+  const inner = s.deps.createSession!;
+  s.deps.createSession = ((a: ResolvedAgent, o: { outbound?: boolean }) => {
+    seen.push({ prompt: a.prompt, ...(o.outbound !== undefined ? { outbound: o.outbound } : {}) });
+    return inner(a, o as never);
+  }) as typeof s.deps.createSession;
+  await s.start();
+  assert.deepEqual(seen, [{ prompt: "Du bist Fred." }]);
+});

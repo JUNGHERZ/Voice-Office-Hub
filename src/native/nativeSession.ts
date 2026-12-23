@@ -118,6 +118,13 @@ export const CALLEE_FIRST_WAIT_MS = 3000;
  * hängen bleiben.
  */
 export const CALLEE_FIRST_SPEECH_CAP_MS = 8000;
+/**
+ * Ausgehend (0.20.1): So viel der Begrüßung muss erklungen sein, damit sie als angekommen
+ * gilt. Darunter wiederholt der Agent sie einmal ganz, sobald die Gegenseite ausgeredet hat.
+ * Nicht 100 %: Wer beim letzten „Wie kann ich helfen?“ schon antwortet, hat gehört, wer
+ * anruft — ihm die Begrüßung noch einmal vorzusprechen, klänge nach Automat.
+ */
+export const GREETING_HEARD_SHARE = 0.6;
 
 /** Vergleich Eager- vs. Final-Transkript: Interpunktion/Großschreibung egal, Wortlaut zählt. */
 function sameUtterance(a: string, b: string): boolean {
@@ -192,6 +199,15 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private awaitingCallee = false;
   private cancelCalleeTimer?: () => void;
+  /** Ist die laufende Sprecheinheit die Begrüßung? (0.20.1, nur ausgehend ausgewertet) */
+  private greetingUnit = false;
+  /**
+   * Ausgehend (0.20.1): Die Begrüßung wurde unterbrochen, ehe sie ankam. Beim nächsten
+   * Turn-Ende der Gegenseite wird sie ganz gesprochen — kein LLM-Turn, keine Spekulation.
+   */
+  private greetingRepeatPending = false;
+  /** Höchstens eine Wiederholung je Anruf — sonst kippt ein Dauerredner sie in eine Schleife. */
+  private greetingRepeated = false;
 
   // Gesprächsführung (0.13.0) — nur wirksam, wenn ein turnGate injiziert wurde.
   /** Konfidenz des letzten Flux-Update MIT Text; beim EndOfTurn liefert Flux keine. */
@@ -247,6 +263,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
      * und begrüßt nach dem ersten Turn-Ende der Gegenseite oder nach CALLEE_FIRST_WAIT_MS.
      */
     private readonly firstSpeaker: "agent" | "callee" = "agent",
+    /**
+     * Ausgehender Anruf (0.20.1): Die Begrüßung muss ankommen. Wird sie unterbrochen, ehe
+     * GREETING_HEARD_SHARE erklungen ist, spricht der Agent sie nach dem nächsten Turn-Ende
+     * der Gegenseite einmal ganz, statt frei weiterzureden. Eingehend bleibt alles wie bisher.
+     */
+    private readonly outbound: boolean = false,
   ) {
     super();
     this.deps = { ...defaultDeps, ...depsOverride };
@@ -330,6 +352,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     if (!greeting || this.closed) return;
     this.startSpeechUnit();
     this.scriptedUnit = true;
+    this.greetingUnit = true;
     this.history.addAssistant(greeting);
     this.assistantTurnRecorded = true;
     this.emit("conversationText", { role: "assistant", content: greeting });
@@ -378,6 +401,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       this.cancelCalleeTimer?.();
       this.cancelCalleeTimer = undefined;
     }
+    // Ebenso eine ausstehende Wiederholung der Begrüßung (0.20.1): Nach der Ansage geht
+    // das Gespräch normal weiter, eine nachgeschobene Begrüßung passte nicht mehr.
+    this.greetingRepeatPending = false;
     // Kanned-Ansage (z. B. Transfer-Fehlschlag): laufenden Turn verwerfen, Zeile sprechen.
     // Die danach eintreffende (stale) Tool-Response landet nur in der Historie — keine
     // automatische LLM-Fortsetzung, kein Doppel-Sprechen.
@@ -488,9 +514,13 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // callHandler, der die Media-Queue sofort leert — danach meldet pendingMs() null,
       // und die Sprechuhr hielte jeden Turn für vollständig gehört.
       const unplayed = this.pendingPlayoutMs?.() ?? 0;
+      // Ausgehend (0.20.1): Kam die Begrüßung an? Ebenfalls VOR dem Abbruch lesen — er
+      // verwirft, was die Sprechuhr über die laufende Einheit weiß.
+      const greetingCut = this.greetingCutShort(unplayed);
       // Barge-in-Kette: callHandler flusht die Media-Queue; wir verwerfen LLM/TTS.
       this.emit("userStartedSpeaking");
       this.cancelActiveTurn(unplayed);
+      if (greetingCut) this.greetingRepeatPending = true;
       // Die Gegenseite meldet sich (0.20.0): auf ihr Turn-Ende warten, aber nicht endlos.
       if (this.awaitingCallee) this.armCalleeTimer(CALLEE_FIRST_SPEECH_CAP_MS);
     });
@@ -500,15 +530,19 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         // Erstes Turn-Ende der Gegenseite (0.20.0): Was sie gesagt hat, gehört in die
         // Historie — gesprochen wird aber die Begrüßung, kein LLM-Turn. Spekulation und
         // Gesprächsführung bleiben außen vor: Ein „Müller?“ ist kein unfertiger Satz.
-        const spec = this.speculation;
-        this.speculation = undefined;
-        if (spec) this.abortSpeculation(spec);
-        const said = transcript.trim();
-        if (said) {
-          this.history.addUser(said);
-          this.emit("conversationText", { role: "user", content: said, ...this.independentLanguage() });
-        }
+        this.takeCalleeWords(transcript);
         this.finishCalleeWait("turn");
+        return;
+      }
+      if (this.greetingRepeatPending) {
+        // Die Begrüßung kam nicht an (0.20.1): Sie wird jetzt einmal ganz gesprochen. Ein
+        // freier LLM-Turn an dieser Stelle antwortete auf jemanden, der nicht weiß, wer
+        // anruft — und das Modell redete, als hätte die Gegenseite angerufen.
+        this.greetingRepeatPending = false;
+        this.greetingRepeated = true;
+        this.takeCalleeWords(transcript);
+        this.log.info("Begrüßung wird wiederholt");
+        this.speakGreeting();
         return;
       }
       const text = transcript.trim();
@@ -554,8 +588,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       this.beginUserTurn(ready);
     });
     this.stt.on("eagerTurnEnded", (transcript: string) => {
-      // Vor der Begrüßung gibt es nichts zu spekulieren (0.20.0).
-      if (this.closed || !this.eagerEnabled || this.awaitingCallee) return;
+      // Vor der Begrüßung gibt es nichts zu spekulieren (0.20.0) — auch nicht vor ihrer
+      // Wiederholung (0.20.1): Auf das Turn-Ende folgt die Begrüßung, keine Antwort.
+      if (this.closed || !this.eagerEnabled || this.awaitingCallee || this.greetingRepeatPending) return;
       const text = transcript.trim();
       if (!text) return;
       const prev = this.speculation;
@@ -981,6 +1016,42 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.flushMarks = [];
     this.textSinceFlush = false;
     this.scriptedUnit = false;
+    this.greetingUnit = false;
+  }
+
+  /**
+   * Ausgehend (0.20.1): Wurde die Begrüßung unterbrochen, ehe sie ankam? Maßstab ist die
+   * Sprechuhr — wie beim Kürzen der Historie zählt, was erklungen ist, nicht was gesendet
+   * wurde. Fiel der Anrufer ins Wort, bevor überhaupt Audio lief (die Frist bei
+   * `firstSpeaker: "callee"` lief Zehntelsekunden vor seinem ersten Wort ab), hat er gar
+   * nichts gehört. Gezählt wird am Text, wie er in die Synthese ging (nach dem Putzen).
+   */
+  private greetingCutShort(unplayedMs: number): boolean {
+    if (!this.outbound || !this.greetingUnit || this.greetingRepeated || this.closed) return false;
+    if (this.greetingRepeatPending) return false; // schon vorgemerkt (weiterer Turn-Anfang)
+    const slice = this.clock.spokenAt(this.clock.emittedMs() - unplayedMs);
+    if (slice.complete) return false;
+    const announced = this.clock.announcedChars();
+    if (announced <= 0 || slice.text.length >= announced * GREETING_HEARD_SHARE) return false;
+    this.log.info("Begrüßung unterbrochen, ehe sie ankam — Wiederholung nach dem Turn-Ende", {
+      heardChars: slice.text.length,
+      chars: announced,
+    });
+    return true;
+  }
+
+  /**
+   * Was die Gegenseite vor der Begrüßung sagte, gehört in die Historie — eine laufende
+   * Spekulation ist hinfällig, denn auf dieses Turn-Ende folgt die Begrüßung, keine Antwort.
+   */
+  private takeCalleeWords(transcript: string): void {
+    const spec = this.speculation;
+    this.speculation = undefined;
+    if (spec) this.abortSpeculation(spec);
+    const said = transcript.trim();
+    if (!said) return;
+    this.history.addUser(said);
+    this.emit("conversationText", { role: "user", content: said, ...this.independentLanguage() });
   }
 
   /**
