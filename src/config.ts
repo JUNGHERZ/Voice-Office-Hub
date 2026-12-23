@@ -290,6 +290,24 @@ export interface Config {
     /** SIP-Header für die Absender-Rufnummer: "P-Preferred-Identity" (sipgate) oder "P-Asserted-Identity". */
     clipHeader: string;
   };
+  /**
+   * Ausgehende Anrufe per Auftrag (0.20.0): `POST /api/calls` legt einen Auftrag an, die
+   * Engine wählt ihn. Aus, solange `enabled` fehlt — dann weist die API jeden Auftrag ab.
+   */
+  outbound: {
+    enabled: boolean;
+    /** Höchstens so viele ausgehende Anrufe gleichzeitig (Vorbereitung, Klingeln, Gespräch). */
+    maxConcurrent: number;
+    /**
+     * Erlaubte Ländervorwahlen, z. B. `+49,+43,+41`. Leer = nichts ist erlaubt — ein
+     * vergessener Wert darf nie heißen, dass jede Nummer der Welt wählbar ist.
+     */
+    allowedPrefixes: string[];
+    /** Klingeldauer in Sekunden, bis der Anruf als nicht angenommen gilt (Auftrag darf kürzen). */
+    ringTimeoutSec: number;
+    /** Wie oft die Engine nach neuen Aufträgen schaut (ms). */
+    pollMs: number;
+  };
   recordingPath: string;
   /**
    * Aufbewahrungs- UND Abholfrist für Aufnahmen in Tagen (0/leer = aus, heutiges Verhalten:
@@ -546,6 +564,16 @@ export const config: Config = {
     outboundCallerId: opt("OUTBOUND_CALLER_ID", ""),
     // "ppi" → P-Preferred-Identity (sipgate, Default), "pai" → P-Asserted-Identity (manche Provider).
     clipHeader: opt("TRUNK_CLIP_HEADER", "ppi").toLowerCase() === "pai" ? "P-Asserted-Identity" : "P-Preferred-Identity",
+  },
+  outbound: {
+    enabled: bool("OUTBOUND_ENABLED", false),
+    maxConcurrent: Math.max(1, int("OUTBOUND_MAX_CONCURRENT", 2)),
+    allowedPrefixes: opt("OUTBOUND_ALLOWED_PREFIXES", "")
+      .split(",")
+      .map((p) => p.trim())
+      .filter((p) => /^\+[1-9]\d{0,3}$/.test(p)),
+    ringTimeoutSec: Math.min(Math.max(int("OUTBOUND_RING_TIMEOUT", 30), 5), 120),
+    pollMs: Math.max(200, int("OUTBOUND_POLL_MS", 1000)),
   },
   recordingPath: opt("RECORDING_PATH", "/data/recordings"),
   recordingTtlDays: int("RECORDING_TTL_DAYS", 0),

@@ -13,6 +13,7 @@ import { layoutProperty } from "../layout.js";
 import {
   addDays,
   callerLabel,
+  partyLabel,
   DIST_PART,
   DIST_ROW,
   fmtInt,
@@ -142,6 +143,8 @@ function render(host) {
     : [];
   const agentRows = s ? dist(s.byAgent.map((a) => ({ name: a.name, value: a.count })), (r) => fmtInt(r.value)) : [];
   const answered = s && s.answered.pct != null ? s.answered.pct : null;
+  // Ausgehende Anrufe (0.20.0) zählen eigens — die Kachel erscheint erst, wenn es welche gibt.
+  const outbound = s && s.outbound && s.outbound.total > 0 ? s.outbound : null;
 
   const liveItems = live || [];
   const recent = (s && s.recent) || [];
@@ -179,6 +182,12 @@ function render(host) {
                 <div class="glass-meter__fill" style="${{ width: `${answered ?? 0}%` }}"></div>
               </div>
             </section>
+            ${outbound &&
+            html`<section class="vo-tile">
+              <h2 class="vo-tile__k">Ausgehend</h2>
+              <p class="vo-tile__v">${fmtInt(outbound.total)}</p>
+              <span class="vo-note">${outbound.pct != null ? `${outbound.pct} % angenommen` : "noch kein Ergebnis"}</span>
+            </section>`}
             <section class="vo-tile">
               <h2 class="vo-tile__k">Ø Erste Antwort</h2>
               <p class="vo-tile__v">${s ? fmtSec2(s.firstAnswer.avgMs) : "–"}</p>
@@ -242,7 +251,7 @@ function render(host) {
                 const [label, cls] = statusOf(r);
                 return html`
                   <button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => navigate(h, "request", r._id)}">
-                    <span class="glass-list__content"><span class="glass-list__title">${callerLabel(r)}</span><span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${(r.agentId && r.agentId.name) || "–"}</span></span>
+                    <span class="glass-list__content"><span class="glass-list__title">${partyLabel(r)}</span><span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${(r.agentId && r.agentId.name) || "–"}</span></span>
                     <span class="glass-list__trailing"><span class="glass-badge ${cls}">${label}</span></span>
                   </button>
                 `.key(r._id);

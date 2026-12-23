@@ -9,11 +9,13 @@ import { config } from "../../config.js";
 import { openRecordingDownload } from "../../db/gridfs.js";
 import { Agent } from "../../db/models/Agent.js";
 import { RequestModel } from "../../db/models/Request.js";
+import { requestCancel } from "../../outbound/orderStore.js";
 import { logger } from "../../util/logger.js";
 import { requireAuth } from "../auth.js";
 import {
   buildListFilter,
   dayExpr,
+  DIRECTION_FILTERS,
   escapeRegex,
   listProjection,
   normalizeSort,
@@ -39,6 +41,7 @@ const listQuery = {
     limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
     skip: { type: "integer", minimum: 0, default: 0 },
     mode: { type: "string", enum: ["agent", "passthrough"] },
+    direction: { type: "string", enum: [...DIRECTION_FILTERS], description: "Richtung (ohne Angabe: beide)" },
     status: {
       type: "string",
       enum: [...STATUS_FILTERS],
@@ -46,7 +49,7 @@ const listQuery = {
     },
     from: { type: "string", description: "Beginn des Zeitraums (ISO, inklusive)" },
     to: { type: "string", description: "Ende des Zeitraums (ISO, exklusive)" },
-    q: { type: "string", description: "Suche: Rufnummer (Ziffern), „web“ oder Agent-Name" },
+    q: { type: "string", description: "Suche: Rufnummer (Ziffern, auch die Gegenseite), „web“ oder Agent-Name" },
     agentId: { type: "string" },
     sort: { type: "string", enum: [...SORT_KEYS], default: "time" },
     dir: { type: "string", enum: ["asc", "desc"] },
@@ -148,13 +151,22 @@ export async function requestRoutes(app: FastifyInstance): Promise<void> {
     { schema: { tags: ["requests"], summary: "Laufenden Anruf beenden", params: idParam } },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const doc = await RequestModel.findById(id, { status: 1, channelId: 1 }).lean<{
+      const doc = await RequestModel.findById(id, { status: 1, channelId: 1, direction: 1 }).lean<{
         status?: string;
         channelId?: string;
+        direction?: string;
       }>();
       if (!doc) return reply.code(404).send({ error: "not found" });
       if (doc.status !== "in_progress" || !doc.channelId) {
         return reply.code(409).send({ error: "Der Anruf läuft nicht mehr." });
+      }
+      // Ausgehend (0.20.0): über den Abbruch der Engine — sie hält den Kanal, legt im Gespräch
+      // wie beim Klingeln auf und vermerkt `cancelled` statt eines geratenen Grundes.
+      if (doc.direction === "outbound") {
+        const res = await requestCancel(id);
+        if (!res.found || !res.accepted) return reply.code(409).send({ error: "Der Anruf läuft nicht mehr." });
+        log.info("Ausgehender Anruf aus der Verwaltung abgebrochen", { id });
+        return { ok: true };
       }
       const url = `${config.ari.url.replace(/\/$/, "")}/ari/channels/${encodeURIComponent(doc.channelId)}`;
       const auth = Buffer.from(`${config.ari.username}:${config.ari.password}`).toString("base64");

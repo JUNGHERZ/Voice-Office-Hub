@@ -25,7 +25,14 @@ const log = logger.child({ mod: "toolset" });
 const MAX_RESULT_CHARS = 4096;
 
 /** Kontext-Parameter der GET-Tools seit 0.19.6 — nur die Engine darf sie setzen. */
-const GET_CONTEXT_PARAMS = ["call_agent_ref", "call_external_ref", "call_direction", "call_channel", "call_test"];
+const GET_CONTEXT_PARAMS = [
+  "call_agent_ref",
+  "call_external_ref",
+  "call_direction",
+  "call_channel",
+  "call_test",
+  "call_remote_number",
+];
 
 export interface DispatchOutcome {
   ok: boolean;
@@ -39,7 +46,16 @@ export interface CallToolset {
 }
 
 /** Baut das Toolset für einen Anruf (async: ab MCP kommen hier externe Tool-Listen dazu). */
-export async function buildCallToolset(agent: ResolvedAgent): Promise<CallToolset> {
+export interface ToolsetOptions {
+  /**
+   * Ausgehende Anrufe (0.20.0): Ein nicht erreichbarer MCP-Server bricht die Vorbereitung ab,
+   * statt übersprungen zu werden — gewählt wird nur mit vollständigem Werkzeugsatz.
+   * Eingehend bleibt es beim Überspringen: Dort klingelt schon jemand.
+   */
+  strictMcp?: boolean;
+}
+
+export async function buildCallToolset(agent: ResolvedAgent, opts: ToolsetOptions = {}): Promise<CallToolset> {
   const definitions: FunctionDefinition[] = [];
   const dispatchers = new Map<string, (rawArgs: string, ctx: ToolContext) => Promise<unknown>>();
 
@@ -84,6 +100,11 @@ export async function buildCallToolset(agent: ResolvedAgent): Promise<CallToolse
     try {
       tools = await listMcpTools(server);
     } catch (err) {
+      if (opts.strictMcp) {
+        log.warn("MCP-Server nicht erreichbar — Vorbereitung abgebrochen", { server: server.name, err: String(err) });
+        // Ohne Adresse im Text: Sie kann einen Schlüssel im Query-String tragen.
+        throw new Error(`MCP-Server "${server.name}" nicht erreichbar`);
+      }
       // Server nicht erreichbar → ohne dessen Tools starten; der Greeting-Pfad blockiert nie.
       log.warn("MCP-Server nicht erreichbar — übersprungen", { server: server.name, err: String(err) });
       continue;
@@ -143,6 +164,7 @@ export function callEnvelope(ctx: ToolContext, level: Exclude<McpCallContext, "n
     ...(full && ctx.callerNumber ? { callerNumber: ctx.callerNumber } : {}),
     ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
     ...(full && ctx.targetNumber ? { targetNumber: ctx.targetNumber } : {}),
+    ...(full && ctx.remoteNumber ? { remoteNumber: ctx.remoteNumber } : {}),
     ...(ctx.agentRef ? { agentRef: ctx.agentRef } : {}),
     ...(ctx.externalRef ? { externalRef: ctx.externalRef } : {}),
     ...(ctx.direction ? { direction: ctx.direction } : {}),
@@ -192,7 +214,8 @@ async function dispatchMcpTool(
  * HTTP-Ausführung eines Custom-Tools.
  *   POST: JSON-Envelope {arguments, call} — `call` siehe callEnvelope() (Stufe `full`).
  *   GET:  Argumente flach als Query-Parameter + call_id/caller_number, seit 0.19.6 dazu
- *         call_agent_ref, call_external_ref, call_direction, call_channel, call_test.
+ *         call_agent_ref, call_external_ref, call_direction, call_channel, call_test,
+ *         seit 0.20.0 call_remote_number.
  * Antwort: JSON → Objekt als Tool-Result; sonst Text (gekappt) unter {result}.
  */
 async function executeHttpTool(
@@ -220,6 +243,7 @@ async function executeHttpTool(
     if (ctx.direction) url.searchParams.set("call_direction", ctx.direction);
     if (ctx.channel) url.searchParams.set("call_channel", ctx.channel);
     if (ctx.test) url.searchParams.set("call_test", "true");
+    if (ctx.remoteNumber) url.searchParams.set("call_remote_number", ctx.remoteNumber);
     res = await fetchWithTimeout(url.toString(), {
       method: "GET",
       headers,

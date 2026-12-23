@@ -35,7 +35,15 @@ const periodQuery = {
 } as const;
 
 /** $facet liefert immer genau ein Dokument — der Rückfall hält nur den Typ ehrlich. */
-const EMPTY_OVERVIEW: OverviewFacets = { daily: [], status: [], first: [], latency: [], latencyParts: [], byAgent: [] };
+const EMPTY_OVERVIEW: OverviewFacets = {
+  daily: [],
+  status: [],
+  first: [],
+  latency: [],
+  latencyParts: [],
+  byAgent: [],
+  outbound: [],
+};
 
 type PeriodQuery = { from?: string; to?: string; days?: number; tz?: string };
 
@@ -67,7 +75,8 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
       const agents = await Agent.find({}, { name: 1 }).lean<Array<{ _id: Types.ObjectId; name: string }>>();
       const names = new Map(agents.map((a) => [String(a._id), a.name]));
       const recent = await RequestModel.aggregate([
-        { $match: { status: { $ne: "in_progress" } } },
+        // Nie gewählte Aufträge (ohne startedAt) waren kein Anruf (0.20.0).
+        { $match: { status: { $nin: ["in_progress", "queued", "preparing"] }, startedAt: { $ne: null } } },
         { $sort: { startedAt: -1 } },
         { $limit: 5 },
         { $project: listProjection() } as PipelineStage,

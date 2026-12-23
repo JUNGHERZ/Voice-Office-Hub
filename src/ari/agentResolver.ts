@@ -190,6 +190,26 @@ export function applyOverlay(
   return { doc: merged, ignored, invalid, reasons, accepted };
 }
 
+/**
+ * Overlay anwenden und den Agenten daraus auflösen — der gemeinsame Weg eingehender Anrufe
+ * (Hook, verwirft ungültige Felder) und ausgehender Aufträge (0.20.0, lehnen sie ab).
+ *
+ * Eine ausdrücklich leere Tool-Liste bleibt leer: `fromDoc` setzt bei leerem Array die
+ * Defaults (transfer_call/end_call), genau das würde eine reine Ansage aushebeln. Gelesen wird
+ * der übernommene Wert, nie der rohe — ein verworfenes `tools` darf nicht auf diesem Umweg
+ * doch wirken.
+ */
+export function resolveWithOverlay(
+  doc: Record<string, any>,
+  overlay: Record<string, unknown> | undefined,
+): OverlayResult & { agent: ResolvedAgent } {
+  const result = applyOverlay(doc, overlay);
+  const agent = fromDoc(result.doc);
+  const tools = result.accepted.tools;
+  if (Array.isArray(tools)) agent.tools = tools.map(String);
+  return { ...result, agent };
+}
+
 export interface OverlayResult {
   /** Gespeichertes Dokument mit den übernommenen Overlay-Werten. */
   doc: Record<string, any>;

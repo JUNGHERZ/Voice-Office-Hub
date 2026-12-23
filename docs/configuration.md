@@ -34,7 +34,12 @@ Die gesamte Komponente wird über **ENV-Variablen** gesteuert (siehe [.env.examp
 | `LOCAL_NETS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Interne Subnetze, die vom NAT-Rewrite ausgenommen werden (`local_net`, Komma-getrennt). Nur relevant, wenn `PUBLIC_IP` gesetzt ist. |
 | `TRUNK_OUTBOUND_ENDPOINT` | `trunk-endpoint` | PJSIP-Endpoint-Name für ausgehende Wahl/Transfer über den Trunk. Siehe [Ausgehende Anrufe / externer Transfer](#ausgehende-anrufe--externer-transfer). |
 | `TRUNK_CLIP_NO_SCREENING` | `false` | Trunk erlaubt das Setzen einer **fremden** Absender-Rufnummer (CLIP no screening). Nur dann greift der Agent-Schalter `useTransferCallerId` (Original-Anrufernummer als Absender). |
-| `OUTBOUND_CALLER_ID` | — | Eigene Default-Absendernummer (DID, E.164) als Fallback (Default-Agent / Agent ohne echte `targetNumbers`). Muss dir auf dem Trunk gehören. |
+| `OUTBOUND_CALLER_ID` | — | Eigene Default-Absendernummer (DID, E.164) als Fallback (Default-Agent / Agent ohne echte `targetNumbers`). Muss dir auf dem Trunk gehören. Seit 0.20.0 auch Absender ausgehender Anrufe, wenn der Agent keine eigene externe Nummer hat, und nie ein erlaubtes Ziel. |
+| `OUTBOUND_ENABLED` *(0.20.0)* | `false` | Ausgehende Anrufe über `POST /api/calls` zulassen. Aus: Die API antwortet `403 outbound_disabled`, die Engine startet keinen Auftragstakt. Siehe [Ausgehende Anrufe beauftragen](#ausgehende-anrufe-beauftragen-api). |
+| `OUTBOUND_MAX_CONCURRENT` *(0.20.0)* | `2` | Höchstzahl gleichzeitiger ausgehender Anrufe, von der Vorbereitung bis zum Auflegen. Weitere Aufträge warten. |
+| `OUTBOUND_ALLOWED_PREFIXES` *(0.20.0)* | — | Erlaubte Ländervorwahlen für Ziele, kommagetrennt mit `+`, z. B. `+49,+43,+41`. **Leer heißt: nichts ist erlaubt.** Eingebaute Sperren gibt es nur für Deutschland, Österreich und die Schweiz; wer weitere Länder freigibt, verantwortet deren Mehrwertbereiche selbst. |
+| `OUTBOUND_RING_TIMEOUT` *(0.20.0)* | `30` | Klingeldauer in Sekunden, zugleich Obergrenze für `ringTimeoutSec` je Auftrag (5–120). |
+| `OUTBOUND_POLL_MS` *(0.20.0)* | `1000` | Takt, in dem die Engine nach neuen, verfallenen und abgebrochenen Aufträgen schaut (mindestens 200). |
 | `MEDIA_TRANSPORT` | `audiosocket` | `audiosocket` (TCP, Default) oder `rtp` (UDP). |
 | `AUDIO_ENCODING` / `AUDIO_SAMPLE_RATE` | `linear16` / `8000` | Audioformat Richtung Voice-Provider (kein Transcoding engine-seitig). 16-kHz-Pipeline *(0.6.24)*: `16000` + `EXTERNAL_MEDIA_FORMAT=slin16` — **erfordert Asterisk ≥ 22.7** (Multi-Format-AudioSocket; ältere Treiber, auch 20.x der Appliance, übertragen immer slin@8k → Audio liefe halb so schnell). Die Engine prüft die Asterisk-Version beim Boot und loggt einen Fehler. HD-Gewinn primär im Web-Widget; Bridge-Aufnahmen dann als `wav16`. |
 | `AMBIENCE_DIR` *(0.6.8)* | *(leer)* | Optionales Verzeichnis mit eigenen Ambience-Loops (`<preset>.raw`, slin 16-bit LE mono in `AUDIO_SAMPLE_RATE`, nahtlos loopbar) — übersteuert die eingebauten prozeduralen Presets. Konvertierung z. B.: `sox in.wav -r 8000 -c 1 -b 16 -e signed-integer out.raw` (CC0-Quellen: Lizenz beachten/dokumentieren). |
@@ -320,9 +325,11 @@ Ist `WEBHOOK_URL` gesetzt, stellt die Engine Gesprächsereignisse zu, statt dass
 
 | Ereignis | ausgelöst durch |
 |---|---|
-| `call.started` | Anruf wird angelegt |
-| `call.ended` | Anruf regulär beendet |
-| `call.failed` | Anruf fehlgeschlagen |
+| `call.started` | Anruf wird angelegt; ausgehend: es wird gewählt |
+| `call.ringing` *(0.20.0)* | ausgehend: es klingelt beim Ziel (fehlt, wenn der Trunk es nicht meldet) |
+| `call.answered` *(0.20.0)* | ausgehend: die angerufene Person hat abgehoben |
+| `call.ended` | Anruf regulär beendet; ausgehend nur nach der Annahme |
+| `call.failed` | Anruf fehlgeschlagen; ausgehend auch: nicht angenommen, besetzt, abgelehnt, nie gewählt |
 | `recording.ready` | Aufnahme liegt in GridFS |
 | `tool.called` | ein Tool wurde ausgeführt |
 
@@ -340,8 +347,9 @@ X-VOH-Delivery: <uuid, bei Wiederholung identisch>
   "agentId": "…", "agentRef": "…", "externalRef": "…",
   "call": {
     "id": "<requests-_id>", "channelId": "…",
-    "mode": "agent", "from": "+49…", "to": "+49…",
-    "startedAt": "…", "endedAt": "…", "durationSec": 213,
+    "mode": "agent", "direction": "inbound",
+    "from": "+49…", "to": "+49…", "remoteNumber": "+49…",
+    "createdAt": "…", "startedAt": "…", "endedAt": "…", "durationSec": 213,
     "language": "en", "resolverStatus": "ok", "endedReason": "transfer"
   },
   "greetingText": "Guten Morgen bei Musterfirma.",
@@ -359,6 +367,13 @@ Drei Felder kamen mit 0.10.0 dazu:
 - **`externalRef`** — die Kennung des anlegenden Systems vom Agenten, in **jedem** Ereignis. Anders als `agentRef` gilt sie auch für Gespräche ohne Overlay-Hook.
 - **`call.endedReason`** — warum das Gespräch endete. Bekannte Werte: `caller` (Anrufer hat aufgelegt), `agent` (`end_call`), `transfer` (an einen Menschen übergeben — beide Auflegerichtungen), `idle` (Stille-Leiter), `announce` (reine Ansage), `maxDuration`, `abandoned` (aufgelegt, bevor das Gespräch zustande kam — siehe unten), `failed`. **Die Liste ist offen**: Das Feld ist ein freier String und wird nicht validiert; ein künftig ergänzter Grund darf einen Empfänger nicht in einen Fehler laufen lassen. Behandle Unbekanntes wie „sonstiges", nicht wie einen Fehler.
 - **`greetingText`** — der tatsächlich gesprochene Eröffnungssatz (nur in `call.ended`/`call.failed`).
+
+Mit 0.20.0 kamen die Richtung und die Gegenseite dazu:
+
+- **`call.direction`** — `inbound` oder `outbound`, in **jedem** Ereignis.
+- **`call.remoteNumber`** — der Mensch am anderen Ende, in beiden Richtungen. `from` bleibt „wer anruft“ und `to` „wer angerufen wird“: Ausgehend steht in `from` die eigene Nummer.
+- **Zeitpunkte im Abschluss-Ereignis** — `createdAt` immer, `startedAt` falls gewählt, `answeredAt` falls angenommen, dazu `idempotencyKey` bei Aufträgen mit Schlüssel. Ein verspätetes oder verlorenes `call.started` schadet damit nicht. Ausgehend zählt `durationSec` ab der Annahme, die Klingelzeit steht in `ringSec`.
+- **Neue Werte für `endedReason`** — `callee` (die angerufene Person hat aufgelegt), `no_answer`, `busy`, `rejected`, `unreachable`, `cancelled` (Abbruch über die API oder die Verwaltung), `expired` (`notAfter` verstrichen, nie gewählt), `preparation_failed` (nie gewählt) und `engine_restart` (Gespräch lief beim Neustart der Engine, in beiden Richtungen).
 
 **Vor der Annahme aufgelegte Anrufe** (0.10.1) melden sich als `call.ended` mit `endedReason: "abandoned"` — nicht als `call.failed`. Der Anrufer war zwischen `call.started` und dem Abheben wieder weg; das ist ein regulärer Ausgang und keine Störung. Erkennbar ist er zusätzlich am leeren Transkript und an `durationSec` im Sekundenbereich. Ein Empfänger, der daraus kein Gespräch anlegen will, filtert auf diesen Grund. Ganz ohne Ereignis bliebe das bereits gesendete `call.started` unbeantwortet, deshalb entfällt es nicht.
 
@@ -408,6 +423,64 @@ Läuft der eingebettete Asterisk hinter NAT — also praktisch **immer**, wenn d
 **Port-Veröffentlichung bei Orchestratoren (Swarm/EasyPanel):** `5060/udp` **und** die gesamte RTP-Range müssen im **Host-Modus** publiziert werden (nicht über das Swarm-Ingress-Mesh — das macht Source-NAT und bricht RTP). EasyPanel bildet weder Port-Ranges noch den Host-Modus in der UI ab; auf solchen Systemen die Ports per `docker service update --publish-add … ,mode=host` setzen (ein Helper-Skript pro Range genügt) und **nach jedem Redeploy erneut anwenden**, da der Orchestrator manuelle Service-Änderungen beim Deploy überschreibt.
 
 **Doppel-INVITE mancher Trunks:** sipgate (und andere) stellen einen eingehenden Anruf teils als **zwei parallele INVITEs** (zwei SIP-Dialoge, Call-IDs nur minimal verschieden) zu — ohne Gegenmaßnahme entstünden zwei Sessions/Requests/Summaries. `CALL_DEDUP_WINDOW_MS` (Default 4000) verwirft den zweiten Anruf gleicher Anrufer→Ziel-Kombination innerhalb des Fensters.
+
+## Ausgehende Anrufe beauftragen (API)
+
+Seit 0.20.0 ruft ein Agent auf Auftrag selbst an. Eingeschaltet wird das mit `OUTBOUND_ENABLED=true` und mindestens einer freigegebenen Vorwahl in `OUTBOUND_ALLOWED_PREFIXES`. Gewählt wird über den Trunk (`TRUNK_OUTBOUND_ENDPOINT`), wie beim externen Transfer.
+
+```http
+POST /api/calls
+x-api-key: <ADMIN_API_KEY>
+Content-Type: application/json
+
+{ "agentId": "<Agent-ObjectId>",
+  "to": "+4915112345678",
+  "idempotencyKey": "termin-4711",
+  "overlay": { "greeting": "Guten Tag, hier ist die Praxis Muster wegen Ihres Termins." },
+  "firstSpeaker": "callee" }
+```
+
+| Feld | Pflicht | Bedeutung |
+|---|---|---|
+| `agentId` | ja | Agent im Modus `agent`, eingeschaltet. |
+| `to` | ja | Ziel in E.164 mit `+`. |
+| `callerId` | — | Absender. Nur eine eigene externe Nummer des Agenten oder `OUTBOUND_CALLER_ID`; ohne Angabe die erste davon. Gibt es keine, wird abgelehnt. |
+| `overlay` | — | Dieselben Felder wie beim [Overlay pro Anruf](#konfigurations-overlay-pro-anruf-agentresolve), einschließlich `transferTargets`. Anders als dort lehnt hier jeder ungültige Wert den Auftrag ab. |
+| `agentRef` | — | Kennung des Auftraggebers, steht in jedem Ereignis. |
+| `idempotencyKey` | — | Gleicher Schlüssel, gleicher Anruf (siehe unten). |
+| `ringTimeoutSec` | — | Klingeldauer, 5 bis `OUTBOUND_RING_TIMEOUT` (Standard: dieser Wert). |
+| `notAfter` | — | ISO-Zeitpunkt, bis zu dem gewählt werden darf. Standard jetzt + 15 Minuten, höchstens 24 Stunden voraus. |
+| `firstSpeaker` | — | `agent` (Standard) oder `callee`: Der Agent hört erst zu und begrüßt nach dem ersten Satz der Gegenseite, bei Stille nach 3 Sekunden. Nur mit der nativen Kaskade (`native`, `duplex`). |
+| `recording` | — | Aufnahme, Standard `false`. Nur, wenn der Agent Aufnahmen erlaubt — die Vorgabe am Agenten gilt für ausgehende Anrufe ausdrücklich nicht. |
+
+**Antworten:**
+
+- `202 { id, status: "queued" }` — angelegt. `id` ist zugleich die Request-ID (`/api/requests/<id>`, `call.id` in den Ereignissen).
+- `200 { id, status }` — derselbe `idempotencyKey` mit demselben Agenten und Ziel: der bestehende Auftrag, kein zweiter Anruf. Mit anderem Agenten oder Ziel `409 idempotency_conflict`.
+- `400 { error: "invalid_order", message, fields: [{ field, reason }] }` — abgelehnt, mit **allen** Fehlern auf einmal. **Unbekannte Felder werden abgelehnt**, oben (`priority`) wie im Overlay (`overlay.greating`): Ein Tippfehler soll nicht mit dem gespeicherten Text anrufen. Werte werden nicht umgewandelt (`"20"` ist keine Zahl). Gründe sind Kennungen wie `unknown`, `required`, `type`, `enum`, `range`, `length`, `format`, `prefix_not_allowed`, `blocked_range`, `own_number`, `not_allowed`, `unavailable`, `not_found`, `disabled`, `passthrough`, `unsupported`, `disabled_for_agent`, `past` und `too_far`, im Overlay dieselben wie bei der Feldprüfung des Overlay-Hooks — nie der Wert selbst.
+- `403 outbound_disabled` — `OUTBOUND_ENABLED` ist aus.
+
+**Status und Abbruch:** `GET /api/calls/:id` liefert Status, Zeitpunkte (`createdAt`, `startedAt`, `ringingAt`, `answeredAt`, `endedAt`), `durationSec`, `ringSec` und `endedReason`. `POST /api/calls/:id/cancel` bricht ab: Wartend wird nicht gewählt, klingelnd endet das Klingeln, im Gespräch legt die Engine auf (`endedReason: "cancelled"`). Ein beendeter Auftrag liefert `409 already_ended`, eine unbekannte ID `404 not_found`.
+
+**Ablauf:** `queued` → `preparing` → `in_progress` → `completed` oder `failed`.
+
+1. Die Engine schaut im Takt (`OUTBOUND_POLL_MS`) nach Aufträgen und nimmt höchstens `OUTBOUND_MAX_CONCURRENT` gleichzeitig. Verfallene Aufträge enden mit `expired`, abgebrochene mit `cancelled` — ohne zu wählen.
+2. **Vorbereitung vor dem Klingeln:** Der Auftrag wird noch einmal geprüft (der Agent kann inzwischen geändert sein), dann entstehen Begrüßung und Werkzeuge. Nach dem Abheben wäre jede Wartezeit Stille. Scheitert etwas, wird nicht gewählt (`preparation_failed`). Ein nicht erreichbarer MCP-Server zählt dazu. Einzige Ausnahme: Misslingt nur die erzeugte Begrüßung (`greetingPrompt`) und das Overlay setzt `greeting`, gilt dieser Text. Der gespeicherte Text des Agenten ist dafür kein Ersatz, er kann für eingehende Anrufe geschrieben sein.
+3. **Wählen:** `in_progress` und `startedAt` stehen in der Datenbank, bevor es klingelt — ein Absturz danach endet als `engine_restart`, nie als zweites Klingeln. Nicht angenommen endet mit `no_answer`, `busy`, `rejected` oder `unreachable` (aus dem Q.850-Code des Trunks).
+4. **Gespräch:** wie eingehend, mit drei Unterschieden: kein Rufton und kein Abheben durch die Engine, die Gesprächsdauer zählt ab der Annahme, und legt die Gegenseite auf, ist der Grund `callee`.
+
+**Zielnummern** müssen vier Schranken passieren, in dieser Reihenfolge:
+
+1. **Format:** E.164 mit `+` und 8 bis 15 Ziffern. Kurz- und Notrufnummern fallen damit heraus.
+2. **Freigabe:** Die Nummer beginnt mit einer Vorwahl aus `OUTBOUND_ALLOWED_PREFIXES`.
+3. **Feste Sperren:** Deutschland nur Nummern, die mit 2 bis 9 weitergehen (ohne 700 und 900), dazu Mobilfunk mit 15, 16 und 17 — Call-by-Call, Auskunft, Mehrwert und Dienste in 10 bis 13, 18 und 19 fallen heraus. Österreich ohne 900, 901, 930, 931 und 939, die Schweiz ohne 900, 901 und 906. Für andere Länder gibt es keine eingebaute Sperre.
+4. **Eigene Nummern:** keine Nummer eines Agenten und nicht `OUTBOUND_CALLER_ID` — sonst telefonieren zwei Agenten miteinander.
+
+**Neustart der Engine:** Gespräche, die schon gewählt waren, enden mit `engine_restart` und einem `call.failed`. Aufträge in Vorbereitung gehen zurück in die Warteschlange; ihre Frist (`notAfter`) gilt weiter.
+
+**Werkzeuge** bekommen `direction: "outbound"` und die Gegenseite in `remoteNumber` (siehe [docs/tools.md](tools.md)). `callerNumber` bleibt „wer anruft“, ausgehend also die eigene Nummer. Das Anrufer-Gedächtnis (Sprache) hängt an der Gegenseite, in beiden Richtungen.
+
+**Kennzahlen und Verwaltung:** Ausgehende Anrufe zählen in `/api/stats/overview` eigens (`outbound`), die übrigen Kennzahlen nur eingehende. Die Anrufliste zeigt nur Aufträge, die gewählt wurden; Filter `direction=inbound|outbound`, die Suche findet auch die Gegenseite.
 
 ## Ausgehende Anrufe / externer Transfer
 

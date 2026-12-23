@@ -9,9 +9,10 @@ import {
 } from "./deepgram/endpoints.js";
 import { connectMongo, disconnectMongo } from "./db/mongo.js";
 import { startRecordingRetention } from "./db/recordingRetention.js";
-import { failOrphanedRequests } from "./db/repository.js";
+import { callRepo } from "./db/callRepo.js";
 import { startAri } from "./ari/ariClient.js";
 import { audioSocketServer } from "./ari/audiosocketServer.js";
+import { startOutboundWorker } from "./outbound/worker.js";
 import { registerAllTools } from "./tools/index.js";
 import { printBanner } from "./util/banner.js";
 import { logger } from "./util/logger.js";
@@ -85,9 +86,12 @@ async function main(): Promise<void> {
 
   // Verwaiste Anrufe der Vor-Instanz schließen (Absturz/Redeploy mitten im Gespräch):
   // beim Engine-Start KANN nichts mehr in_progress sein — Reste würden sonst dauerhaft
-  // in der Live-Ansicht als „laufend" erscheinen.
-  const orphaned = await failOrphanedRequests();
-  if (orphaned > 0) log.warn("Verwaiste in_progress-Requests als failed markiert", { count: orphaned });
+  // in der Live-Ansicht als „laufend" erscheinen. Seit 0.20.0 mit Grund `engine_restart`
+  // und Abschluss-Ereignis; ausgehende Aufträge in Vorbereitung werden wieder frei.
+  const orphaned = await callRepo.failOrphanedRequests();
+  if (orphaned.length) log.warn("Verwaiste in_progress-Requests als failed markiert", { count: orphaned.length });
+  const released = await callRepo.releasePreparingOrders();
+  if (released) log.warn("Ausgehende Aufträge aus der Vorbereitung wieder freigegeben", { count: released });
 
   // Aufbewahrungsgrenze für Aufnahmen (0.10.0): ein Lauf beim Start, danach stündlich.
   // Ohne RECORDING_TTL_DAYS wird nicht einmal ein Timer gestellt.
@@ -98,9 +102,12 @@ async function main(): Promise<void> {
     await audioSocketServer.start();
   }
   const client = await startAri();
+  // Ausgehende Aufträge (0.20.0): Ohne OUTBOUND_ENABLED läuft kein Takt.
+  const outbound = config.outbound.enabled ? startOutboundWorker(client) : undefined;
 
   const shutdown = async (signal: string) => {
     log.info("Shutdown", { signal });
+    outbound?.stop();
     try {
       client.stop?.();
     } catch { /* ignore */ }

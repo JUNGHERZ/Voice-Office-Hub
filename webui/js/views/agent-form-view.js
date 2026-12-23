@@ -30,7 +30,7 @@ import {
 import { api, ApiError, UnauthorizedError } from "../api.js";
 import { layoutProperty } from "../layout.js";
 import {
-  callerLabel,
+  partyLabel,
   columnsView,
   confirmDialog,
   copyText,
@@ -2052,7 +2052,7 @@ function overview(host, f, v) {
                   const [stLabel, stCls] = statusOf(r);
                   return html`<button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => leave(h, () => navigate(h, "request", r._id))}">
                     <span class="glass-list__content">
-                      <span class="glass-list__title">${callerLabel(r)}</span>
+                      <span class="glass-list__title">${partyLabel(r)}</span>
                       <span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${fmtCallDuration(r)}</span>
                     </span>
                     <span class="glass-list__trailing"><span class="glass-badge ${stCls}">${stLabel}</span></span>

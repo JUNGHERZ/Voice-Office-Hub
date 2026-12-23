@@ -1,7 +1,11 @@
 /**
- * `requests`-Collection: ein Dokument pro eingehendem Anruf (= Request/Interaktion).
- * Enthält Metadaten, eingebettetes JSON-Transkript, Aufnahme-Verweis (GridFS),
+ * `requests`-Collection: ein Dokument pro Anruf (= Request/Interaktion), eingehend wie
+ * ausgehend. Enthält Metadaten, eingebettetes JSON-Transkript, Aufnahme-Verweis (GridFS),
  * Tool-Aufrufe, Transfer-Status und optionale Post-Call-Summary.
+ *
+ * Seit 0.20.0 ist ein ausgehender Auftrag (`POST /api/calls`) dasselbe Dokument wie das
+ * Gespräch, das daraus wird: angelegt mit Status `queued`, ohne `startedAt`. Erst das Wählen
+ * macht ihn zum Gespräch (`in_progress`, `startedAt`). Eine ID für Auftrag und Gespräch.
  */
 import { Schema, model, type InferSchemaType } from "mongoose";
 
@@ -118,6 +122,33 @@ const TransferSchema = new Schema(
   { _id: false },
 );
 
+/**
+ * Auftragsdaten eines ausgehenden Anrufs (0.20.0). Ziel und Absender stehen nicht hier,
+ * sondern wie bei jedem Gespräch in `targetNumber`/`remoteNumber` und `callerNumber`.
+ */
+const OutboundSchema = new Schema(
+  {
+    // Gleicher Schlüssel, gleicher Anruf: Ein zweiter Auftrag damit liefert den ersten.
+    idempotencyKey: { type: String },
+    // Felder wie bei agent.resolve, geprüft beim Anlegen. Wird nach dem Ende entfernt:
+    // Eingehend steht ein Overlay nie in der Datenbank, ausgehend nur, solange die Engine
+    // es braucht.
+    overlay: { type: Schema.Types.Mixed },
+    firstSpeaker: { type: String, enum: ["agent", "callee"], default: "agent" },
+    // Aufnahme nur, wenn der Auftrag sie einschaltet — unabhängig von der Vorgabe am Agenten.
+    recording: { type: Boolean, default: false },
+    ringTimeoutSec: { type: Number },
+    // Bis wann gewählt werden darf. Danach verfällt der Auftrag (`expired`).
+    notAfter: { type: Date },
+    // Von der Engine beansprucht (queued → preparing).
+    claimedAt: { type: Date },
+    ringingAt: { type: Date },
+    // Abbruch über die API. Die API setzt nur diesen Zeitpunkt; beendet wird in der Engine.
+    cancelRequestedAt: { type: Date },
+  },
+  { _id: false },
+);
+
 const RequestSchema = new Schema(
   {
     channelId: { type: String, index: true },
@@ -125,6 +156,12 @@ const RequestSchema = new Schema(
     mode: { type: String, enum: ["agent", "passthrough"], default: "agent" },
     callerNumber: { type: String, index: true },
     targetNumber: { type: String, index: true },
+    // Richtung (0.20.0). Bestandsdokumente tragen das Feld nicht und gelten als eingehend —
+    // Auswertungen filtern deshalb mit `$ne: "outbound"` und nicht auf `inbound`.
+    direction: { type: String, enum: ["inbound", "outbound"], default: "inbound" },
+    // Nummer der Gegenseite (0.20.0), in beiden Richtungen: eingehend der Anrufer, ausgehend
+    // das Ziel. `callerNumber` bleibt „wer anruft“ — ausgehend also die eigene Nummer.
+    remoteNumber: { type: String, index: true },
     // Web-Widget: pro Anruf generiertes Zufalls-Token — Schlüssel für das öffentliche,
     // token-gebundene Live-Transkript (GET /api/widget/call/:token). Sparse: Telefonie hat keins.
     widgetToken: { type: String, index: { sparse: true } },
@@ -146,23 +183,33 @@ const RequestSchema = new Schema(
     // Warum das Gespräch endete (0.10.0) — bewusst OHNE enum: ein künftig ergänzter Grund
     // darf weder ein Bestandsdokument noch einen älteren Empfänger in einen Fehler laufen
     // lassen. Bekannte Werte: caller | agent | transfer | idle | announce | maxDuration |
-    // abandoned | failed.
+    // abandoned | failed | engine_restart; ausgehend (0.20.0) zusätzlich callee | no_answer |
+    // busy | rejected | unreachable | cancelled | expired | preparation_failed.
     endedReason: { type: String },
     forwardedTo: { type: String },
     language: { type: String },
     dgRequestId: { type: String },
     // `abandoned`: Der Anrufer hat aufgelegt, bevor das Gespräch zustande kam (0.10.1) —
     // kein Fehler und kein geführtes Gespräch. Siehe CallEndStatus in repository.ts.
+    // `queued`/`preparing` (0.20.0): ausgehender Auftrag, noch nicht gewählt. Zählt nicht als
+    // Gespräch — weder in der Statistik noch bei den laufenden Anrufen.
     status: {
       type: String,
-      enum: ["in_progress", "completed", "failed", "abandoned"],
+      enum: ["queued", "preparing", "in_progress", "completed", "failed", "abandoned"],
       default: "in_progress",
     },
-    startedAt: { type: Date, default: Date.now, index: true },
+    // Eingehend: Eingang des Anrufs. Ausgehend: Beginn des Wählens — fehlt bei einem Auftrag,
+    // der nie gewählt wurde (bis 0.19.x setzte das Schema den Wert selbst).
+    startedAt: { type: Date, index: true },
+    // Ausgehend (0.20.0): Der Angerufene hat abgehoben.
+    answeredAt: { type: Date },
     endedAt: { type: Date },
-    // Anruflänge in Sekunden (startedAt→endedAt). Immer gesetzt, unabhängig von einer
-    // Aufnahme — für Abrechnung/Statistik auch bei Agents ohne Recording (DSGVO).
+    // Anruflänge in Sekunden (startedAt→endedAt; ausgehend ab der Annahme). Immer gesetzt,
+    // unabhängig von einer Aufnahme — für Abrechnung/Statistik auch bei Agents ohne Recording.
     durationSec: { type: Number },
+    // Klingelzeit in Sekunden (0.20.0, nur ausgehend): Wählen bis Annahme bzw. bis zum Ende.
+    ringSec: { type: Number },
+    outbound: { type: OutboundSchema },
 
     recording: { type: RecordingSchema },
     transcript: { type: [TranscriptTurnSchema], default: [] },
@@ -184,6 +231,15 @@ const RequestSchema = new Schema(
 RequestSchema.index(
   { status: 1 },
   { partialFilterExpression: { status: "in_progress" } },
+);
+
+// Ausgehende Aufträge (0.20.0): Die Engine sucht je Takt fällige und abzubrechende Aufträge.
+// Partiell, damit eingehende Gespräche — praktisch die ganze Historie — nicht im Index stehen.
+RequestSchema.index({ status: 1, createdAt: 1 }, { partialFilterExpression: { direction: "outbound" } });
+// Gleicher Schlüssel, gleicher Anruf — auch bei zwei gleichzeitigen Aufträgen.
+RequestSchema.index(
+  { "outbound.idempotencyKey": 1 },
+  { unique: true, partialFilterExpression: { "outbound.idempotencyKey": { $type: "string" } } },
 );
 
 export type RequestDoc = InferSchemaType<typeof RequestSchema>;

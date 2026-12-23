@@ -14,6 +14,7 @@ import {
   addDays,
   callDurationSec,
   callerLabel,
+  isOutbound,
   copyText,
   dayKey,
   dayLabel,
@@ -28,6 +29,7 @@ import {
   langLabel,
   liveSince,
   modeOf,
+  partyLabel,
   MONTHS,
   navigate,
   rangeLabel,
@@ -333,16 +335,17 @@ function tableRow(host, r) {
   const [stLabel, stCls] = statusOf(r);
   const [modeLabel, modeCls] = modeOf(r.mode);
   const m = r.metrics || {};
-  const who = callerLabel(r);
+  const who = partyLabel(r);
+  const out = isOutbound(r);
   return html`
     <tr class="${r._id === host.requestId ? "is-selected" : ""}">
       <td><span class="vo-nowrap">${hhmm(d)}</span><span class="vo-cell-sub">${dayLabel(d)}</span></td>
       <td>
         <button class="vo-tbtn" type="button" aria-label="${`Details: ${who}, ${whenLabel(r.startedAt)}`}" onclick="${(h) => open(h, r)}">${who}</button>
-        <span class="vo-cell-sub">→ ${r.targetNumber || "–"}</span>
+        <span class="vo-cell-sub">${out ? `von ${r.callerNumber || "–"}` : `→ ${r.targetNumber || "–"}`}</span>
       </td>
       <td>${agentName(r)}</td>
-      <td class="vo-opt"><span class="glass-badge ${modeCls}">${modeLabel}</span></td>
+      <td class="vo-opt"><span class="glass-badge ${modeCls}">${out ? "Ausgehend" : modeLabel}</span></td>
       <td><span class="glass-badge ${stCls}">${stLabel}</span></td>
       <td class="glass-table__num">${rowDuration(r, host.now)}</td>
       <td class="glass-table__num vo-opt">${fmtSec(m.timeToFirstAudioMs)}</td>
@@ -400,7 +403,7 @@ function phoneList(host) {
         const [stLabel, stCls] = statusOf(r);
         return html`
           <button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => open(h, r)}">
-            <span class="glass-list__content"><span class="glass-list__title">${callerLabel(r)}</span><span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${agentName(r)}</span></span>
+            <span class="glass-list__content"><span class="glass-list__title">${partyLabel(r)}</span><span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${agentName(r)}</span></span>
             <span class="glass-list__trailing"><span class="glass-badge ${stCls}">${stLabel}</span></span>
           </button>
         `.key(r._id);
@@ -467,19 +470,34 @@ function transcriptLines(r) {
   }
   const sys = (text) => ({ who: "System", speaker: "system", text, tools: [] });
   const transfer = r.transfer || {};
+  // Ausgehend nicht angenommen (0.20.0): kein Gespräch, also auch kein fehlendes Transkript.
+  const unanswered = isOutbound(r) && !r.answeredAt;
   if (turns.length === 0) {
     if (r.status === "abandoned") turns.push(sys("Nicht angenommen – kein Gespräch."));
     else if (r.mode === "passthrough") {
       if (r.transcriptionStatus === "pending") turns.push(sys("Das Transkript wird erstellt …"));
       else turns.push(sys(`Durchgestellt${transfer.target ? ` an ${transfer.target}` : ""} – kein Transkript (Passthrough).`));
-    } else if (r.status !== "in_progress") turns.push(sys("Kein Transkript vorhanden."));
+    } else if (r.status !== "in_progress" && !unanswered) turns.push(sys("Kein Transkript vorhanden."));
   }
-  if (r.status === "in_progress") turns.push(sys("Gespräch läuft …"));
+  if (r.status === "in_progress") turns.push(sys(unanswered ? "Klingelt …" : "Gespräch läuft …"));
   else if (r.mode !== "passthrough" && transfer.attempted && transfer.connected) turns.push(sys(`Weitergeleitet an ${transfer.target || "–"}.`));
-  else if (r.endedReason === "idle") turns.push(sys("Nach Stille aufgelegt."));
-  else if (r.endedReason === "maxDuration") turns.push(sys("Maximale Gesprächsdauer erreicht."));
+  else if (Object.hasOwn(END_NOTES, r.endedReason || "")) turns.push(sys(END_NOTES[r.endedReason]));
   return turns;
 }
+
+/** Systemzeile zum Ende eines Anrufs, je Grund (ausgehende Gründe seit 0.20.0). */
+const END_NOTES = {
+  idle: "Nach Stille aufgelegt.",
+  maxDuration: "Maximale Gesprächsdauer erreicht.",
+  no_answer: "Niemand hat abgenommen.",
+  busy: "Besetzt.",
+  rejected: "Abgelehnt.",
+  unreachable: "Nicht erreichbar.",
+  cancelled: "Abgebrochen.",
+  expired: "Frist verstrichen – nicht gewählt.",
+  preparation_failed: "Vorbereitung gescheitert – nicht gewählt.",
+  engine_restart: "Durch einen Neustart der Engine beendet.",
+};
 
 function metricBadges(r) {
   const m = r.metrics || {};
@@ -585,6 +603,7 @@ function sheet(host) {
             <div class="glass-sheet__subtitle">
               <span class="glass-badge ${stCls}">${stLabel}</span>
               <span class="glass-badge ${modeCls}">${modeLabel}</span>
+              ${isOutbound(r) && html`<span class="glass-badge glass-badge--primary">Ausgehend</span>`}
               ${r.language &&
               html`<span class="glass-badge" title="${m.languageSource === "scorer" ? "Geschätzt aus dem Anrufertext" : "Im Gespräch erkannt"}">${m.languageSource === "scorer" ? "≈ " : ""}${langLabel(r.language)}</span>`}
               <span class="glass-badge">${live ? liveSince(r, now) : sec ? fmtDuration(sec) : "0:00"}</span>

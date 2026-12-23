@@ -21,17 +21,30 @@ import { sanitizeForSpeech } from "../native/speechText.js";
 
 const log = logger.child({ mod: "greetingPrompt" });
 
-const SYSTEM_PROMPT = [
-  "Du formulierst den Eröffnungssatz eines Telefon-Assistenten.",
-  "Der Anrufer hat gerade abgehoben bekommen und hat noch nichts gesagt.",
-  "Die ANWEISUNG beschreibt, was der Assistent sagen soll; setze sie wörtlich um und",
-  "erfinde keine Angaben dazu (keine Namen, Firmen, Uhrzeiten oder Angebote, die dort",
-  "nicht stehen).",
-  "Sprich als der Assistent, in der ersten Person, in der angegebenen SPRACHE.",
-  "GENAU EIN Satz, höchstens zwei kurze — es ist eine Begrüßung, kein Monolog.",
-  "Kein Anführungszeichen, keine Regieanweisung, keine Aufzählung, kein Emoji.",
-  'Antworte mit striktem JSON: {"greeting":"<Satz>"}. Keine Prosa.',
-].join(" ");
+/**
+ * Die Lage, in der der Satz fällt. Eingehend wird abgenommen, ausgehend (0.20.0) ruft der
+ * Assistent selbst an: Die Person am anderen Ende weiß noch nicht, wer dran ist — ein
+ * „Was kann ich für Sie tun?“ wäre dort falsch.
+ */
+const SITUATION = {
+  inbound: "Der Anrufer hat gerade abgehoben bekommen und hat noch nichts gesagt.",
+  outbound:
+    "Der Assistent ruft selbst an: Die angerufene Person hat gerade abgehoben und weiß noch nicht, wer anruft.",
+} as const;
+
+function systemPrompt(direction: keyof typeof SITUATION): string {
+  return [
+    "Du formulierst den Eröffnungssatz eines Telefon-Assistenten.",
+    SITUATION[direction],
+    "Die ANWEISUNG beschreibt, was der Assistent sagen soll; setze sie wörtlich um und",
+    "erfinde keine Angaben dazu (keine Namen, Firmen, Uhrzeiten oder Angebote, die dort",
+    "nicht stehen).",
+    "Sprich als der Assistent, in der ersten Person, in der angegebenen SPRACHE.",
+    "GENAU EIN Satz, höchstens zwei kurze — es ist eine Begrüßung, kein Monolog.",
+    "Kein Anführungszeichen, keine Regieanweisung, keine Aufzählung, kein Emoji.",
+    'Antworte mit striktem JSON: {"greeting":"<Satz>"}. Keine Prosa.',
+  ].join(" ");
+}
 
 /**
  * Erzeugt den Begrüßungssatz. Liefert `undefined`, wenn das Modell nichts Brauchbares
@@ -45,7 +58,7 @@ const SYSTEM_PROMPT = [
 export async function generateGreeting(
   prompt: string,
   language: string,
-  opts?: { model?: string; signal?: AbortSignal },
+  opts?: { model?: string; signal?: AbortSignal; direction?: "inbound" | "outbound" },
 ): Promise<string | undefined> {
   const instruction = prompt.trim();
   if (!instruction) return undefined;
@@ -53,7 +66,7 @@ export async function generateGreeting(
 
   const raw = await chatJson(
     model,
-    SYSTEM_PROMPT,
+    systemPrompt(opts?.direction ?? "inbound"),
     `SPRACHE: ${language}\n\nANWEISUNG: ${instruction}`,
     opts?.signal,
   );

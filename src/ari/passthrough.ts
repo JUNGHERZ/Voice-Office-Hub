@@ -21,7 +21,7 @@ import { runPostCallSummary } from "../llm/summarize.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
 import { startBridgeRecording, wavDurationSec, type ActiveRecording } from "./recording.js";
-import { transferIntoBridge } from "./transfer.js";
+import { resolveOutboundTransfer, transferIntoBridge } from "./transfer.js";
 import { isChannelGone } from "./ariErrors.js";
 
 export async function handlePassthrough(
@@ -122,7 +122,18 @@ export async function handlePassthrough(
     recording = agent.recording.enabled ? await startBridgeRecording(bridge, requestId) : null;
     if (!recording) log.info("Aufnahme abgewählt — kein Mitschnitt, kein Transkript");
 
-    const { connected, channel: callee } = await transferIntoBridge(client, bridge, target);
+    // Externe Ziele über den Trunk, mit eigener Absender-Nummer — wie transfer_call (0.20.0).
+    // Ein ausgeschriebener Endpunkt (`…@trunk`, `PJSIP/…`) bleibt, wie er ist.
+    const dial =
+      target.includes("@") || target.startsWith("PJSIP/")
+        ? { target }
+        : resolveOutboundTransfer(agent, target, meta.callerNumber);
+    const { connected, channel: callee } = await transferIntoBridge(
+      client,
+      bridge,
+      dial.target,
+      dial.callerId ? { callerId: dial.callerId } : {},
+    );
     await repo.setTransfer(requestId, { attempted: true, target, connected });
     if (!connected) {
       log.info("Passthrough-Ziel nicht erreichbar", { target });

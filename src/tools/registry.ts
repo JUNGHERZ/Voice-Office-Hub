@@ -10,11 +10,14 @@ import type { ResolvedAgent, ResolvedTransferTarget } from "../types.js";
 export interface ToolContext {
   /** Anruf-ID = Mongo-requestId (bewusst NIE die ARI-channelId — gilt auch für künftige Ingress-Wege). */
   callId: string;
+  /** Wer anruft — bei einem ausgehenden Gespräch (0.20.0) also die eigene Nummer. */
   callerNumber?: string;
   /** DB-Id des bedienenden Agenten (fehlt beim Default-Agenten). */
   agentId?: string;
-  /** Angerufene DDI. */
+  /** Angerufene Nummer: eingehend die DDI des Agenten, ausgehend das Ziel. */
   targetNumber?: string;
+  /** Nummer der Gegenseite (0.20.0), in beiden Richtungen — der Mensch am anderen Ende. */
+  remoteNumber?: string;
   /**
    * Opake Kennung aus der Antwort des Overlay-Hooks (0.19.6): Sie sagt dem Empfänger, welche
    * Fassung des Agenten gerade spricht. Fehlt, wenn der Anruf nicht über den Hook lief.

@@ -58,6 +58,17 @@ Siehe [src/ari/callHandler.ts](../src/ari/callHandler.ts):
 7. `StasisEnd`/Hangup → Aufnahme stoppen + in GridFS, Session schließen, Request finalisieren.
 8. Falls `summary.enabled`: Post-Call-Summary via Requesty ([llm/summarize.ts](../src/llm/summarize.ts)).
 
+## Ausgehende Anrufe (0.20.0)
+
+API und Engine teilen nur die Datenbank, deshalb ist der Auftrag ein `requests`-Dokument mit `direction: "outbound"` und Status `queued`, ohne `startedAt`. Die API legt es an ([outbound/service.ts](../src/outbound/service.ts), Prüfung in [outbound/order.ts](../src/outbound/order.ts) und [outbound/numbers.ts](../src/outbound/numbers.ts)) und setzt höchstens `outbound.cancelRequestedAt`. Alle Zustandswechsel schreibt die Engine.
+
+1. **Auftragstakt** ([outbound/worker.ts](../src/outbound/worker.ts), nur bei `OUTBOUND_ENABLED`): alle `OUTBOUND_POLL_MS` verfallene und abgebrochene Aufträge beenden, laufende Abbrüche weiterreichen und bis `OUTBOUND_MAX_CONCURRENT` neue Aufträge atomar beanspruchen (`queued` → `preparing`). Ein Change Stream bräuchte ein Replica Set, das die Appliance mit einer einzelnen MongoDB nicht hat.
+2. **Vorbereitung** ([outbound/call.ts](../src/outbound/call.ts) → `prepareOutboundCall` in [callHandler.ts](../src/ari/callHandler.ts)): Auftrag erneut prüfen, Spracherkennung, Begrüßung und Werkzeuge (MCP streng). Eingehend entsteht das im Rufton, ausgehend vor dem Wählen.
+3. **Wählen** ([outbound/dial.ts](../src/outbound/dial.ts)): `in_progress` mit `startedAt` und Kanal-ID wird geschrieben, bevor das Originate über den Trunk geht. Die Annahme kommt als `StasisStart` mit `outbound,<id>`; [ariClient.ts](../src/ari/ariClient.ts) reicht diese Kanäle nicht an den Eingangsweg weiter. Ein Ende vor der Annahme wird aus dem Q.850-Code gedeutet, die Klingeldauer misst eine eigene Uhr.
+4. **Gespräch:** `runOutboundCall` führt denselben `runAgentCall` wie eingehend, nur ohne Request-Anlage, Rufton, Begrüßungserzeugung, `answer()` und Toolset-Bau — all das liegt schon vor. Der Platz im Auftragstakt wird erst nach dem Aufräumen frei.
+
+Beim Start beendet die Engine Gespräche, die beim Absturz liefen (`engine_restart`, mit `call.failed`), und gibt Aufträge in Vorbereitung wieder frei.
+
 ## Betriebsmodi
 
 - **agent** (Default) — KI beantwortet; Tools, Transfer-mit-Rückkehr, Live-Transkript, Aufnahme.
@@ -65,7 +76,7 @@ Siehe [src/ari/callHandler.ts](../src/ari/callHandler.ts):
 
 ## Datenmodell (MongoDB, Mongoose)
 
-- **`requests`** ([models/Request.ts](../src/db/models/Request.ts)) — ein Dokument pro Anruf: Metadaten, `transcript[]` (`{t,end,speaker,text}`), `recording.gridFsId`, `functionCalls[]`, `transfer`, `summary`.
+- **`requests`** ([models/Request.ts](../src/db/models/Request.ts)) — ein Dokument pro Anruf: Metadaten, `transcript[]` (`{t,end,speaker,text}`), `recording.gridFsId`, `functionCalls[]`, `transfer`, `summary`. Seit 0.20.0 mit `direction`, `remoteNumber` (die Gegenseite), `answeredAt`, `ringSec` und bei ausgehenden Anrufen dem Auftrag unter `outbound` (Schlüssel, Frist, Overlay bis zum Ende des Gesprächs).
 - **`agents`** ([models/Agent.ts](../src/db/models/Agent.ts)) — pro DDI ein Agent; bündelt die vollen Deepgram-Parameter (listen/think/speak/tools/summary inkl. eigenem Modell/tags/mip_opt_out) plus `customTools[]` (eigene HTTP-Tool-Endpoints, siehe [tools.md](tools.md)).
 
 Audio-Blobs liegen in **GridFS** ([db/gridfs.ts](../src/db/gridfs.ts)); das Request-Dokument referenziert nur die `gridFsId`.
@@ -74,9 +85,9 @@ Audio-Blobs liegen in **GridFS** ([db/gridfs.ts](../src/db/gridfs.ts)); das Requ
 
 ## Admin-UI & Management-API
 
-API-First, **Node/TypeScript** (kein Python). Ein eigener **Fastify**-Prozess (`src/admin/`, via supervisord, Port `UI_PORT`/Default 8080) stellt eine **JSON-API** bereit und liefert das statische Frontend aus. Er teilt mit dem Telefonie-Kern nur die **Mongoose-Modelle** (eine Quelle der Wahrheit, kein Schema-Drift) und ist von der Telefonie entkoppelt (startet nur bei gesetztem `ADMIN_PASSWORD`). Einzige Berührung: „Beenden“ in der Live-Ansicht legt den Kanal des Anrufers über ARI auf; die Engine verbucht das wie ein Auflegen des Anrufers.
+API-First, **Node/TypeScript** (kein Python). Ein eigener **Fastify**-Prozess (`src/admin/`, via supervisord, Port `UI_PORT`/Default 8080) stellt eine **JSON-API** bereit und liefert das statische Frontend aus. Er teilt mit dem Telefonie-Kern nur die **Mongoose-Modelle** (eine Quelle der Wahrheit, kein Schema-Drift) und ist von der Telefonie entkoppelt (startet nur bei gesetztem `ADMIN_PASSWORD`). Einzige Berührung: „Beenden“ in der Live-Ansicht legt den Kanal des Anrufers über ARI auf; die Engine verbucht das wie ein Auflegen des Anrufers. Einen ausgehenden Anruf bricht „Beenden“ dagegen über die Engine ab (`cancelled`).
 
-- **API:** Agents-CRUD (`/api/agents`), Anrufe/Requests lesen mit Filter, Suche und Sortierung samt Aufnahme-Stream (`/api/requests`, `/api/requests/:id/recording` aus GridFS), laufenden Anruf beenden (`POST /api/requests/:id/hangup`), Kennzahlen für Dashboard und Agenten (`/api/stats/overview`, `/api/stats/agents`), Stimmen und Hörprobe (`/api/tts/voices`, `POST /api/tts/preview`), eingebaute Tools (`/api/tools`), Login/Session (`/api/login|logout|me`).
+- **API:** Agents-CRUD (`/api/agents`), ausgehende Anrufe beauftragen, lesen und abbrechen (`/api/calls`, seit 0.20.0), Anrufe/Requests lesen mit Filter, Suche und Sortierung samt Aufnahme-Stream (`/api/requests`, `/api/requests/:id/recording` aus GridFS), laufenden Anruf beenden (`POST /api/requests/:id/hangup`), Kennzahlen für Dashboard und Agenten (`/api/stats/overview`, `/api/stats/agents`), Stimmen und Hörprobe (`/api/tts/voices`, `POST /api/tts/preview`), eingebaute Tools (`/api/tools`), Login/Session (`/api/login|logout|me`).
 - **Auth:** UI-Login per `ADMIN_PASSWORD` → signiertes Session-Cookie; zusätzlich API-Key (`x-api-key` = `ADMIN_API_KEY`) für externen Zugriff.
 - **OpenAPI:** Spec unter `/openapi.json`, Swagger-UI unter `/docs` (`@fastify/swagger`).
 - **Frontend** (`webui/`): **Hybrids.js**-SPA mit **GlassKit**-CSS im Glas-Look, **ohne Build** (native ES-Module + Import-Map; GlassKit/Hybrids aus `node_modules` ausgeliefert). Die Ansichten rendern ins Light DOM und nutzen die GlassKit-Klassen direkt, seit 0.19.0 ohne GlassKit Elements. Vier Geräteklassen ([layout.js](../webui/js/layout.js)): Telefon unter 768 px mit schwebender Leiste unten, Tablet unter 1200 px mit beschrifteter Leiste links und Details als Sheet, Desktop mit fester Seitenleiste, breit mit eigener Spalte für die Agentenliste. Views: Login, Dashboard (Kennzahlen, Anrufe pro Tag, letzte Anrufe), Live (laufende Anrufe, Polling alle 3 s, Beenden), Agents (Karten; Formular in acht Blöcken mit Überblick, Hörprobe, Tool-/MCP-Editoren und übersetzten Ansagen), Anrufe (Tabelle mit Filter, Kalender und Suche; Detail als Sheet mit Audio-Player, Transkript, Summary und Metriken). Ein Service Worker liefert die Oberfläche als geschlossenen Stand aus dem Cache (Cache-first): Version und Dateiliste setzt der Server in `/sw.js` ein, aus einer Prüfsumme über die ausgelieferten Dateien ([serviceWorker.ts](../src/admin/serviceWorker.ts)). Ein neuer Stand lädt im Hintergrund vollständig und wartet, bis der Hinweis „Neue Version · Neu laden“ angeklickt wird ([sw-update.js](../webui/js/sw-update.js)); `/api/**`, `/docs` und das Web-Widget laufen am Cache vorbei.
@@ -92,10 +103,11 @@ src/
   ari/                ARI-Anbindung (Client, callHandler, media, transfer, recording, passthrough, agentResolver)
   voice/              Provider-neutrale Session-Schnittstelle (types) + Factory (voiceProvider-Switch)
   deepgram/           Deepgram-Adapter der VoiceAgentSession (agentSession, settings, events) + Batch-Transkription
+  outbound/           Ausgehende Anrufe (0.20.0): Prüfung, Nummernregeln, Auftragsspeicher, Dienst, Auftragstakt, Wählen
   tools/              Function-Calling (registry + handlers der Built-ins, per-Call-Toolset mit HTTP-Tools)
   llm/                Post-Call-Summary via Requesty
   db/                 Mongoose-Connection, Models, GridFS, Repository
-  admin/              Admin-UI/API: Fastify-Server, Auth, Komprimierung, Service Worker, Routen (agents, requests, stats, tts, tools, ambience, widget)
+  admin/              Admin-UI/API: Fastify-Server, Auth, Komprimierung, Service Worker, Routen (agents, calls, requests, stats, tts, tools, ambience, widget)
   scripts/            seedAgents.ts (Demo-Agents)
   util/               Logger, Audio-Helfer
 webui/                Statisches Admin-Frontend (Hybrids-SPA + GlassKit, kein Build)

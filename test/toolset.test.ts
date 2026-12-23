@@ -196,6 +196,40 @@ test("HTTP-Tool GET: Kontext mit Präfix call_, ohne Kollision und ohne Untersch
   assert.equal(q.get("call_test"), "true");
 });
 
+// Ausgehend (0.20.0): `callerNumber` bleibt „wer anruft“ (die eigene Nummer), die Gegenseite
+// steht in `remoteNumber` — POST im Umschlag, GET als call_remote_number.
+test("HTTP-Tool: ausgehend mit remoteNumber im Umschlag und als call_remote_number", async () => {
+  const outbound: ToolContext = {
+    callId: "req-9",
+    callerNumber: "+4930123456",
+    targetNumber: "+4915112345678",
+    remoteNumber: "+4915112345678",
+    agentId: "agent-1",
+    direction: "outbound",
+    channel: "phone",
+  };
+  const post = await buildCallToolset(testAgent({ tools: [], customTools: [customTool()] }));
+  const out = await post.dispatch("crm_lookup", "{}", outbound);
+  const call = (out.result as { received: { call: Record<string, unknown> } }).received.call;
+  assert.equal(call.callerNumber, "+4930123456");
+  assert.equal(call.remoteNumber, "+4915112345678");
+  assert.equal(call.direction, "outbound");
+
+  const get = await buildCallToolset(
+    testAgent({ tools: [], customTools: [customTool({ endpoint: { method: "GET" } })] }),
+  );
+  await get.dispatch("crm_lookup", JSON.stringify({ call_remote_number: "untergeschoben" }), outbound);
+  const q = new URL(base + seen.at(-1)!.url).searchParams;
+  assert.equal(q.get("call_remote_number"), "+4915112345678");
+  assert.equal(q.get("call_direction"), "outbound");
+  await get.dispatch("crm_lookup", JSON.stringify({ call_remote_number: "untergeschoben" }), ctx);
+  assert.equal(
+    new URL(base + seen.at(-1)!.url).searchParams.get("call_remote_number"),
+    null,
+    "ohne Gegenseite im Kontext: Wert des Modells verworfen",
+  );
+});
+
 test("HTTP-Tool: Text-Antwort wird als {result} gekapselt", async () => {
   const ts = await buildCallToolset(
     testAgent({ tools: [], customTools: [customTool({ endpoint: { url: `${base}/text` } })] }),

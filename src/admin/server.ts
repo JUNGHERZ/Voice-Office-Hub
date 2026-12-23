@@ -19,6 +19,7 @@ import { clearSession, passwordValid, requireAuth, setSession } from "./auth.js"
 import { registerCompression } from "./compress.js";
 import { agentRoutes } from "./routes/agents.js";
 import { ambienceRoutes } from "./routes/ambience.js";
+import { callRoutes } from "./routes/calls.js";
 import { requestRoutes } from "./routes/requests.js";
 import { statsRoutes } from "./routes/stats.js";
 import { toolRoutes } from "./routes/tools.js";
@@ -53,6 +54,7 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
         { name: "auth", description: "Login / Session" },
         { name: "agents", description: "Agent-Verwaltung (CRUD)" },
         { name: "requests", description: "Anrufe / Requests: Liste, Detail, Aufnahme, laufenden Anruf beenden" },
+        { name: "calls", description: "Ausgehende Anrufe: beauftragen, Status lesen, abbrechen" },
         { name: "stats", description: "Kennzahlen für Dashboard und Agenten (read-only)" },
         { name: "tools", description: "Verfügbare eingebaute Tools (read-only)" },
         { name: "ambience", description: "Hintergrundatmosphäre — Presets (read-only)" },
@@ -113,6 +115,7 @@ export async function buildAdminServer(): Promise<FastifyInstance> {
   // Ressourcen
   await app.register(agentRoutes, { prefix: "/api/agents" });
   await app.register(requestRoutes, { prefix: "/api/requests" });
+  await app.register(callRoutes, { prefix: "/api/calls" });
   await app.register(statsRoutes, { prefix: "/api/stats" });
   await app.register(toolRoutes, { prefix: "/api/tools" });
   await app.register(ambienceRoutes, { prefix: "/api/ambience" });

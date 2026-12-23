@@ -36,6 +36,13 @@ export interface VoiceSessionOptions {
    * weil dort ein Transport beide Richtungen trägt.
    */
   listen?: boolean;
+  /**
+   * Wer zuerst spricht (0.20.0, ausgehende Anrufe). `callee` = der Agent hört erst zu und
+   * begrüßt nach dem ersten Turn-Ende der Gegenseite oder einer kurzen Frist. Nur die native
+   * Kaskade kann das; ein Auftrag damit wird für den gebündelten Provider schon bei der
+   * Annahme abgewiesen.
+   */
+  firstSpeaker?: "agent" | "callee";
 }
 
 export function createVoiceAgentSession(
@@ -44,6 +51,11 @@ export function createVoiceAgentSession(
 ): VoiceAgentSession {
   switch (agent.voiceProvider) {
     case "deepgram":
+      if (opts.firstSpeaker === "callee") {
+        logger
+          .child({ mod: "voice-factory", callId: opts.callId })
+          .warn("firstSpeaker=callee wird vom gebündelten Provider nicht unterstützt — Agent spricht zuerst");
+      }
       return new AgentSession(buildSettings(agent, opts.functions), opts.callId);
     case "duplex": {
       // Dritter Pfad (0.13.0): dieselbe Kaskade, davor eine Gesprächsführung, die ein
@@ -67,6 +79,7 @@ export function createVoiceAgentSession(
         opts.pendingPlayoutMs,
         opts.listen ?? true,
         config.native.duplexEnabled ? createTurnGate() : undefined,
+        opts.firstSpeaker ?? "agent",
       );
     }
     case "native":
@@ -80,6 +93,8 @@ export function createVoiceAgentSession(
         opts.localizer,
         opts.pendingPlayoutMs,
         opts.listen ?? true,
+        undefined,
+        opts.firstSpeaker ?? "agent",
       );
     // Geplante Adapter — Enum im Agent-Schema erst bei Implementierung freischalten:
     case "elevenlabs":

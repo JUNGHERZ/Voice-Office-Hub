@@ -96,3 +96,17 @@ test("Erzeugung: Abbruch-Signal beendet den laufenden Aufruf", async () => {
   setTimeout(() => ctrl.abort(), 20);
   await assert.rejects(pending, /abort/i);
 });
+
+// Ausgehend (0.20.0) ruft der Assistent selbst an: Die Lage im Systemprompt muss stimmen,
+// sonst fragt er „Was kann ich für Sie tun?“, obwohl er etwas will.
+test("Erzeugung: ausgehend beschreibt die Lage als eigenen Anruf, eingehend bleibt unverändert", async () => {
+  await generateGreeting("Stell dich als Praxis Muster vor.", "de", { direction: "outbound" });
+  const outbound = String(lastBody.messages?.[0]?.content ?? "");
+  assert.match(outbound, /ruft selbst an/);
+  assert.doesNotMatch(outbound, /Der Anrufer hat gerade/);
+
+  await generateGreeting("Begrüße kurz.", "de");
+  const inbound = String(lastBody.messages?.[0]?.content ?? "");
+  assert.match(inbound, /Der Anrufer hat gerade/);
+  assert.doesNotMatch(inbound, /ruft selbst an/);
+});

@@ -65,6 +65,28 @@ test("Factory: native erhält opts.localizer; Deepgram ignoriert ihn", () => {
   assert.ok(deepgram instanceof AgentSession);
 });
 
+// Ausgehend (0.20.0): „erst zuhören“ erreicht die native Kaskade, auch im Duplex-Pfad; der
+// gebündelte Provider kann es nicht und läuft unverändert (die Annahme lehnt solche Aufträge ab).
+test("Factory: firstSpeaker erreicht NativeSession, Vorgabe ist agent", () => {
+  const agent = testAgent({
+    voiceProvider: "native",
+    listen: { model: "flux-general-multi", language_hints: ["de"], keyterms: [], smart_format: true },
+  });
+  const callee = createVoiceAgentSession(agent, { callId: "c-1", functions: [], firstSpeaker: "callee" });
+  assert.equal((callee as unknown as { firstSpeaker: string }).firstSpeaker, "callee");
+  callee.close();
+  const plain = createVoiceAgentSession(agent, { callId: "c-2", functions: [] });
+  assert.equal((plain as unknown as { firstSpeaker: string }).firstSpeaker, "agent");
+  plain.close();
+  const duplex = createVoiceAgentSession(
+    testAgent({ voiceProvider: "duplex", listen: agent.listen }),
+    { callId: "c-3", functions: [], firstSpeaker: "callee" },
+  );
+  assert.equal((duplex as unknown as { firstSpeaker: string }).firstSpeaker, "callee");
+  duplex.close();
+  assert.ok(createVoiceAgentSession(testAgent(), { callId: "c-4", functions: [], firstSpeaker: "callee" }) instanceof AgentSession);
+});
+
 // ── Dritter Pfad: duplex (0.13.0) ───────────────────────────────────────────
 const duplexAgent = () =>
   testAgent({

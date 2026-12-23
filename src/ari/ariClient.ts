@@ -20,7 +20,14 @@ export async function startAri(): Promise<AriClient> {
     // und treten ebenfalls in die Stasis-App ein.
     const args: string[] = event?.args ?? [];
     const name: string = channel?.name ?? "";
-    if (args[0] === "transfer" || name.startsWith("UnicastRTP") || name.startsWith("AudioSocket")) {
+    // Ausgehende Anrufe (0.20.0) treten nach der Annahme mit `outbound,<id>` ein — die
+    // übernimmt der Wählvorgang selbst (outbound/dial.ts), nicht der Eingangsweg.
+    if (
+      args[0] === "transfer" ||
+      args[0] === "outbound" ||
+      name.startsWith("UnicastRTP") ||
+      name.startsWith("AudioSocket")
+    ) {
       log.debug("Ignoriere eigenen Media-/Hilfskanal", { name, args });
       return;
     }

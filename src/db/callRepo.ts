@@ -6,15 +6,19 @@
  * und nicht im callHandler: kein Aufrufer muss daran denken, und `passthrough` (das das
  * Repo direkt benutzt) ist ohne Sonderfall mit abgedeckt.
  *
- * | Ereignis          | ausgelöst durch                            |
- * | ----------------- | ------------------------------------------ |
- * | `call.started`    | createRequest                              |
- * | `call.ended`      | finalizeRequest mit "completed"/"abandoned"|
- * | `call.failed`     | finalizeRequest mit status "failed"        |
- * | `recording.ready` | setRecording                               |
- * | `tool.called`     | appendFunctionCall                         |
+ * | Ereignis          | ausgelöst durch                                        |
+ * | ----------------- | ------------------------------------------------------ |
+ * | `call.started`    | createRequest, ausgehend markDialing (0.20.0)          |
+ * | `call.ringing`    | markRinging (0.20.0, nur ausgehend)                    |
+ * | `call.answered`   | markAnswered (0.20.0, nur ausgehend)                   |
+ * | `call.ended`      | finalizeRequest mit "completed"/"abandoned"            |
+ * | `call.failed`     | finalizeRequest mit "failed", failOrder, Boot-Sweep    |
+ * | `recording.ready` | setRecording                                           |
+ * | `tool.called`     | appendFunctionCall                                     |
  *
  * Kein Ereignis für `appendTranscript` — die Turns kommen gesammelt in `call.ended`.
+ * Ein ausgehender Auftrag, der nie gewählt wurde, meldet nur `call.failed` — ohne
+ * vorheriges `call.started`, denn ein Gespräch gab es nie.
  * Ohne `WEBHOOK_URL` ist der Dekorator ein reiner Durchreicher (auch ohne den Nachlesevorgang
  * beim Finalisieren).
  */
@@ -36,13 +40,22 @@ interface CallContext {
   id: string;
   channelId?: string;
   mode: "agent" | "passthrough";
+  /** Richtung (0.20.0) — steht in jedem Umschlag. */
+  direction: "inbound" | "outbound";
+  /** `from`/`to` folgen der Richtung: `from` ist, wer anruft — ausgehend die eigene Nummer. */
   from?: string;
   to?: string;
+  /** Nummer der Gegenseite (0.20.0), in beiden Richtungen. */
+  remoteNumber?: string;
   agentId?: string;
   agentRef?: string;
   externalRef?: string;
   resolverStatus?: "ok" | "unavailable";
-  startedAt: Date;
+  createdAt: Date;
+  /** Fehlt bei einem Auftrag, der nie gewählt wurde. */
+  startedAt?: Date;
+  answeredAt?: Date;
+  idempotencyKey?: string;
   seq: number;
 }
 
@@ -69,7 +82,7 @@ export function createEventRepo(
 
   function sweep(now: number): void {
     for (const [id, ctx] of contexts) {
-      if (now - ctx.startedAt.getTime() > CONTEXT_TTL_MS) contexts.delete(id);
+      if (now - ctx.createdAt.getTime() > CONTEXT_TTL_MS) contexts.delete(id);
     }
   }
 
@@ -88,13 +101,37 @@ export function createEventRepo(
         id: ctx.id,
         ...(ctx.channelId ? { channelId: ctx.channelId } : {}),
         mode: ctx.mode,
+        direction: ctx.direction,
         ...(ctx.from ? { from: ctx.from } : {}),
         ...(ctx.to ? { to: ctx.to } : {}),
-        startedAt: ctx.startedAt.toISOString(),
+        ...(ctx.remoteNumber ? { remoteNumber: ctx.remoteNumber } : {}),
+        ...(ctx.startedAt ? { startedAt: ctx.startedAt.toISOString() } : {}),
         ...(ctx.resolverStatus ? { resolverStatus: ctx.resolverStatus } : {}),
         ...call,
       },
       ...rest,
+    };
+  }
+
+  function fromDocument(id: string, doc: Record<string, any>): CallContext {
+    const startedAt = doc.startedAt ? new Date(doc.startedAt) : undefined;
+    return {
+      id,
+      channelId: doc.channelId,
+      mode: doc.mode ?? "agent",
+      direction: doc.direction === "outbound" ? "outbound" : "inbound",
+      from: doc.callerNumber,
+      to: doc.targetNumber,
+      remoteNumber: doc.remoteNumber ?? (doc.direction === "outbound" ? undefined : doc.callerNumber),
+      agentId: doc.agentId ? String(doc.agentId) : undefined,
+      agentRef: doc.agentRef,
+      externalRef: doc.externalRef,
+      resolverStatus: doc.resolverStatus,
+      createdAt: doc.createdAt ? new Date(doc.createdAt) : (startedAt ?? new Date()),
+      startedAt,
+      answeredAt: doc.answeredAt ? new Date(doc.answeredAt) : undefined,
+      idempotencyKey: doc.outbound?.idempotencyKey,
+      seq: 0,
     };
   }
 
@@ -103,21 +140,67 @@ export function createEventRepo(
     const known = contexts.get(id);
     if (known) return known;
     if (!doc) return undefined;
-    const rebuilt: CallContext = {
-      id,
-      channelId: doc.channelId,
-      mode: doc.mode ?? "agent",
-      from: doc.callerNumber,
-      to: doc.targetNumber,
-      agentId: doc.agentId ? String(doc.agentId) : undefined,
-      agentRef: doc.agentRef,
-      externalRef: doc.externalRef,
-      resolverStatus: doc.resolverStatus,
-      startedAt: doc.startedAt ? new Date(doc.startedAt) : new Date(),
-      seq: 0,
-    };
+    const rebuilt = fromDocument(id, doc);
     contexts.set(id, rebuilt);
     return rebuilt;
+  }
+
+  async function readDoc(id: string): Promise<Record<string, any> | null> {
+    return loadRequest(id).catch((err) => {
+      log.warn("Request für Ereignis nicht lesbar", { id, err: String(err) });
+      return null;
+    });
+  }
+
+  /**
+   * Abschluss-Ereignis: `call.failed` bei einem Fehlschlag, sonst `call.ended`. Trägt seit
+   * 0.20.0 alle Zeitpunkte (`createdAt`, `startedAt` falls gewählt, `answeredAt` falls
+   * angenommen) und den `idempotencyKey` — ein verspätetes oder verlorenes `call.started`
+   * schadet dann nicht, und ein Auftrag bleibt zuordenbar, auch wenn die Antwort auf
+   * `POST /api/calls` den Aufrufer nie erreicht hat.
+   */
+  function emitEnd(
+    ctx: CallContext,
+    failed: boolean,
+    doc: Record<string, any> | null,
+    endedReason?: string,
+    metrics?: repo.CallMetrics,
+  ): void {
+    const endReason = doc?.endedReason ?? endedReason;
+    const answeredAt = doc?.answeredAt ? new Date(doc.answeredAt) : ctx.answeredAt;
+    const idempotencyKey = doc?.outbound?.idempotencyKey ?? ctx.idempotencyKey;
+    sink.emit(
+      failed ? "call.failed" : "call.ended",
+      envelope(
+        ctx,
+        {
+          createdAt: (doc?.createdAt ? new Date(doc.createdAt) : ctx.createdAt).toISOString(),
+          ...(answeredAt ? { answeredAt: answeredAt.toISOString() } : {}),
+          ...(doc?.endedAt ? { endedAt: new Date(doc.endedAt).toISOString() } : {}),
+          ...(doc?.durationSec !== undefined ? { durationSec: doc.durationSec } : {}),
+          ...(doc?.ringSec !== undefined ? { ringSec: doc.ringSec } : {}),
+          ...(doc?.language ? { language: doc.language } : {}),
+          // Freier String, absichtlich ohne Aufzählung: Ein künftig ergänzter Grund darf
+          // beim Empfänger nicht als Validierungsfehler landen.
+          ...(endReason ? { endedReason: endReason } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        },
+        {
+          // Inhalt, nicht Metadatum — deshalb neben dem Transkript und nicht im `call`-Block.
+          ...(doc?.greetingText ? { greetingText: doc.greetingText } : {}),
+          transcript: doc?.transcript ?? [],
+          functionCalls: doc?.functionCalls ?? [],
+          ...(doc?.transfer ? { transfer: doc.transfer } : {}),
+          recording: {
+            available: !!doc?.recording?.gridFsId,
+            ...(doc?.recording?.durationSec !== undefined
+              ? { durationSec: doc.recording.durationSec }
+              : {}),
+          },
+          ...(doc?.metrics ? { metrics: doc.metrics } : metrics ? { metrics } : {}),
+        },
+      ),
+    );
   }
 
   return {
@@ -131,18 +214,76 @@ export function createEventRepo(
         id,
         channelId: input.channelId,
         mode: input.mode,
+        direction: "inbound",
         from: input.callerNumber,
         to: input.targetNumber,
+        remoteNumber: input.remoteNumber ?? input.callerNumber,
         agentId: input.agentId ? String(input.agentId) : undefined,
         agentRef: input.agentRef,
         externalRef: input.externalRef,
         resolverStatus: input.resolverStatus,
+        createdAt: new Date(now),
         startedAt: new Date(now),
         seq: 0,
       };
       contexts.set(id, ctx);
       sink.emit("call.started", envelope(ctx, {}));
       return id;
+    },
+
+    async markDialing(id: string, channelId: string): Promise<Date | null> {
+      const startedAt = await base.markDialing(id, channelId);
+      if (!startedAt) return null;
+      sweep(Date.now());
+      const doc = await readDoc(id);
+      // Ohne Dokument trotzdem melden: Das Wählen findet statt, und ein `call.started`
+      // ohne Nummern ist besser als keins.
+      const ctx = doc
+        ? fromDocument(id, { ...doc, startedAt, channelId })
+        : ({ id, channelId, mode: "agent", direction: "outbound", createdAt: startedAt, startedAt, seq: 0 } as CallContext);
+      contexts.set(id, ctx);
+      sink.emit("call.started", envelope(ctx, {}));
+      return startedAt;
+    },
+
+    async markRinging(id: string): Promise<boolean> {
+      const first = await base.markRinging(id);
+      const ctx = first ? context(id) : undefined;
+      if (ctx) sink.emit("call.ringing", envelope(ctx, { ringingAt: new Date().toISOString() }));
+      return first;
+    },
+
+    async markAnswered(id: string): Promise<Date> {
+      const answeredAt = await base.markAnswered(id);
+      const ctx = context(id);
+      if (ctx) {
+        ctx.answeredAt = answeredAt;
+        sink.emit("call.answered", envelope(ctx, { answeredAt: answeredAt.toISOString() }));
+      }
+      return answeredAt;
+    },
+
+    async failOrder(id: string, endedReason: string): Promise<boolean> {
+      const done = await base.failOrder(id, endedReason);
+      if (!done) return false;
+      const doc = await readDoc(id);
+      const ctx = context(id, doc);
+      if (!ctx) return true;
+      contexts.delete(id);
+      emitEnd(ctx, true, doc, endedReason);
+      return true;
+    },
+
+    async failOrphanedRequests(): Promise<string[]> {
+      const ids = await base.failOrphanedRequests();
+      for (const id of ids) {
+        const doc = await readDoc(id);
+        const ctx = context(id, doc);
+        if (!ctx) continue;
+        contexts.delete(id);
+        emitEnd(ctx, true, doc, "engine_restart");
+      }
+      return ids;
     },
 
     async appendFunctionCall(id: string, call: repo.FunctionCallRecord): Promise<void> {
@@ -193,48 +334,16 @@ export function createEventRepo(
       await base.finalizeRequest(id, status, metrics, endedReason);
       // Der einzige Nachlesevorgang: Transkript, Tool-Aufrufe, Transfer, Aufnahme und
       // Metriken stehen erst jetzt vollständig — und er liegt hinter dem Anrufende.
-      const doc = await loadRequest(id).catch((err) => {
-        log.warn("Request für Abschluss-Ereignis nicht lesbar", { id, err: String(err) });
-        return null;
-      });
+      const doc = await readDoc(id);
       const ctx = context(id, doc);
       if (!ctx) return;
       contexts.delete(id);
-      // Aus dem Dokument, sonst aus dem Aufruf (falls das Nachlesen scheiterte).
-      const endReason = doc?.endedReason ?? endedReason;
       // Nur ein echter Fehlschlag meldet `call.failed`. Ein vor der Annahme aufgelegter
       // Anruf ist ein regulärer Ausgang und kommt als `call.ended` mit
       // `endedReason: "abandoned"` — sonst löste jeder Klingelabbrecher beim Empfänger
       // eine Störungsmeldung aus. Das Ereignis entfällt nicht, weil `call.started` bereits
       // draußen ist und sonst unbeantwortet bliebe.
-      sink.emit(
-        status === "failed" ? "call.failed" : "call.ended",
-        envelope(
-          ctx,
-          {
-            ...(doc?.endedAt ? { endedAt: new Date(doc.endedAt).toISOString() } : {}),
-            ...(doc?.durationSec !== undefined ? { durationSec: doc.durationSec } : {}),
-            ...(doc?.language ? { language: doc.language } : {}),
-            // Freier String, absichtlich ohne Aufzählung: Ein künftig ergänzter Grund darf
-            // beim Empfänger nicht als Validierungsfehler landen.
-            ...(endReason ? { endedReason: endReason } : {}),
-          },
-          {
-            // Inhalt, nicht Metadatum — deshalb neben dem Transkript und nicht im `call`-Block.
-            ...(doc?.greetingText ? { greetingText: doc.greetingText } : {}),
-            transcript: doc?.transcript ?? [],
-            functionCalls: doc?.functionCalls ?? [],
-            ...(doc?.transfer ? { transfer: doc.transfer } : {}),
-            recording: {
-              available: !!doc?.recording?.gridFsId,
-              ...(doc?.recording?.durationSec !== undefined
-                ? { durationSec: doc.recording.durationSec }
-                : {}),
-            },
-            ...(doc?.metrics ? { metrics: doc.metrics } : metrics ? { metrics } : {}),
-          },
-        ),
-      );
+      emitEnd(ctx, status === "failed", doc, endedReason, metrics);
     },
   };
 }

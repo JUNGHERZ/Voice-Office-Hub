@@ -6,8 +6,10 @@ import { test } from "node:test";
 import { Types } from "mongoose";
 
 import {
+  agentStatsPipeline,
   buildListFilter,
   dayKeys,
+  overviewPipeline,
   normalizeSort,
   safeTimeZone,
   searchClauses,
@@ -33,8 +35,18 @@ test("Anrufliste: Zeitraum, Modus und Status landen im Filter", () => {
 
 test("Anrufliste: „ended“ heißt alles außer laufend, Unbekanntes wird ignoriert", () => {
   assert.deepEqual(buildListFilter({ status: "ended" }).status, { $ne: "in_progress" });
-  const f = buildListFilter({ status: "irgendwas", mode: "fax", from: "kein Datum", agentId: "123" });
-  assert.deepEqual(f, {}, "ungültige Werte führen zu keinem Filter und keinem Fehler");
+  const f = buildListFilter({ status: "irgendwas", mode: "fax", from: "kein Datum", agentId: "123", direction: "seitwärts" });
+  assert.deepEqual(
+    f,
+    { startedAt: { $ne: null } },
+    "ungültige Werte führen zu keinem Filter und keinem Fehler — nur nie gewählte Aufträge bleiben draußen",
+  );
+});
+
+test("Anrufliste: nie gewählte Aufträge (ohne startedAt) erscheinen nicht, Richtung filterbar (0.20.0)", () => {
+  assert.deepEqual(buildListFilter({}).startedAt, { $ne: null });
+  assert.equal(buildListFilter({ direction: "outbound" }).direction, "outbound");
+  assert.deepEqual(buildListFilter({ direction: "inbound" }).direction, { $ne: "outbound" }, "alte Dokumente ohne Feld sind eingehend");
 });
 
 test("Suche: Nummern mit Leerzeichen finden die gespeicherte Ziffernfolge", () => {
@@ -42,7 +54,8 @@ test("Suche: Nummern mit Leerzeichen finden die gespeicherte Ziffernfolge", () =
   const rx = (clauses[0] as { callerNumber: RegExp }).callerNumber;
   assert.ok(rx.test("+4915100041822"));
   assert.ok(!rx.test("+4930100041822"));
-  assert.equal(clauses.length, 2, "Anrufer und Ziel");
+  assert.equal(clauses.length, 3, "Anrufer, Ziel und Gegenseite");
+  assert.ok((clauses[2] as { remoteNumber: RegExp }).remoteNumber.test("+4915100041822"));
 });
 
 test("Suche: „web“ findet Widget-Anrufe, Agent-Namen über ihre IDs", () => {
@@ -135,6 +148,33 @@ test("Kennzahlen: leerer Zeitraum ergibt Nullen statt Fehler", () => {
   assert.equal(out.answered.pct, null);
   assert.equal(out.firstAnswer.avgMs, null);
   assert.deepEqual(out.latency.parts, []);
+  assert.deepEqual(out.outbound, { total: 0, ended: 0, answered: 0, pct: null });
+});
+
+test("Kennzahlen: ausgehende Anrufe eigens gezählt, die bisherigen nur eingehend (0.20.0)", () => {
+  const out = shapeOverview(
+    {
+      daily: [],
+      status: [],
+      first: [],
+      latency: [],
+      latencyParts: [],
+      byAgent: [],
+      outbound: [{ total: 5, ended: 4, answered: 3 }],
+    },
+    ["2026-12-08"],
+    new Map(),
+  );
+  assert.deepEqual(out.outbound, { total: 5, ended: 4, answered: 3, pct: 75 });
+
+  const pipeline = overviewPipeline(new Date("2026-12-01"), new Date("2026-12-08"), "Europe/Berlin");
+  const facet = (pipeline[1] as { $facet: Record<string, Array<Record<string, unknown>>> }).$facet;
+  for (const key of ["daily", "status", "first", "latency", "latencyParts", "byAgent"]) {
+    assert.deepEqual(facet[key]?.[0], { $match: { direction: { $ne: "outbound" } } }, key);
+  }
+  assert.deepEqual(facet.outbound?.[0], { $match: { direction: "outbound" } });
+  const agents = agentStatsPipeline(new Date("2026-12-01"), new Date("2026-12-08"), "Europe/Berlin");
+  assert.deepEqual((agents[0] as { $match: Record<string, unknown> }).$match.direction, { $ne: "outbound" });
 });
 
 test("Kennzahlen je Agent: Tagesreihe, Quote, Ø Erste Antwort und Ø Antwortzeit", () => {

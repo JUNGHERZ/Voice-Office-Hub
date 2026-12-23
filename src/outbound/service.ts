@@ -1,0 +1,164 @@
+/**
+ * Ausgehende Anrufe als Dienst (0.20.0): anlegen, lesen, abbrechen.
+ *
+ * Die REST-Route ist nur eine dünne Hülle darum — ein späterer Zugang (etwa MCP) nutzt
+ * dieselben Funktionen und damit dieselben Schranken.
+ */
+import { config } from "../config.js";
+import { logger } from "../util/logger.js";
+import { checkOrder, describeErrors, type FieldError, type OrderCheckDeps } from "./order.js";
+import {
+  DuplicateKeyError,
+  findOrder,
+  findOrderByKey,
+  insertOrder,
+  loadAgentDoc,
+  ownNumbers,
+  requestCancel,
+  type StoredOrder,
+} from "./orderStore.js";
+
+const log = logger.child({ mod: "outbound-api" });
+
+export type ServiceResult =
+  | { status: 200 | 202; body: Record<string, unknown> }
+  | { status: 400 | 403 | 404 | 409; body: { error: string; message: string; [k: string]: unknown } };
+
+export interface ServiceDeps {
+  enabled: () => boolean;
+  check: OrderCheckDeps;
+  insertOrder: typeof insertOrder;
+  findOrder: typeof findOrder;
+  findOrderByKey: typeof findOrderByKey;
+  requestCancel: typeof requestCancel;
+}
+
+export const defaultServiceDeps = (): ServiceDeps => ({
+  enabled: () => config.outbound.enabled,
+  check: {
+    loadAgentDoc,
+    ownNumbers,
+    now: () => new Date(),
+    allowedPrefixes: config.outbound.allowedPrefixes,
+    maxRingTimeoutSec: config.outbound.ringTimeoutSec,
+    outboundCallerId: config.trunk.outboundCallerId,
+  },
+  insertOrder,
+  findOrder,
+  findOrderByKey,
+  requestCancel,
+});
+
+/** Öffentliche Sicht eines Auftrags (`GET /api/calls/:id`). Das Overlay bleibt intern. */
+export function publicOrder(o: StoredOrder): Record<string, unknown> {
+  return {
+    id: o.id,
+    // Eine ID für Auftrag und Gespräch: dieselbe ID wie `call.id` und unter /api/requests.
+    requestId: o.id,
+    status: o.status,
+    direction: "outbound",
+    agentId: o.agentId,
+    ...(o.agentRef ? { agentRef: o.agentRef } : {}),
+    ...(o.externalRef ? { externalRef: o.externalRef } : {}),
+    ...(o.idempotencyKey ? { idempotencyKey: o.idempotencyKey } : {}),
+    to: o.to,
+    callerId: o.callerId,
+    firstSpeaker: o.firstSpeaker,
+    recording: o.recording,
+    ringTimeoutSec: o.ringTimeoutSec,
+    notAfter: o.notAfter.toISOString(),
+    createdAt: o.createdAt.toISOString(),
+    ...(o.startedAt ? { startedAt: o.startedAt.toISOString() } : {}),
+    ...(o.ringingAt ? { ringingAt: o.ringingAt.toISOString() } : {}),
+    ...(o.answeredAt ? { answeredAt: o.answeredAt.toISOString() } : {}),
+    ...(o.endedAt ? { endedAt: o.endedAt.toISOString() } : {}),
+    ...(o.durationSec !== undefined ? { durationSec: o.durationSec } : {}),
+    ...(o.ringSec !== undefined ? { ringSec: o.ringSec } : {}),
+    ...(o.endedReason ? { endedReason: o.endedReason } : {}),
+    ...(o.cancelRequestedAt ? { cancelRequestedAt: o.cancelRequestedAt.toISOString() } : {}),
+  };
+}
+
+const DISABLED: ServiceResult = {
+  status: 403,
+  body: { error: "outbound_disabled", message: "Ausgehende Anrufe sind ausgeschaltet (OUTBOUND_ENABLED)." },
+};
+
+/**
+ * Gleicher Schlüssel, gleicher Anruf: Passt der neue Auftrag zum bestehenden (Agent und
+ * Ziel), kommt der bestehende zurück. Weicht er ab, ist das ein Fehler des Aufrufers — ein
+ * zweiter Anruf unter demselben Schlüssel wäre genau der Doppelstart, den er verhindern soll.
+ */
+function replay(existing: StoredOrder, body: Record<string, unknown>): ServiceResult {
+  if (existing.agentId === body.agentId && existing.to === body.to) {
+    return { status: 200, body: { id: existing.id, status: existing.status } };
+  }
+  return {
+    status: 409,
+    body: {
+      error: "idempotency_conflict",
+      message: "Der idempotencyKey gehört zu einem Auftrag mit anderem Agenten oder Ziel.",
+      id: existing.id,
+    },
+  };
+}
+
+function rejected(errors: FieldError[]): ServiceResult {
+  return {
+    status: 400,
+    body: { error: "invalid_order", message: `Auftrag abgelehnt: ${describeErrors(errors)}`, fields: errors },
+  };
+}
+
+export async function createCallOrder(body: unknown, deps: ServiceDeps = defaultServiceDeps()): Promise<ServiceResult> {
+  if (!deps.enabled()) return DISABLED;
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+  const key = typeof raw?.idempotencyKey === "string" && raw.idempotencyKey.trim() ? raw.idempotencyKey : undefined;
+  if (raw && key) {
+    const existing = await deps.findOrderByKey(key);
+    if (existing) return replay(existing, raw);
+  }
+
+  const check = await checkOrder(body, deps.check);
+  if (!check.ok) {
+    log.info("Auftrag abgelehnt", { fields: describeErrors(check.errors) });
+    return rejected(check.errors);
+  }
+
+  try {
+    const order = await deps.insertOrder(check.order);
+    log.info("Auftrag angelegt", {
+      id: order.id,
+      agent: check.order.agent.name,
+      firstSpeaker: order.firstSpeaker,
+      notAfter: order.notAfter.toISOString(),
+    });
+    return { status: 202, body: { id: order.id, status: order.status } };
+  } catch (err) {
+    // Zwei gleichzeitige Aufträge mit demselben Schlüssel: Der zweite bekommt den ersten.
+    if (err instanceof DuplicateKeyError && key && raw) {
+      const existing = await deps.findOrderByKey(key);
+      if (existing) return replay(existing, raw);
+    }
+    throw err;
+  }
+}
+
+export async function getCallOrder(id: string, deps: ServiceDeps = defaultServiceDeps()): Promise<ServiceResult> {
+  const order = await deps.findOrder(id);
+  if (!order) return { status: 404, body: { error: "not_found", message: "Kein ausgehender Auftrag mit dieser ID." } };
+  return { status: 200, body: publicOrder(order) };
+}
+
+export async function cancelCallOrder(id: string, deps: ServiceDeps = defaultServiceDeps()): Promise<ServiceResult> {
+  const res = await deps.requestCancel(id);
+  if (!res.found) return { status: 404, body: { error: "not_found", message: "Kein ausgehender Auftrag mit dieser ID." } };
+  if (!res.accepted) {
+    return {
+      status: 409,
+      body: { error: "already_ended", message: "Der Auftrag ist bereits beendet.", status: res.order.status },
+    };
+  }
+  log.info("Abbruch angefordert", { id });
+  return { status: 202, body: { ...publicOrder(res.order), cancelRequested: true } };
+}

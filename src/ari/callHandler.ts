@@ -454,10 +454,18 @@ const PRIOR_LOOKUP_TIMEOUT_MS = 200;
  */
 const GREETING_TIMEOUT_MS = 4000;
 
+/**
+ * Obergrenze für die Erzeugung bei ausgehenden Anrufen (0.20.0). Dort wartet niemand im
+ * Rufton — gewählt wird erst, wenn der Satz steht —, also darf es länger dauern.
+ */
+const OUTBOUND_GREETING_TIMEOUT_MS = 10_000;
+
 /** Ergebnis der Begrüßungs-Auflösung: der Agent für die Session + der Satz, der fällt. */
 interface ResolvedGreeting {
   agent: ResolvedAgent;
   text?: string;
+  /** Die Begrüßung sollte erzeugt werden, das ist gescheitert (es gilt der statische Text). */
+  generationFailed?: boolean;
 }
 
 /**
@@ -491,13 +499,18 @@ async function resolveGreeting(
   // Sprache, in der gesprochen wird: bis auf Weiteres die Katalogsprache des Agenten.
   let lang = agent.contentLanguage;
   const generated = !!agent.greetingPrompt;
+  let generationFailed = false;
+  const outbound = meta.direction === "outbound";
 
   try {
     // Gemessen schlägt vermutet: Das Profil hält eine im Gespräch bestätigte Sprache fest,
-    // die Browsersprache ist nur eine Einstellung.
+    // die Browsersprache ist nur eine Einstellung. Das Gedächtnis gilt der Gegenseite —
+    // ausgehend (0.20.0) ist das die angerufene Nummer, nicht die eigene.
     const prior =
-      (await withTimeout(deps.lookupLanguage(agent, meta.callerNumber), PRIOR_LOOKUP_TIMEOUT_MS)) ??
-      visitorPrior(agent, meta.visitorLang);
+      (await withTimeout(
+        deps.lookupLanguage(agent, meta.remoteNumber ?? meta.callerNumber),
+        PRIOR_LOOKUP_TIMEOUT_MS,
+      )) ?? visitorPrior(agent, meta.visitorLang);
     if (prior && prior.lang !== agent.contentLanguage) {
       const phrases =
         (await withTimeout(deps.loadTranslations(agent, prior.lang), PRIOR_LOOKUP_TIMEOUT_MS)) ?? {};
@@ -527,15 +540,21 @@ async function resolveGreeting(
     try {
       const text = await deps.generateGreeting(agent.greetingPrompt as string, lang, {
         // Zwei Abbruchgründe in einem Signal: der Anrufer legt auf, oder es dauert zu lange.
-        signal: AbortSignal.any([signal, AbortSignal.timeout(GREETING_TIMEOUT_MS)]),
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(outbound ? OUTBOUND_GREETING_TIMEOUT_MS : GREETING_TIMEOUT_MS),
+        ]),
+        ...(outbound ? { direction: "outbound" as const } : {}),
       });
       if (text) {
         sessionAgent = { ...sessionAgent, greeting: text };
         log.info("Begrüßung erzeugt", { lang, zeichen: text.length });
       } else {
+        generationFailed = true;
         log.warn("Begrüßung leer — statischer Text gilt", { lang });
       }
     } catch (err) {
+      generationFailed = true;
       // Zwei sehr verschiedene Gründe, dieselbe Ausnahme: Hat der Anrufer aufgelegt, ist
       // nichts schiefgegangen — der Abbruch ist genau das Gewollte und keine Warnung wert.
       // Nur Zeitüberschreitung und Modellfehler sind eine.
@@ -546,7 +565,7 @@ async function resolveGreeting(
     }
   }
 
-  return { agent: sessionAgent, text: sessionAgent.greeting };
+  return { agent: sessionAgent, text: sessionAgent.greeting, ...(generationFailed ? { generationFailed } : {}) };
 }
 
 /**
@@ -583,13 +602,54 @@ interface OverlayDecision {
 }
 
 interface CallMeta extends Partial<OverlayDecision> {
+  /** Angerufene Nummer: eingehend die DDI, ausgehend das Ziel. */
   targetNumber?: string;
+  /** Wer anruft — ausgehend die eigene Nummer (0.20.0). */
   callerNumber?: string;
+  /**
+   * Nummer der Gegenseite (0.20.0). Nur ausgehend gesetzt; eingehend ist es der Anrufer.
+   * Daran hängen Anrufer-Gedächtnis und der Absender einer Weiterleitung mit
+   * `useTransferCallerId`.
+   */
+  remoteNumber?: string;
   /** Vom Web-Widget pro Anruf generiertes Token (SIP-Header → Dialplan → Stasis-Arg 3). */
   widgetToken?: string;
   /** Browsersprache des Web-Besuchers (0.18.3), aus der eingelösten Widget-Sitzung. */
   visitorLang?: string;
+  /** Richtung (0.20.0). Fehlt = eingehend. */
+  direction?: "inbound" | "outbound";
+  /** Ausgehender Anruf (0.20.0): vorbereitet, gewählt und angenommen. */
+  outbound?: OutboundRun;
   log: ReturnType<typeof logger.child>;
+}
+
+/**
+ * Was vor dem Wählen eines ausgehenden Anrufs entsteht (0.20.0). Eingehend passiert das alles
+ * im Rufton; ausgehend muss es fertig sein, bevor es klingelt — nach dem Abheben wäre jede
+ * Wartezeit Stille.
+ */
+export interface OutboundPreparation {
+  localizer: CallLocalizerLike;
+  greeting: ResolvedGreeting;
+  toolset: CallToolset;
+  /** Woher die Sprache der Begrüßung kam (Anrufer-Gedächtnis) — geht in die Metriken. */
+  metrics: Partial<repo.CallMetrics>;
+  /** Aufräumen, wenn es nie zum Gespräch kommt (Werkzeug-Verbindungen, Spracherkennung). */
+  dispose(): Promise<void>;
+}
+
+/** Ein angenommener ausgehender Anruf (0.20.0) — der Rest läuft wie eingehend. */
+interface OutboundRun extends Omit<OutboundPreparation, "dispose"> {
+  requestId: string;
+  /** Zeitpunkt der Annahme (ms) — Basis von `timeToFirstAudioMs`. */
+  answeredAt: number;
+  firstSpeaker: "agent" | "callee";
+  /** Aufnahme nur, wenn der Auftrag sie einschaltet. */
+  recording: boolean;
+  /** Abbruch über die API: legt sofort auf, Grund `cancelled`. */
+  cancelSignal?: AbortSignal;
+  /** Wird nach dem Abschluss gerufen — die Engine zählt den Anruf bis dahin als laufend. */
+  onEnded?: () => void;
 }
 
 /**
@@ -625,27 +685,34 @@ async function runAgentCall(
   // Zeitpunkt des Answers. Getrennt von `startTime`, seit die Begrüßung VOR dem Answer
   // entsteht (0.10.0): `timeToFirstAudioMs` soll die Stille messen, die der Anrufer NACH
   // dem Abheben erlebt — die Wartezeit davor hört er als Rufton, nicht als Loch.
-  let answeredAt = 0;
+  // Ausgehend (0.20.0) steht all das schon: Request (der Auftrag), Begrüßung, Werkzeuge und
+  // die Annahme selbst. Der Rest des Gesprächs läuft auf demselben Weg wie eingehend.
+  const outbound = meta.outbound;
+  let answeredAt = outbound?.answeredAt ?? 0;
 
   // report:false → nichts schreiben, nichts aufnehmen, nichts nacharbeiten.
   const reported = meta.report !== false;
   const store: CallRepo = reported ? deps.repo : nullRepo(channel.id);
 
-  const requestId = await store.createRequest({
-    channelId: channel.id,
-    mode: "agent",
-    callerNumber: meta.callerNumber,
-    targetNumber: meta.targetNumber,
-    ...(meta.widgetToken ? { widgetToken: meta.widgetToken } : {}),
-    ...(agent.id ? { agentId: agent.id as unknown as never } : {}),
-    ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
-    ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
-    ...(meta.resolverStatus ? { resolverStatus: meta.resolverStatus } : {}),
-  });
+  const requestId = outbound
+    ? outbound.requestId
+    : await store.createRequest({
+        channelId: channel.id,
+        mode: "agent",
+        callerNumber: meta.callerNumber,
+        targetNumber: meta.targetNumber,
+        ...(meta.widgetToken ? { widgetToken: meta.widgetToken } : {}),
+        ...(agent.id ? { agentId: agent.id as unknown as never } : {}),
+        ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
+        ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
+        ...(meta.resolverStatus ? { resolverStatus: meta.resolverStatus } : {}),
+      });
 
   // Laufzeit-Lokalisierung der Filler-/System-Ansagen (aktiv nur bei mehrsprachigem Agent;
   // sonst inert → Default-Sprache). Eigentümer des Anrufs, beide Provider.
-  const localizer = deps.createLocalizer(agent, requestId);
+  const localizer = outbound ? outbound.localizer : deps.createLocalizer(agent, requestId);
+  // Nummer der Gegenseite: ausgehend das Ziel, eingehend der Anrufer.
+  const remoteNumber = meta.remoteNumber ?? meta.callerNumber;
 
   let bridge: any;
   let externalChannel: any;
@@ -701,6 +768,8 @@ async function runAgentCall(
     toolErrors: 0,
     voiceProvider: agent.voiceProvider,
     sttModel: agent.listen.model,
+    // Ausgehend: Sprache der Begrüßung aus der Vorbereitung (Anrufer-Gedächtnis).
+    ...(outbound?.metrics ?? {}),
   };
   /**
    * Turn-Latenzen aller Agenten-Turns (Sekunden, wie vom Provider gemeldet).
@@ -727,6 +796,9 @@ async function runAgentCall(
   const cleanup = async (status: repo.CallEndStatus) => {
     if (cleaned) return;
     cleaned = true;
+    // Ausgehend war der Anruf bereits angenommen: Wer gleich wieder auflegt, hat trotzdem
+    // abgehoben. `abandoned` heißt „vor dem Zustandekommen weg“ und gibt es dort nicht.
+    if (outbound && status === "abandoned") status = "completed";
     log.info("Teardown", { status });
     // Zuerst: Klingelt gerade ein Weiterleitungsziel, soll es sofort aufhören — nicht erst
     // nach dem Timeout, und niemand soll mehr in ein beendetes Gespräch abnehmen können.
@@ -832,7 +904,8 @@ async function runAgentCall(
     const endedReason =
       status === "abandoned"
         ? "abandoned"
-        : hangupReason ?? (transferActive ? "transfer" : status === "failed" ? "failed" : "caller");
+        : hangupReason ??
+          (transferActive ? "transfer" : status === "failed" ? "failed" : outbound ? "callee" : "caller");
     await store.finalizeRequest(requestId, status, metrics, endedReason);
 
     // Post-Call-Arbeiten, alle asynchron — der Anruf ist zu diesem Zeitpunkt beendet.
@@ -841,11 +914,13 @@ async function runAgentCall(
     }
     // Nur LLM-bestätigte Sprachen: Eine Scorer-Vermutung darf keine Begrüßung steuern.
     if (reported && status === "completed" && lang.lang && lang.confirmed) {
-      void deps.rememberLanguage(agent, meta.callerNumber, lang.lang, lang.priorLang);
+      void deps.rememberLanguage(agent, remoteNumber, lang.lang, lang.priorLang);
       // Fehlt die Vorübersetzung dieser Sprache noch, entsteht sie jetzt — ab dem nächsten
       // Anruf derselben Nummer sitzt damit auch die Begrüßung.
       void deps.ensureTranslations(agent, lang.lang);
     }
+    // Ausgehend: Erst jetzt ist der Anruf für die Engine vorbei (Höchstzahl gleichzeitiger Anrufe).
+    outbound?.onEnded?.();
   };
 
   try {
@@ -858,39 +933,38 @@ async function runAgentCall(
     client.on("StasisEnd", onEarlyEnd);
     channel.on("ChannelDestroyed", onEarlyDestroyed);
 
-    // 180 Ringing, damit aus dem Fenster echter RUFTON wird. Der Dialplan schickt vor
-    // Stasis() bewusst keine Antwort (unbekannte DDIs sollen mit 404 abgelehnt werden
-    // können) — bis 0.9.x folgte 1 ms später das 200 OK, seit 0.10.0 sind es 1,2–1,6 s.
-    // Ohne dieses Ringing hört der Anrufer in der ganzen Zeit NICHTS: kein Klingeln, kein
-    // Freizeichen, nur eine tote Leitung, die zum Auflegen einlädt. Best effort — ein
-    // Kanal, der schon weg ist, wird zwei Zeilen weiter unten ohnehin abgefangen.
-    try {
-      await channel.ring();
-    } catch (err) {
-      log.debug("Rufton nicht gesetzt", { err: String(err) });
+    let greeting: ResolvedGreeting;
+    if (outbound) {
+      // Ausgehend: vor dem Wählen bestimmt, angenommen hat die Gegenseite — kein Rufton,
+      // kein answer().
+      greeting = outbound.greeting;
+    } else {
+      // 180 Ringing, damit aus dem Fenster echter RUFTON wird. Der Dialplan schickt vor
+      // Stasis() bewusst keine Antwort (unbekannte DDIs sollen mit 404 abgelehnt werden
+      // können) — bis 0.9.x folgte 1 ms später das 200 OK, seit 0.10.0 sind es 1,2–1,6 s.
+      // Ohne dieses Ringing hört der Anrufer in der ganzen Zeit NICHTS: kein Klingeln, kein
+      // Freizeichen, nur eine tote Leitung, die zum Auflegen einlädt. Best effort — ein
+      // Kanal, der schon weg ist, wird zwei Zeilen weiter unten ohnehin abgefangen.
+      try {
+        await channel.ring();
+      } catch (err) {
+        log.debug("Rufton nicht gesetzt", { err: String(err) });
+      }
+
+      greeting = await resolveGreeting(agent, meta, localizer, metrics, log, deps, greetingAbort.signal);
+
+      // Der Anrufer hat während der Begrüßung aufgelegt: hier aussteigen, statt abzuheben
+      // und Bridge, Medienkanal und Voice-Session für ein Gespräch zu bauen, das es nicht
+      // mehr gibt (jeder dieser ARI-Aufrufe scheiterte gleich darauf).
+      if (channelGone) {
+        log.info("Anrufer hat vor der Annahme aufgelegt", { nachMs: Date.now() - startTime });
+        await cleanup("abandoned");
+        return;
+      }
+
+      await channel.answer();
+      answeredAt = Date.now();
     }
-
-    const greeting = await resolveGreeting(
-      agent,
-      meta,
-      localizer,
-      metrics,
-      log,
-      deps,
-      greetingAbort.signal,
-    );
-
-    // Der Anrufer hat während der Begrüßung aufgelegt: hier aussteigen, statt abzuheben
-    // und Bridge, Medienkanal und Voice-Session für ein Gespräch zu bauen, das es nicht
-    // mehr gibt (jeder dieser ARI-Aufrufe scheiterte gleich darauf).
-    if (channelGone) {
-      log.info("Anrufer hat vor der Annahme aufgelegt", { nachMs: Date.now() - startTime });
-      await cleanup("abandoned");
-      return;
-    }
-
-    await channel.answer();
-    answeredAt = Date.now();
 
     bridge = await client.bridges.create({ type: "mixing" });
     await bridge.addChannel({ channel: channel.id });
@@ -904,7 +978,8 @@ async function runAgentCall(
     await bridge.addChannel({ channel: externalChannel.id });
 
     // Toolset für diesen Anruf: eingebaute Tools (agent.tools) + Custom-HTTP-Tools des Agenten.
-    toolset = await deps.buildCallToolset(agent);
+    // Ausgehend steht es schon (vor dem Wählen, ohne übersprungene MCP-Server).
+    toolset = outbound ? outbound.toolset : await deps.buildCallToolset(agent);
     const callToolset = toolset; // non-optionale Bindung für die Event-Handler unten
 
     // Steht bereits (vor dem Answer bestimmt, siehe oben).
@@ -925,6 +1000,9 @@ async function runAgentCall(
       pendingPlayoutMs: () => media?.pendingMs?.() ?? 0,
       // Reine Ansage: nur sprechen, nicht zuhören.
       ...(meta.announce ? { listen: false } : {}),
+      // Ausgehend (0.20.0): Viele melden sich zuerst mit ihrem Namen — dann hört der Agent
+      // erst zu und begrüßt danach.
+      ...(outbound?.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
     });
 
     /**
@@ -970,10 +1048,13 @@ async function runAgentCall(
       ...(meta.callerNumber ? { callerNumber: meta.callerNumber } : {}),
       ...(agent.id ? { agentId: agent.id } : {}),
       ...(meta.targetNumber ? { targetNumber: meta.targetNumber } : {}),
+      // Beide Felder (0.20.0): `callerNumber` bleibt „wer anruft“, `remoteNumber` ist in
+      // beiden Richtungen der Mensch am anderen Ende.
+      ...(remoteNumber ? { remoteNumber } : {}),
       // Kontext für Werkzeuge (0.19.6): dieselben Kennungen wie in den Ereignissen.
       ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
       ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
-      direction: "inbound",
+      direction: outbound ? "outbound" : "inbound",
       channel: meta.widgetToken ? "web" : "phone",
       // Erlaubte Weiterleitungsziele (0.19.7) — transfer_call prüft dagegen, bevor es wählt.
       ...(agent.transferTargets ? { transferTargets: agent.transferTargets } : {}),
@@ -982,8 +1063,10 @@ async function runAgentCall(
         // begonnene Ansage ("Einen Moment bitte…") darf noch ausgespielt werden (kein flush, Output offen).
         // Das Zieltelefon klingelt parallel.
         transferRinging = true;
-        // Intern vs. extern (über den Trunk) auflösen + Absender-CLI bestimmen.
-        const dial = deps.resolveOutboundTransfer(agent, target, meta.callerNumber);
+        // Intern vs. extern (über den Trunk) auflösen + Absender-CLI bestimmen. Mit
+        // `useTransferCallerId` erscheint die Gegenseite als Absender — ausgehend (0.20.0) also
+        // die angerufene Nummer, sonst die eigene Nummer des Agenten.
+        const dial = deps.resolveOutboundTransfer(agent, target, remoteNumber);
         if (dial.callerId) log.info("Externer Transfer über Trunk", { target, callerId: dial.callerId });
         await store.setTransfer(requestId, { attempted: true, target });
         const result = await deps.transferIntoBridge(client, bridge, dial.target, {
@@ -1020,6 +1103,20 @@ async function runAgentCall(
       if (drainInterval) { clearInterval(drainInterval); drainInterval = undefined; }
       try { await channel.hangup(); } catch { /* ignore */ }
     };
+
+    // Abbruch über die API (0.20.0): sofort auflegen, ohne Abschied — der Auftraggeber will
+    // das Gespräch beenden, nicht zu Ende führen lassen.
+    const cancelSignal = outbound?.cancelSignal;
+    if (cancelSignal) {
+      const onCancel = () => {
+        if (cleaned) return;
+        hangupReason = "cancelled";
+        log.info("Ausgehender Anruf über die API abgebrochen");
+        void hangup();
+      };
+      if (cancelSignal.aborted) onCancel();
+      else cancelSignal.addEventListener("abort", onCancel, { once: true });
+    }
 
     // ── Stille-Wächter (0.6.27) ─────────────────────────────────────────────
     // Der Detektor liegt hier und nicht in der Session: Nur der callHandler kennt das echte
@@ -1167,8 +1264,10 @@ async function runAgentCall(
     // Aufnahme starten (best effort) — nicht bei report:false und nicht, wenn der Agent
     // dem Mitschnitt widerspricht. Ohne Aufnahme entfallen GridFS-Upload, `recording`-Block
     // am Request und das `recording.ready`-Ereignis von selbst.
+    // Ausgehend (0.20.0) nur, wenn der Auftrag es einschaltet — die Vorgabe am Agenten gilt
+    // dort ausdrücklich nicht.
     recording =
-      reported && agent.recording.enabled
+      reported && (outbound ? outbound.recording : agent.recording.enabled)
         ? await deps.startBridgeRecording(bridge, requestId)
         : null;
 
@@ -1191,7 +1290,9 @@ async function runAgentCall(
     // regulärer Ausgang und keine Störung — sonst meldete jeder Klingelabbrecher dem
     // Betreiber einen Systemfehler und dem Empfänger ein gescheitertes Gespräch.
     if (channelGone || isChannelGone(err)) {
-      log.info("Anrufer hat vor der Annahme aufgelegt", { nachMs: Date.now() - startTime });
+      log.info(outbound ? "Angerufener hat gleich wieder aufgelegt" : "Anrufer hat vor der Annahme aufgelegt", {
+        nachMs: Date.now() - startTime,
+      });
       await cleanup("abandoned");
       return;
     }
@@ -1200,6 +1301,101 @@ async function runAgentCall(
     try { await channel.hangup(); } catch { /* ignore */ }
   }
 }
+
+/**
+ * Vorbereitung eines ausgehenden Anrufs (0.20.0): Spracherkennung, Begrüßung und Werkzeuge —
+ * alles, was eingehend im Rufton entsteht. Scheitert etwas davon, wirft die Funktion, und es
+ * wird nicht gewählt. Einzige Ausnahme laut Vereinbarung: Misslingt nur die erzeugte
+ * Begrüßung und das Overlay des Auftrags hat einen festen Text, gilt dieser Text. Der
+ * gespeicherte Text des Agenten ist dafür kein Ersatz — er kann für eingehende Anrufe
+ * geschrieben sein („Danke für Ihren Anruf“).
+ */
+export async function prepareOutboundCall(
+  agent: ResolvedAgent,
+  opts: {
+    requestId: string;
+    remoteNumber: string;
+    callerNumber: string;
+    /** Das Overlay des Auftrags setzt `greeting`. */
+    fixedGreeting: boolean;
+    signal: AbortSignal;
+  },
+  depsOverride?: Partial<CallHandlerDeps>,
+): Promise<OutboundPreparation> {
+  const deps: CallHandlerDeps = depsOverride ? { ...defaultDeps, ...depsOverride } : defaultDeps;
+  const log = logger.child({ mod: "outbound", requestId: opts.requestId });
+  const localizer = deps.createLocalizer(agent, opts.requestId);
+  let toolset: CallToolset | undefined;
+  const dispose = async () => {
+    localizer.close();
+    try { await toolset?.close(); } catch { /* ignore */ }
+  };
+  try {
+    const metrics: repo.CallMetrics = { bargeIns: 0, toolCalls: 0, toolErrors: 0 };
+    const greeting = await resolveGreeting(
+      agent,
+      { callerNumber: opts.callerNumber, remoteNumber: opts.remoteNumber, direction: "outbound", log },
+      localizer,
+      metrics,
+      log,
+      deps,
+      opts.signal,
+    );
+    if (opts.signal.aborted) throw new Error("Vorbereitung abgebrochen");
+    if (greeting.generationFailed && !opts.fixedGreeting) {
+      throw new Error("Begrüßung nicht erzeugt und kein fester Text im Overlay");
+    }
+    toolset = await deps.buildCallToolset(agent, { strictMcp: true });
+    return {
+      localizer,
+      greeting,
+      toolset,
+      metrics: {
+        ...(metrics.greetingLanguage ? { greetingLanguage: metrics.greetingLanguage } : {}),
+        ...(metrics.priorSource ? { priorSource: metrics.priorSource } : {}),
+      },
+      dispose,
+    };
+  } catch (err) {
+    await dispose();
+    throw err;
+  }
+}
+
+/**
+ * Gespräch eines angenommenen ausgehenden Anrufs führen (0.20.0). Kehrt zurück, sobald das
+ * Gespräch steht — das Ende meldet `run.onEnded`.
+ */
+export async function runOutboundCall(
+  client: AriClient,
+  channel: AriChannel,
+  agent: ResolvedAgent,
+  call: { callerNumber: string; remoteNumber: string; agentRef?: string },
+  run: OutboundRun,
+  depsOverride?: Partial<CallHandlerDeps>,
+): Promise<void> {
+  const deps: CallHandlerDeps = depsOverride ? { ...defaultDeps, ...depsOverride } : defaultDeps;
+  const log = logger.child({ mod: "call", channel: channel.id, requestId: run.requestId, direction: "outbound" });
+  await runAgentCall(
+    client,
+    channel,
+    agent,
+    {
+      callerNumber: call.callerNumber,
+      targetNumber: call.remoteNumber,
+      remoteNumber: call.remoteNumber,
+      ...(call.agentRef ? { agentRef: call.agentRef } : {}),
+      report: true,
+      announce: false,
+      direction: "outbound",
+      outbound: run,
+      log,
+    },
+    deps,
+  );
+}
+
+export type { OutboundRun };
 
 function safeParse(raw: string): unknown {
   try {

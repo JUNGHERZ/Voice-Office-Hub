@@ -4,6 +4,31 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.20.0] – 2026-12-23
+
+### Added
+
+- **Ausgehende Anrufe per API.** `POST /api/calls` beauftragt einen Anruf: `agentId` und `to` (E.164) sind Pflicht, dazu optional `callerId`, `overlay` (dieselben Felder wie bei `agent.resolve`, einschließlich `transferTargets`), `agentRef`, `idempotencyKey`, `ringTimeoutSec`, `notAfter`, `firstSpeaker` und `recording`. Antwort `202 { id, status: "queued" }`. `GET /api/calls/:id` liefert Status, Zeitpunkte und `endedReason`, `POST /api/calls/:id/cancel` bricht ab, ob der Auftrag noch wartet, es klingelt oder schon gesprochen wird. Auftrag und Gespräch haben eine ID, dieselbe wie `call.id` in den Ereignissen und unter `/api/requests`.
+- **Jeder Auftrag wird streng geprüft, auch auf unbekannte Felder.** Ein Fehler lehnt den ganzen Auftrag ab, die Antwort nennt alle Felder mit Grund: `400 { error: "invalid_order", fields: [{ field, reason }] }`. Unbekannte Felder gehören dazu, oben wie im Overlay (`overlay.greating`), damit ein Tippfehler nicht mit dem gespeicherten Text anruft. Werte werden nicht umgewandelt, `"20"` ist keine Klingeldauer.
+- **Schranken für Zielnummern.** Nur E.164 mit `+`, damit fallen Kurz- und Notrufnummern heraus. Nur Vorwahlen aus `OUTBOUND_ALLOWED_PREFIXES`, leer heißt nichts. Feste Sperren unabhängig davon: in Deutschland nur Nummern, die mit 2 bis 9 weitergehen (ohne 700 und 900), dazu der Mobilfunk mit 15, 16 und 17; in Österreich und der Schweiz die Mehrwertbereiche. Keine Nummer der Appliance selbst. Als Absender nur eine eigene Nummer des Agenten oder `OUTBOUND_CALLER_ID`. Die Engine prüft vor dem Wählen noch einmal, falls der Agent inzwischen geändert wurde.
+- **Vorbereitet wird vor dem Klingeln.** Begrüßung und Werkzeuge stehen, bevor gewählt wird: Nach dem Abheben wäre jede Wartezeit Stille. Scheitert die Vorbereitung, wird nicht gewählt (`preparation_failed`). Ein nicht erreichbarer MCP-Server zählt dazu, eingehend bleibt er wie bisher ohne Folgen. Einzige Ausnahme: Misslingt nur die erzeugte Begrüßung und das Overlay hat einen festen Text, gilt dieser Text. Der Begrüßungs-Prompt kennt die Lage: Der Assistent ruft selbst an, die Person am anderen Ende weiß noch nicht, wer dran ist.
+- **Die angerufene Person kann zuerst sprechen.** Mit `firstSpeaker: "callee"` hört der Agent erst zu und begrüßt nach dem ersten Satz der Gegenseite, bei Stille nach 3 Sekunden. Was sie gesagt hat, steht im Verlauf des Modells. Das geht nur mit der nativen Kaskade, mit dem gebündelten Provider wird der Auftrag abgelehnt.
+- **Idempotenz und Frist.** Derselbe `idempotencyKey` liefert den bestehenden Auftrag (200), mit anderem Agenten oder Ziel kommt 409. `notAfter` begrenzt, bis wann gewählt werden darf: Standard 15 Minuten, höchstens 24 Stunden. Die Frist gilt auch für Aufträge, die nach einem Neustart wieder frei werden.
+- **Neue Ereignisse und Felder.** `call.ringing` und `call.answered` kommen hinzu, `direction` und `remoteNumber` stehen in jedem Ereignis. Ausgehend kommt `call.started` beim Wählen, `call.ended` nur nach der Annahme, sonst `call.failed` mit Grund. Ein Auftrag, der nie gewählt wurde, meldet nur `call.failed`. Jedes Abschluss-Ereignis trägt `createdAt`, `startedAt` (falls gewählt), `answeredAt` (falls angenommen) und `idempotencyKey`. Neue Werte für `endedReason`: `callee`, `no_answer`, `busy`, `rejected`, `unreachable`, `cancelled`, `expired`, `preparation_failed` und `engine_restart`.
+- **Werkzeuge kennen die Gegenseite.** `remoteNumber` im Umschlag, bei GET `call_remote_number`, dazu `direction: "outbound"`. `callerNumber` bleibt „wer anruft“, ausgehend also die eigene Nummer.
+- **Neue Umgebungsvariablen:** `OUTBOUND_ENABLED` (Standard aus), `OUTBOUND_MAX_CONCURRENT` (2), `OUTBOUND_ALLOWED_PREFIXES` (leer), `OUTBOUND_RING_TIMEOUT` (30 Sekunden, zugleich Obergrenze je Auftrag) und `OUTBOUND_POLL_MS` (1000).
+- **Verwaltung:** Die Anrufliste zeigt ausgehende Anrufe mit Pfeil und angerufener Nummer, filtert nach `direction` und findet die Gegenseite über die Suche. Das Dashboard hat eine Kachel „Ausgehend“, sobald es welche gibt. „Anruf beenden“ bricht einen ausgehenden Anruf über die Engine ab.
+
+### Changed
+
+- **Die Kennzahlen zählen nur eingehende Anrufe**, ausgehende stehen eigens unter `outbound: { total, ended, answered, pct }` in `/api/stats/overview`. Ein nicht angenommener ausgehender Anruf ist kein verpasster Anrufer, und die Erste Antwort enthält dort das Warten auf die Gegenseite.
+- **Neustart:** Gespräche, die beim Absturz liefen, enden mit `endedReason: "engine_restart"` und je einem `call.failed`. Bisher blieb ein `call.started` beim Empfänger für immer offen.
+- **`startedAt` setzt die Datenbank nicht mehr von selbst.** Ausgehend steht es erst beim Wählen. Die Anrufliste blendet Aufträge aus, die nie gewählt wurden.
+
+### Fixed
+
+- **Durchleitung (Passthrough) an externe Nummern lief nicht über den Trunk.** Das Ziel wurde als `PJSIP/<Nummer>` gewählt. Jetzt geht es wie bei `transfer_call` über `TRUNK_OUTBOUND_ENDPOINT` mit eigener Absendernummer. Ein ausgeschriebener Endpunkt (`…@trunk`) bleibt, wie er ist.
+
 ## [0.19.9] – 2026-12-23
 
 ### Fixed

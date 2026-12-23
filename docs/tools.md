@@ -62,23 +62,26 @@ Anlegen/ändern per `PATCH /api/agents/:id` (Feld `customTools`) oder ab 0.6.2 i
   "arguments": { "query": "Meier" },
   "call": {
     "callId": "665f0c…",           // Anruf-ID (= requests-Dokument, transportneutral)
-    "callerNumber": "+49151…",     // falls übermittelt
+    "callerNumber": "+49151…",     // wer anruft, falls übermittelt (ausgehend: die eigene Nummer)
     "agentId": "664a…",            // DB-Id des Agenten (fehlt beim Default-Agenten)
-    "targetNumber": "+49221…",     // angerufene DDI
+    "targetNumber": "+49221…",     // angerufene Nummer (eingehend die DDI, ausgehend das Ziel)
+    "remoteNumber": "+49151…",     // seit 0.20.0: der Mensch am anderen Ende, in beiden Richtungen
     "agentRef": "cust-7@v12",      // seit 0.19.6: Kennung aus der Antwort des Overlay-Hooks (fehlt ohne Hook)
     "externalRef": "crm-42",       // seit 0.19.6: Feld `externalRef` am Agenten (falls gesetzt)
-    "direction": "inbound",        // seit 0.19.6: Richtung des Gesprächs
+    "direction": "inbound",        // seit 0.19.6: Richtung des Gesprächs, seit 0.20.0 auch "outbound"
     "channel": "phone",            // seit 0.19.6: "phone" oder "web" (Web-Widget)
     "test": true                   // seit 0.19.6: nur in einer Testsitzung, sonst fehlt das Feld
   }
 }
 ```
 
+**Ausgehende Anrufe** *(0.20.0)*: `callerNumber` bleibt „wer anruft“ und ist dort die eigene Nummer, `targetNumber` das Ziel. Wer die Gegenseite braucht, etwa für eine Kundensuche, nimmt `remoteNumber` — das Feld meint in beiden Richtungen dieselbe Person. Eingehend ist es gleich `callerNumber`.
+
 Seit 0.19.6 stehen im `call`-Block dieselben Kennungen wie in den Ereignissen (`callId` = `call.id`, `agentRef`, `externalRef`). Damit erkennt der Empfänger, zu welchem Gespräch und welcher Fassung des Agenten ein Aufruf gehört. Für bestehende Empfänger kommen nur Felder hinzu; optionale Felder fehlen, statt leer zu sein. `test: true` heißt: Testgespräch, nichts Echtes auslösen (keinen Termin buchen, keine Nachricht verschicken) — das kann nur der Empfänger verhindern.
 
 > `callId` ist hier die **Request-ID** (`_id` des `requests`-Dokuments), aus der sich z. B. `<base>/api/requests/<id>/recording` bauen lässt. Nicht zu verwechseln mit der Kanal-Kennung `channelId` aus dem Overlay-Hook und den Ereignissen (siehe [configuration.md](configuration.md#externe-anbindung-overlay--ereignisse)). Bei Anrufen, die laut Overlay-Hook nicht protokolliert werden (`report: false`), trägt `callId` eine erkennbare Ersatzkennung der Form `unreported:<channelId>` — sie ist bewusst **keine** ObjectId.
 
-**GET** — Argumente flach als Query-Parameter (Nicht-Strings JSON-serialisiert) plus `call_id` und `caller_number`, seit 0.19.6 dazu `call_agent_ref`, `call_external_ref`, `call_direction`, `call_channel` und in einer Testsitzung `call_test=true`:
+**GET** — Argumente flach als Query-Parameter (Nicht-Strings JSON-serialisiert) plus `call_id` und `caller_number`, seit 0.19.6 dazu `call_agent_ref`, `call_external_ref`, `call_direction`, `call_channel` und in einer Testsitzung `call_test=true`, seit 0.20.0 `call_remote_number`:
 
 ```
 GET /voice-tools/crm-lookup?query=Meier&call_id=665f0c…&caller_number=%2B49151…&call_direction=inbound&call_channel=phone
@@ -122,7 +125,7 @@ Statt einzelne Endpoints zu pflegen, kann ein Agent komplette **MCP-Server** ein
 - **Fehlertoleranz:** ist der Server beim Call-Aufbau nicht erreichbar, startet der Anruf ohne dessen Tools (Warn-Log) — die Begrüßung verzögert sich nicht. Tool-Fehler (`isError`) werden wie bei HTTP-Tools zum sprechbaren `{error}`-Ergebnis.
 - **Ergebnis-Normalisierung:** `structuredContent` wird direkt übernommen, sonst werden die Text-Content-Teile konkateniert; Kappung ~4 kB wie bei HTTP-Tools.
 - **Auth v1:** statische Header (mit `${ENV:NAME}`), kein OAuth-Flow.
-- **Anrufkontext** *(0.19.6)*: `callContext` legt je Server fest, was er in `_meta` jedes Tool-Aufrufs unter dem Schlüssel `com.jungherz.voice-office-hub/call` erfährt — dieselben Felder wie der `call`-Block der HTTP-Tools. `none` (Vorgabe): nichts. `ids`: `callId`, `agentId`, `agentRef`, `externalRef`, `direction`, `channel`, aber keine Rufnummern. `full`: dazu `callerNumber` und `targetNumber`. Die Vorgabe ist aus, weil MCP-Server oft Dritten gehören und die Rufnummer des Anrufers dort bisher nicht ankam. Das Kennzeichen einer Testsitzung (`{ "test": true }`) geht in **jeder** Stufe mit, auch bei `none`: Es ist keine personenbezogene Angabe, und nur der Server kann verhindern, dass ein Test etwas Echtes auslöst. Der Schlüssel folgt der Regel der MCP-Spezifikation für eigene `_meta`-Schlüssel (Präfix in Reverse-DNS-Schreibweise).
+- **Anrufkontext** *(0.19.6)*: `callContext` legt je Server fest, was er in `_meta` jedes Tool-Aufrufs unter dem Schlüssel `com.jungherz.voice-office-hub/call` erfährt — dieselben Felder wie der `call`-Block der HTTP-Tools. `none` (Vorgabe): nichts. `ids`: `callId`, `agentId`, `agentRef`, `externalRef`, `direction`, `channel`, aber keine Rufnummern. `full`: dazu `callerNumber`, `targetNumber` und seit 0.20.0 `remoteNumber`. Die Vorgabe ist aus, weil MCP-Server oft Dritten gehören und die Rufnummer des Anrufers dort bisher nicht ankam. Das Kennzeichen einer Testsitzung (`{ "test": true }`) geht in **jeder** Stufe mit, auch bei `none`: Es ist keine personenbezogene Angabe, und nur der Server kann verhindern, dass ein Test etwas Echtes auslöst. Der Schlüssel folgt der Regel der MCP-Spezifikation für eigene `_meta`-Schlüssel (Präfix in Reverse-DNS-Schreibweise).
 
 **Latenz-Hinweis:** Für Gesprächs-Tools gilt dieselbe Dead-Air-Regel wie oben — MCP-Server mit trägen Tools (Web-Recherche etc.) lieber per `toolFilter` auf die schnellen Tools begrenzen.
 

@@ -13,9 +13,16 @@ export type SortKey = (typeof SORT_KEYS)[number];
 /** Status-Filter: die gespeicherten Werte plus „ended" = alles, was nicht mehr läuft. */
 export const STATUS_FILTERS = ["in_progress", "completed", "failed", "abandoned", "ended"] as const;
 
+/** Richtungs-Filter (0.20.0). Alte Dokumente haben kein Feld — sie sind eingehend. */
+export const DIRECTION_FILTERS = ["inbound", "outbound"] as const;
+
+/** Eingehend = alles außer ausgehend (Dokumente vor 0.20.0 kennen das Feld nicht). */
+export const INBOUND = { direction: { $ne: "outbound" } } as const;
+
 export interface ListQuery {
   mode?: string;
   status?: string;
+  direction?: string;
   /** ISO-Zeitpunkte; der Client rechnet die Tagesgrenzen in seiner Zeitzone. */
   from?: string;
   to?: string;
@@ -56,7 +63,8 @@ export function searchClauses(q: string, agentIds: Types.ObjectId[] = []): Recor
   const digits = term.replace(/\D/g, "");
   if (digits.length >= 2) {
     const rx = new RegExp(escapeRegex(digits));
-    clauses.push({ callerNumber: rx }, { targetNumber: rx });
+    // remoteNumber (0.20.0): die Gegenseite — bei ausgehenden Anrufen steht dort das Ziel.
+    clauses.push({ callerNumber: rx }, { targetNumber: rx }, { remoteNumber: rx });
   }
   if (/^web/i.test(term)) clauses.push({ callerNumber: /^web-/ });
   if (agentIds.length) clauses.push({ agentId: { $in: agentIds } });
@@ -69,11 +77,13 @@ export function buildListFilter(q: ListQuery, agentIdsByName: Types.ObjectId[] =
   if (q.mode === "agent" || q.mode === "passthrough") filter.mode = q.mode;
   if (q.status === "ended") filter.status = { $ne: "in_progress" };
   else if (q.status && (STATUS_FILTERS as readonly string[]).includes(q.status)) filter.status = q.status;
+  if (q.direction === "outbound") filter.direction = "outbound";
+  else if (q.direction === "inbound") Object.assign(filter, INBOUND);
   const from = parseDate(q.from);
   const to = parseDate(q.to);
-  if (from || to) {
-    filter.startedAt = { ...(from ? { $gte: from } : {}), ...(to ? { $lt: to } : {}) };
-  }
+  // Ausgehende Aufträge, die nie gewählt wurden (wartend, verfallen, abgebrochen), haben kein
+  // `startedAt` — sie waren nie ein Anruf und gehören nicht in die Liste (0.20.0).
+  filter.startedAt = from || to ? { ...(from ? { $gte: from } : {}), ...(to ? { $lt: to } : {}) } : { $ne: null };
   const agentId = toObjectId(q.agentId);
   if (agentId) filter.agentId = agentId;
   if (q.q?.trim()) {
@@ -131,10 +141,13 @@ export function sortStages(
 export function listProjection(withLast = false): Record<string, unknown> {
   return {
     mode: 1,
+    direction: 1,
     callerNumber: 1,
     targetNumber: 1,
+    remoteNumber: 1,
     status: 1,
     startedAt: 1,
+    answeredAt: 1,
     endedAt: 1,
     durationSec: 1,
     transcriptionStatus: 1,
@@ -188,16 +201,25 @@ export function dayExpr(tz: string): Record<string, unknown> {
 /** Grenzen der Verteilung „Erste Antwort" in Millisekunden. */
 export const FIRST_BUCKETS = { fast: 800, slow: 1500 } as const;
 
-/** Kennzahlen eines Zeitraums in einem Durchlauf ($facet). */
+/**
+ * Kennzahlen eines Zeitraums in einem Durchlauf ($facet). Alle bisherigen Kennzahlen zählen
+ * nur eingehende Anrufe (0.20.0): Ein nicht angenommener ausgehender Anruf ist kein verpasster
+ * Anrufer, und die Erste Antwort enthält dort das Warten auf die Gegenseite. Ausgehende
+ * Anrufe bekommen eine eigene Zusammenfassung.
+ */
 export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStage[] {
   const first = "$metrics.timeToFirstAudioMs";
+  const inbound = { $match: INBOUND };
+  const answered = { $eq: [{ $type: "$answeredAt" }, "date"] };
+  const ended = { $ne: ["$status", "in_progress"] };
   return [
     { $match: { startedAt: { $gte: from, $lt: to } } },
     {
       $facet: {
-        daily: [{ $group: { _id: dayExpr(tz), count: { $sum: 1 } } }],
-        status: [{ $group: { _id: "$status", count: { $sum: 1 } } }],
+        daily: [inbound, { $group: { _id: dayExpr(tz), count: { $sum: 1 } } }],
+        status: [inbound, { $group: { _id: "$status", count: { $sum: 1 } } }],
         first: [
+          inbound,
           { $match: { "metrics.timeToFirstAudioMs": { $gt: 0 } } },
           {
             $group: {
@@ -210,12 +232,14 @@ export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStag
           },
         ],
         latency: [
+          inbound,
           { $match: { "metrics.turnLatencyMs": { $gt: 0 } } },
           { $group: { _id: null, n: { $sum: 1 }, avg: { $avg: "$metrics.turnLatencyMs" } } },
         ],
         // Aufschlüsselung nur über Anrufe, die alle drei Anteile kennen — sonst ergäben die
         // Teile nicht die Summe (der gebündelte Voice-Agent meldet nur die Gesamtzeit).
         latencyParts: [
+          inbound,
           {
             $match: {
               "metrics.turnLatencyMs": { $gt: 0 },
@@ -233,7 +257,19 @@ export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStag
             },
           },
         ],
-        byAgent: [{ $group: { _id: "$agentId", count: { $sum: 1 } } }, { $sort: { count: -1 } }],
+        byAgent: [inbound, { $group: { _id: "$agentId", count: { $sum: 1 } } }, { $sort: { count: -1 } }],
+        // Ausgehend: gewählt, beendet, davon angenommen (laufende haben noch kein Ergebnis).
+        outbound: [
+          { $match: { direction: "outbound" } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              ended: { $sum: { $cond: [ended, 1, 0] } },
+              answered: { $sum: { $cond: [{ $and: [answered, ended] }, 1, 0] } },
+            },
+          },
+        ],
       },
     },
   ];
@@ -242,7 +278,8 @@ export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStag
 /** Kennzahlen je Agent: Anrufe pro Tag, Annahmequote, Ø Erste Antwort. */
 export function agentStatsPipeline(from: Date, to: Date, tz: string): PipelineStage[] {
   return [
-    { $match: { startedAt: { $gte: from, $lt: to }, agentId: { $ne: null } } },
+    // Nur eingehend (0.20.0) — die Annahmequote meint verpasste Anrufer.
+    { $match: { startedAt: { $gte: from, $lt: to }, agentId: { $ne: null }, ...INBOUND } },
     {
       $facet: {
         daily: [{ $group: { _id: { agent: "$agentId", day: dayExpr(tz) }, count: { $sum: 1 } } }],
@@ -280,6 +317,8 @@ export interface OverviewFacets {
   latency: Array<{ n: number; avg: number }>;
   latencyParts: Array<{ n: number; total: number; think: number; tts: number }>;
   byAgent: FacetCount[];
+  /** Fehlt bei Antworten älterer Aufrufer (Tests) — dann 0. */
+  outbound?: Array<{ total: number; ended: number; answered: number }>;
 }
 
 /**
@@ -338,6 +377,7 @@ export function shapeOverview(
   const rest = ranked.slice(topAgents).reduce((s, a) => s + a.count, 0);
   if (rest > 0) byAgent.push({ agentId: null, name: "Weitere", count: rest });
 
+  const o = facets.outbound?.[0];
   return {
     total,
     daily,
@@ -345,6 +385,12 @@ export function shapeOverview(
     firstAnswer,
     latency: { n: l?.n ?? 0, avgMs: l ? Math.round(l.avg) : null, parts },
     byAgent,
+    outbound: {
+      total: o?.total ?? 0,
+      ended: o?.ended ?? 0,
+      answered: o?.answered ?? 0,
+      pct: pct(o?.answered ?? 0, o?.ended ?? 0),
+    },
   };
 }
 

@@ -1,0 +1,241 @@
+import "./helpers/env.js"; // MUSS erster Import bleiben (ENV-Pinning vor config-Load)
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  prepareOutboundCall,
+  runOutboundCall,
+  type CallHandlerDeps,
+  type OutboundRun,
+} from "../src/ari/callHandler.js";
+import type { ToolContext } from "../src/tools/index.js";
+import type { ResolvedAgent } from "../src/types.js";
+import {
+  FakeChannel,
+  FakeClient,
+  FakeLocalizer,
+  FakeMedia,
+  FakeRepo,
+  FakeVoiceAgentSession,
+  settle,
+  testAgent,
+} from "./helpers/fakes.js";
+
+const REMOTE = "+4915112345678";
+const OWN = "+4930123456";
+
+// ── Vorbereitung ──────────────────────────────────────────────────────────────
+
+function prepDeps(overrides: Partial<CallHandlerDeps> = {}) {
+  const localizer = new FakeLocalizer();
+  const seen: { lookup?: string; direction?: string; strict?: boolean } = {};
+  const deps: Partial<CallHandlerDeps> = {
+    createLocalizer: () => localizer,
+    lookupLanguage: async (_agent, number) => {
+      seen.lookup = number;
+      return null;
+    },
+    loadTranslations: async () => ({}),
+    generateGreeting: async (_p, _l, opts) => {
+      seen.direction = opts?.direction;
+      return "Guten Tag, hier ist die Praxis Muster.";
+    },
+    buildCallToolset: async (_agent, opts) => {
+      seen.strict = opts?.strictMcp;
+      return { definitions: [], dispatch: async () => ({ ok: true, result: {} }), close: async () => {} };
+    },
+    ...overrides,
+  };
+  return { deps, localizer, seen };
+}
+
+const prepOpts = (fixedGreeting = false) => ({
+  requestId: "req-1",
+  remoteNumber: REMOTE,
+  callerNumber: OWN,
+  fixedGreeting,
+  signal: new AbortController().signal,
+});
+
+test("Vorbereitung: Begrüßung für ausgehend erzeugt, Gedächtnis der Gegenseite, Werkzeuge streng", async () => {
+  const p = prepDeps();
+  const prepared = await prepareOutboundCall(testAgent({ greetingPrompt: "Stell dich vor." }), prepOpts(), p.deps);
+  assert.equal(prepared.greeting.text, "Guten Tag, hier ist die Praxis Muster.");
+  assert.equal(p.seen.direction, "outbound");
+  assert.equal(p.seen.lookup, REMOTE, "Sprache der angerufenen Nummer, nicht der eigenen");
+  assert.equal(p.seen.strict, true, "ein nicht erreichbarer MCP-Server verhindert das Wählen");
+  assert.equal(p.localizer.closed, false);
+  await prepared.dispose();
+  assert.equal(p.localizer.closed, true);
+});
+
+test("Vorbereitung: misslungene Begrüßung ohne festen Text → kein Anruf; mit festem Text → dieser Text", async () => {
+  const fail = prepDeps({ generateGreeting: async () => { throw new Error("LLM aus"); } });
+  const agent = testAgent({ greetingPrompt: "Stell dich vor.", greeting: "Danke für Ihren Anruf" });
+  await assert.rejects(prepareOutboundCall(agent, prepOpts(false), fail.deps), /Begrüßung/);
+  assert.equal(fail.localizer.closed, true, "aufgeräumt");
+
+  const fixed = prepDeps({ generateGreeting: async () => undefined });
+  const overlaid = testAgent({ greetingPrompt: "Stell dich vor.", greeting: "Hallo Frau Muster" });
+  const prepared = await prepareOutboundCall(overlaid, prepOpts(true), fixed.deps);
+  assert.equal(prepared.greeting.text, "Hallo Frau Muster");
+});
+
+test("Vorbereitung: Werkzeuge nicht ladbar → kein Anruf", async () => {
+  const p = prepDeps({
+    buildCallToolset: async () => {
+      throw new Error('MCP-Server "crm" nicht erreichbar');
+    },
+  });
+  await assert.rejects(prepareOutboundCall(testAgent(), prepOpts(), p.deps), /crm/);
+  assert.equal(p.localizer.closed, true);
+});
+
+test("Vorbereitung: ohne greetingPrompt gilt der gespeicherte Text, kein Modellaufruf", async () => {
+  let calls = 0;
+  const p = prepDeps({ generateGreeting: async () => { calls++; return "x"; } });
+  const prepared = await prepareOutboundCall(testAgent({ greeting: "Guten Tag" }), prepOpts(), p.deps);
+  assert.equal(calls, 0);
+  assert.equal(prepared.greeting.text, "Guten Tag");
+});
+
+// ── Gespräch ──────────────────────────────────────────────────────────────────
+
+function outboundCall(opts: { agent?: ResolvedAgent; run?: Partial<OutboundRun>; deps?: Partial<CallHandlerDeps> } = {}) {
+  const client = new FakeClient();
+  const channel = new FakeChannel("out-1");
+  const media = new FakeMedia();
+  const session = new FakeVoiceAgentSession();
+  const repo = new FakeRepo();
+  const agent = opts.agent ?? testAgent({ voiceProvider: "native" });
+  const localizer = new FakeLocalizer();
+  const sessionOpts: Array<Record<string, unknown>> = [];
+  const contexts: ToolContext[] = [];
+  let ended = 0;
+  let recordings = 0;
+  const transfers: Array<{ target: string; caller?: string }> = [];
+  const deps: Partial<CallHandlerDeps> = {
+    createMedia: () => media,
+    createSession: (_a, o) => {
+      sessionOpts.push(o as unknown as Record<string, unknown>);
+      return session;
+    },
+    repo,
+    startBridgeRecording: async () => {
+      recordings++;
+      return null;
+    },
+    runPostCallSummary: async () => {},
+    resolveOutboundTransfer: (_agent, target, caller) => {
+      transfers.push({ target, ...(caller ? { caller } : {}) });
+      return { target };
+    },
+    transferIntoBridge: async () => ({ connected: false }),
+    lookupLanguage: async () => null,
+    loadTranslations: async () => ({}),
+    rememberLanguage: async () => {},
+    ensureTranslations: async () => {},
+    ...opts.deps,
+  };
+  const run: OutboundRun = {
+    requestId: "req-out",
+    localizer,
+    greeting: { agent, text: agent.greeting },
+    toolset: {
+      definitions: [],
+      dispatch: async (name, _raw, ctx) => {
+        contexts.push(ctx);
+        // Wie das echte transfer_call: über den Kontext des Anrufs weiterleiten.
+        if (name === "transfer_call") await ctx.requestTransfer?.("121");
+        return { ok: true, result: { ok: true } };
+      },
+      close: async () => {},
+    },
+    metrics: { greetingLanguage: "en", priorSource: "profile" },
+    answeredAt: Date.now(),
+    firstSpeaker: "agent",
+    recording: false,
+    onEnded: () => {
+      ended++;
+    },
+    ...opts.run,
+  };
+  const start = () =>
+    runOutboundCall(client.asAri(), channel.asAri(), agent, { callerNumber: OWN, remoteNumber: REMOTE }, run, deps);
+  return { client, channel, media, session, repo, run, sessionOpts, contexts, transfers, start, ended: () => ended, recordings: () => recordings };
+}
+
+test("Gespräch: kein Rufton, kein answer(), kein neuer Request — die Vorbereitung gilt", async () => {
+  const s = outboundCall();
+  await s.start();
+  assert.equal(s.channel.ringing, false);
+  assert.equal(s.channel.answered, false);
+  assert.equal(s.repo.requests.length, 0, "der Auftrag ist der Request");
+  assert.equal(s.session.started, true);
+  assert.ok(s.client.bridge.channels.includes("out-1"));
+  assert.equal(s.sessionOpts[0]?.firstSpeaker, undefined, "Agent spricht zuerst");
+  assert.equal(s.recordings(), 0, "Aufnahme nur auf Auftrag — auch wenn der Agent sie erlaubt");
+});
+
+test("Gespräch: erst zuhören und Aufnahme, wenn der Auftrag es sagt", async () => {
+  const s = outboundCall({ run: { firstSpeaker: "callee", recording: true } });
+  await s.start();
+  assert.equal(s.sessionOpts[0]?.firstSpeaker, "callee");
+  assert.equal(s.recordings(), 1);
+});
+
+test("Gespräch: Werkzeuge sehen Richtung und Gegenseite", async () => {
+  const s = outboundCall();
+  await s.start();
+  await s.session.emitFunctionCall([{ name: "lookup_customer" }]);
+  const ctx = s.contexts[0]!;
+  assert.equal(ctx.direction, "outbound");
+  assert.equal(ctx.callerNumber, OWN, "callerNumber bleibt „wer anruft“");
+  assert.equal(ctx.remoteNumber, REMOTE);
+  assert.equal(ctx.targetNumber, REMOTE);
+  assert.equal(ctx.callId, "req-out");
+});
+
+test("Gespräch: Gegenseite legt auf → completed/callee, Metriken der Vorbereitung, onEnded", async () => {
+  const s = outboundCall();
+  await s.start();
+  assert.equal(s.ended(), 0, "läuft noch");
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "callee" }]);
+  assert.equal(s.repo.metrics?.greetingLanguage, "en");
+  assert.equal(s.repo.metrics?.priorSource, "profile");
+  assert.equal(s.ended(), 1);
+});
+
+test("Gespräch: Abbruch über die API → sofort auflegen, endedReason cancelled", async () => {
+  const ctrl = new AbortController();
+  const s = outboundCall({ run: { cancelSignal: ctrl.signal } });
+  await s.start();
+  ctrl.abort();
+  await settle();
+  assert.equal(s.channel.hangups.length, 1);
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "cancelled" }]);
+});
+
+test("Gespräch: gleich wieder aufgelegt zählt als angenommen (completed), nicht abandoned", async () => {
+  const s = outboundCall();
+  s.channel.gone = true; // Kanal schon weg, bevor er in die Bridge kommt
+  (s.client as unknown as { goneChannels: Set<string> }).goneChannels.add("out-1");
+  await s.start();
+  await settle(6);
+  assert.equal(s.repo.finalized[0]?.status, "completed");
+  assert.equal(s.repo.finalized[0]?.endedReason, "callee");
+  assert.equal(s.ended(), 1);
+});
+
+test("Gespräch: Weiterleitung mit useTransferCallerId zeigt die Gegenseite als Absender", async () => {
+  const s = outboundCall({ agent: testAgent({ voiceProvider: "native", useTransferCallerId: true }) });
+  await s.start();
+  await s.session.emitFunctionCall([{ name: "transfer_call" }]);
+  await settle(6);
+  assert.equal(s.transfers[0]?.caller, REMOTE);
+});

@@ -21,7 +21,7 @@ import type { ResolvedAgent } from "../types.js";
 import { fetchWithTimeout } from "../util/http.js";
 import { logger } from "../util/logger.js";
 import { signBody } from "../util/signature.js";
-import { applyOverlay, fromDoc } from "./agentResolver.js";
+import { resolveWithOverlay } from "./agentResolver.js";
 
 const log = logger.child({ mod: "callResolver" });
 
@@ -167,7 +167,7 @@ async function mergeOverlay(
     return agent;
   }
 
-  const { doc: merged, ignored, invalid, reasons, accepted } = applyOverlay(
+  const { agent: resolved, ignored, invalid, reasons, accepted } = resolveWithOverlay(
     doc,
     overlay as Record<string, unknown>,
   );
@@ -180,14 +180,6 @@ async function mergeOverlay(
   if (invalid.length) {
     log.warn("Overlay-Werte ungültig — verworfen", { keys: invalid, reasons, agent: agent.name });
   }
-
-  const resolved = fromDoc(merged);
-  // Ausdrücklich leere Tool-Liste bleibt leer. `fromDoc` setzt bei leerem Array die
-  // Defaults (transfer_call/end_call) — genau das würde eine reine Ansage aushebeln.
-  // Gelesen wird der übernommene Wert, nie der rohe: Ein verworfenes `tools` darf nicht
-  // auf diesem Umweg doch wirken.
-  const tools = accepted.tools;
-  if (Array.isArray(tools)) resolved.tools = tools.map(String);
 
   const speak = accepted.speak;
   if (speakOverlayIsIncomplete(speak, agent.speak.provider, resolved.speak.provider)) {

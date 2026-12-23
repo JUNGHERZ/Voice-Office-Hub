@@ -306,6 +306,9 @@ export const STATUS = {
   failed: ["Fehlgeschlagen", "glass-badge--error"],
   abandoned: ["Nicht angenommen", ""],
   in_progress: ["Läuft", "glass-badge--primary"],
+  // Ausgehende Aufträge vor dem Wählen (0.20.0) — in der Liste nie zu sehen, im Detail schon.
+  queued: ["Wartet", ""],
+  preparing: ["Wird vorbereitet", ""],
 };
 
 export function statusOf(r) {
@@ -320,6 +323,20 @@ export function modeOf(mode) {
 export function callerLabel(r) {
   const raw = (r && r.callerNumber) || "unbekannt";
   return /^web-/.test(raw) ? "Web" : raw;
+}
+
+/** Ausgehender Anruf (0.20.0)? Ältere Anrufe kennen das Feld nicht — sie sind eingehend. */
+export function isOutbound(r) {
+  return !!r && r.direction === "outbound";
+}
+
+/**
+ * Die Gegenseite für Listen: eingehend der Anrufer, ausgehend die angerufene Nummer mit
+ * Pfeil (0.20.0). Wer anruft, steht ausgehend in `callerNumber` — das ist die eigene Nummer.
+ */
+export function partyLabel(r) {
+  if (isOutbound(r)) return `↗ ${r.remoteNumber || r.targetNumber || "unbekannt"}`;
+  return callerLabel(r);
 }
 
 const nf = (min, max) => new Intl.NumberFormat("de-DE", { minimumFractionDigits: min, maximumFractionDigits: max });

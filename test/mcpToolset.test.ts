@@ -169,6 +169,22 @@ test("MCP: unerreichbarer Server → Toolset ohne MCP-Tools, Call startet trotzd
   await ts.close();
 });
 
+// Ausgehend (0.20.0) zählt ein nicht erreichbarer MCP-Server als gescheiterte Vorbereitung:
+// Lieber nicht anrufen als ein Gespräch ohne die Werkzeuge, für die es geführt wird.
+test("MCP: strikt (ausgehend) → unerreichbarer Server verhindert das Toolset, ohne URL im Fehler", async () => {
+  resetMcpToolCache();
+  const agent = testAgent({
+    tools: ["end_call"],
+    customTools: [],
+    mcpServers: [mcpServerCfg({ name: "tot", url: "http://127.0.0.1:9/mcp", timeoutMs: 800 })],
+  });
+  await assert.rejects(buildCallToolset(agent, { strictMcp: true }), (err: Error) => {
+    assert.match(err.message, /"tot" nicht erreichbar/);
+    assert.doesNotMatch(err.message, /127\.0\.0\.1/);
+    return true;
+  });
+});
+
 // ── Kontext für Werkzeuge (0.19.6) ───────────────────────────────────────────
 
 const callCtx: ToolContext = {

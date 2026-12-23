@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { config } from "../src/config.js";
 import { createTurnGate, type TurnGate } from "../src/duplex/controller.js";
-import { NativeSession } from "../src/native/nativeSession.js";
+import { CALLEE_FIRST_SPEECH_CAP_MS, CALLEE_FIRST_WAIT_MS, NativeSession } from "../src/native/nativeSession.js";
 import type { ChatStreamRequest } from "../src/native/llmStream.js";
 import type { LlmStreamResult, ChatMessage } from "../src/native/types.js";
 import type { FunctionDefinition } from "../src/voice/types.js";
@@ -116,6 +116,8 @@ function makeSession(
     pendingPlayoutMs?: () => number;
     /** Gesprächsführung (nur duplex-Agenten bekommen eine). */
     turnGate?: TurnGate;
+    /** Wer zuerst spricht (0.20.0, ausgehende Anrufe). */
+    firstSpeaker?: "agent" | "callee";
   } = {},
 ) {
   const stt = new FakeStt();
@@ -152,6 +154,7 @@ function makeSession(
     opts.pendingPlayoutMs,
     true,
     opts.turnGate,
+    opts.firstSpeaker,
   );
 
   const events: Array<[string, unknown?]> = [];
@@ -1859,5 +1862,80 @@ test("Modellkette: eine Angabe ohne Komma verhält sich wie vor 0.18.0", async (
   await settle();
   assert.deepEqual(s.llmCalls.map((c) => c.model), ["nur/eins"]);
   assert.equal(s.session.getUsage()!.llmFallbacks, undefined, "kein Ausweichen, keine Metrik");
+  s.session.close();
+});
+
+// ── Ausgehend: die Gegenseite spricht zuerst (0.20.0) ────────────────────────
+
+test("firstSpeaker callee: start() schweigt und wartet auf die Gegenseite", async () => {
+  const s = makeSession([], "Guten Tag, hier ist die Praxis Muster.", { firstSpeaker: "callee" });
+  await s.session.start();
+  assert.deepEqual(s.tts.texts, [], "noch keine Begrüßung");
+  const wait = s.timers.filter((t) => !t.cancelled);
+  assert.equal(wait.length, 1);
+  assert.equal(wait[0]?.ms, CALLEE_FIRST_WAIT_MS);
+  s.session.close();
+});
+
+test("firstSpeaker callee: erstes Turn-Ende → Begrüßung statt LLM-Turn, Gesagtes in der Historie", async () => {
+  const s = makeSession(
+    [
+      async (_req, onDelta) => {
+        onDelta("Es geht um Ihren Termin.");
+        return { content: "Es geht um Ihren Termin.", toolCalls: [] };
+      },
+    ],
+    "Guten Tag, hier ist die Praxis Muster.",
+    { firstSpeaker: "callee" },
+  );
+  await s.session.start();
+  s.stt.speech();
+  s.stt.turn("Müller?");
+  await settle();
+  assert.equal(s.llmCalls.length, 0, "kein LLM-Turn für die Meldung");
+  assert.deepEqual(s.tts.texts, ["Guten Tag, hier ist die Praxis Muster."]);
+  const texts = s.events.filter(([e]) => e === "conversationText").map(([, a]) => a as { role: string; content: string });
+  assert.deepEqual(
+    texts.map((t) => `${t.role}:${t.content}`),
+    ["user:Müller?", "assistant:Guten Tag, hier ist die Praxis Muster."],
+  );
+  assert.ok(s.timers.every((t) => t.cancelled), "Frist aufgehoben");
+
+  // Der nächste Turn ist ein normaler — mit Meldung und Begrüßung im Verlauf.
+  s.stt.turn("Ja, worum geht es?");
+  await waitFor(() => s.llmCalls.length === 1);
+  const contents = s.llmCalls[0]!.messages.map((m) => m.content);
+  assert.ok(contents.includes("Müller?"));
+  assert.ok(contents.includes("Guten Tag, hier ist die Praxis Muster."));
+  s.session.close();
+});
+
+test("firstSpeaker callee: Schweigen → Begrüßung nach der Frist", async () => {
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee" });
+  await s.session.start();
+  fireTimer(s.timers);
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  fireTimer(s.timers); // ein zweites Auslösen spricht nicht noch einmal
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  s.session.close();
+});
+
+test("firstSpeaker callee: Gegenseite spricht ohne Turn-Ende → Begrüßung nach der Obergrenze", async () => {
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee" });
+  await s.session.start();
+  s.stt.speech();
+  const active = s.timers.filter((t) => !t.cancelled);
+  assert.equal(active.length, 1);
+  assert.equal(active[0]?.ms, CALLEE_FIRST_SPEECH_CAP_MS);
+  active[0]!.fn();
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  s.session.close();
+});
+
+test("firstSpeaker agent (Vorgabe): Begrüßung sofort, wie bisher", async () => {
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "agent" });
+  await s.session.start();
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  assert.equal(s.timers.length, 0);
   s.session.close();
 });

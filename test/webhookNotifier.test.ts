@@ -240,3 +240,129 @@ test("Ohne URL reicht der Dekorator das Repo unverändert durch", async () => {
   await r.createRequest({ channelId: "chan-9", mode: "agent" });
   assert.equal(events.length, 0);
 });
+
+// ── Ausgehende Anrufe (0.20.0) ───────────────────────────────────────────────
+
+const outboundDoc = (extra: Record<string, unknown> = {}) => ({
+  _id: "req-out",
+  direction: "outbound",
+  mode: "agent",
+  status: "in_progress",
+  agentId: "agent-1",
+  callerNumber: "+4930123456",
+  targetNumber: "+4915112345678",
+  remoteNumber: "+4915112345678",
+  agentRef: "lead-7",
+  createdAt: new Date("2026-12-23T10:00:00.000Z"),
+  outbound: { idempotencyKey: "k-1" },
+  ...extra,
+});
+
+function outboundBase(over: Partial<typeof repo> = {}): typeof repo {
+  return {
+    ...fakeBase(),
+    markDialing: async () => new Date("2026-12-23T10:00:05.000Z"),
+    markRinging: async () => true,
+    markAnswered: async () => new Date("2026-12-23T10:00:12.000Z"),
+    failOrder: async () => true,
+    failOrphanedRequests: async () => ["req-a", "req-b"],
+    ...over,
+  } as typeof repo;
+}
+
+test("Ausgehend: call.started beim Wählen, dann ringing, answered und ended — mit allen Zeitpunkten", async () => {
+  const { sink, events } = fakeSink();
+  let doc: Record<string, unknown> = outboundDoc();
+  const r = createEventRepo(outboundBase(), sink, { enabled: true, loadRequest: async () => doc });
+
+  await r.markDialing("req-out", "out-1");
+  await r.markRinging("req-out");
+  await r.markAnswered("req-out");
+  doc = outboundDoc({
+    status: "completed",
+    startedAt: new Date("2026-12-23T10:00:05.000Z"),
+    answeredAt: new Date("2026-12-23T10:00:12.000Z"),
+    endedAt: new Date("2026-12-23T10:01:12.000Z"),
+    durationSec: 60,
+    ringSec: 7,
+    endedReason: "callee",
+  });
+  await r.finalizeRequest("req-out", "completed", undefined, "callee");
+
+  assert.deepEqual(events.map((e) => e.event), ["call.started", "call.ringing", "call.answered", "call.ended"]);
+  assert.deepEqual(events.map((e) => e.payload.seq), [0, 1, 2, 3]);
+  const started = events[0]!.payload;
+  assert.equal(started.call.direction, "outbound");
+  assert.equal(started.call.from, "+4930123456", "from = wer anruft (die eigene Nummer)");
+  assert.equal(started.call.to, "+4915112345678");
+  assert.equal(started.call.remoteNumber, "+4915112345678");
+  assert.equal(started.call.channelId, "out-1");
+  assert.equal(started.call.startedAt, "2026-12-23T10:00:05.000Z");
+  assert.equal(started.agentRef, "lead-7");
+  assert.ok(events[1]!.payload.call.ringingAt);
+  assert.equal(events[2]!.payload.call.answeredAt, "2026-12-23T10:00:12.000Z");
+  const ended = events[3]!.payload.call;
+  assert.equal(ended.createdAt, "2026-12-23T10:00:00.000Z");
+  assert.equal(ended.startedAt, "2026-12-23T10:00:05.000Z");
+  assert.equal(ended.answeredAt, "2026-12-23T10:00:12.000Z");
+  assert.equal(ended.durationSec, 60, "Dauer ab Annahme");
+  assert.equal(ended.ringSec, 7);
+  assert.equal(ended.endedReason, "callee");
+  assert.equal(ended.idempotencyKey, "k-1");
+});
+
+test("Ausgehend: nicht angenommen → call.failed mit Grund, ohne answeredAt", async () => {
+  const { sink, events } = fakeSink();
+  let doc: Record<string, unknown> = outboundDoc();
+  const r = createEventRepo(outboundBase(), sink, { enabled: true, loadRequest: async () => doc });
+  await r.markDialing("req-out", "out-1");
+  doc = outboundDoc({ status: "failed", startedAt: new Date("2026-12-23T10:00:05.000Z"), endedReason: "busy", durationSec: 0, ringSec: 3 });
+  await r.finalizeRequest("req-out", "failed", undefined, "busy");
+  assert.deepEqual(events.map((e) => e.event), ["call.started", "call.failed"]);
+  const failed = events[1]!.payload.call;
+  assert.equal(failed.endedReason, "busy");
+  assert.equal("answeredAt" in failed, false);
+  assert.equal(failed.startedAt, "2026-12-23T10:00:05.000Z");
+});
+
+test("Ausgehend: nie gewählt → nur call.failed, ohne call.started und ohne startedAt", async () => {
+  const { sink, events } = fakeSink();
+  const doc = outboundDoc({ status: "failed", endedReason: "expired" });
+  const r = createEventRepo(outboundBase(), sink, { enabled: true, loadRequest: async () => doc });
+  await r.failOrder("req-out", "expired");
+  assert.deepEqual(events.map((e) => e.event), ["call.failed"]);
+  const call = events[0]!.payload.call;
+  assert.equal(call.endedReason, "expired");
+  assert.equal(call.direction, "outbound");
+  assert.equal(call.createdAt, "2026-12-23T10:00:00.000Z");
+  assert.equal("startedAt" in call, false);
+  assert.equal(call.idempotencyKey, "k-1");
+  assert.equal(events[0]!.payload.seq, 0);
+
+  const { sink: s2, events: e2 } = fakeSink();
+  const noop = createEventRepo(outboundBase({ failOrder: async () => false }), s2, { enabled: true, loadRequest: async () => doc });
+  assert.equal(await noop.failOrder("req-out", "expired"), false);
+  assert.equal(e2.length, 0, "schon anderweitig beendet: kein zweites Ereignis");
+});
+
+test("Neustart: laufende Anrufe enden mit engine_restart und je einem call.failed", async () => {
+  const { sink, events } = fakeSink();
+  const r = createEventRepo(outboundBase(), sink, {
+    enabled: true,
+    loadRequest: async (id) => outboundDoc({ _id: id, status: "failed", endedReason: "engine_restart", startedAt: new Date("2026-12-23T10:00:05.000Z") }),
+  });
+  const ids = await r.failOrphanedRequests();
+  assert.deepEqual(ids, ["req-a", "req-b"]);
+  assert.deepEqual(events.map((e) => `${e.event}:${e.payload.call.id}:${e.payload.call.endedReason}`), [
+    "call.failed:req-a:engine_restart",
+    "call.failed:req-b:engine_restart",
+  ]);
+});
+
+test("Eingehend: direction inbound und remoteNumber = Anrufer im Umschlag", async () => {
+  const { sink, events } = fakeSink();
+  const r = createEventRepo(fakeBase(), sink, { enabled: true, loadRequest: async () => endedDoc });
+  await r.createRequest({ channelId: "chan-9", mode: "agent", callerNumber: "+49171", targetNumber: "+49236" });
+  assert.equal(events[0]!.payload.call.direction, "inbound");
+  assert.equal(events[0]!.payload.call.remoteNumber, "+49171");
+});

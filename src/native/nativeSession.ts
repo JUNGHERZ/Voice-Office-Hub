@@ -106,6 +106,19 @@ interface Speculation {
   abort?: AbortController;
 }
 
+/**
+ * Ausgehend mit `firstSpeaker: "callee"` (0.20.0): So lange wartet der Agent auf ein erstes
+ * Wort, bevor er seine Begrüßung spricht. Viele melden sich mit ihrem Namen, manche sagen
+ * gar nichts — dann soll die Leitung nicht stumm bleiben.
+ */
+export const CALLEE_FIRST_WAIT_MS = 3000;
+/**
+ * Obergrenze, wenn die Gegenseite zu sprechen begonnen hat, das Turn-Ende aber ausbleibt
+ * (Rauschen, eine lange Ansage). Danach begrüßt der Agent trotzdem — er darf nicht stumm
+ * hängen bleiben.
+ */
+export const CALLEE_FIRST_SPEECH_CAP_MS = 8000;
+
 /** Vergleich Eager- vs. Final-Transkript: Interpunktion/Großschreibung egal, Wortlaut zählt. */
 function sameUtterance(a: string, b: string): boolean {
   const norm = (s: string) => s.toLowerCase().replace(/[\s.,!?;:…\-–—]+/gu, " ").trim();
@@ -173,6 +186,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
   private flushMarks: number[] = [];
   /** Steht der Text der laufenden Einheit vorab fest (Greeting, injectMessage)? (0.19.9) */
   private scriptedUnit = false;
+  /**
+   * Ausgehend, Gegenseite spricht zuerst (0.20.0): Die Begrüßung wartet auf das erste
+   * Turn-Ende oder die Frist. Solange das gilt, startet kein LLM-Turn.
+   */
+  private awaitingCallee = false;
+  private cancelCalleeTimer?: () => void;
 
   // Gesprächsführung (0.13.0) — nur wirksam, wenn ein turnGate injiziert wurde.
   /** Konfidenz des letzten Flux-Update MIT Text; beim EndOfTurn liefert Flux keine. */
@@ -223,6 +242,11 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
      * durch diese Klasse, nur einen zusätzlichen Halt davor.
      */
     private readonly turnGate?: TurnGate,
+    /**
+     * Wer zuerst spricht (0.20.0, nur ausgehende Anrufe): `callee` = der Agent hört erst zu
+     * und begrüßt nach dem ersten Turn-Ende der Gegenseite oder nach CALLEE_FIRST_WAIT_MS.
+     */
+    private readonly firstSpeaker: "agent" | "callee" = "agent",
   ) {
     super();
     this.deps = { ...defaultDeps, ...depsOverride };
@@ -289,16 +313,43 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.emit("welcome", randomUUID());
     this.emit("settingsApplied");
 
-    if (this.agent.greeting) {
-      // Transkript-Parität zum Deepgram-Agent: das Greeting erscheint als Assistant-Turn.
-      this.startSpeechUnit();
-      this.scriptedUnit = true;
-      this.history.addAssistant(this.agent.greeting);
-      this.assistantTurnRecorded = true;
-      this.emit("conversationText", { role: "assistant", content: this.agent.greeting });
-      this.speak(this.agent.greeting, this.generation);
-      this.flushTts();
+    if (!this.agent.greeting) return;
+    if (this.firstSpeaker === "callee" && this.listen) {
+      // Erst zuhören: Die Begrüßung fällt nach dem ersten Turn-Ende der Gegenseite oder
+      // nach der Frist — je nachdem, was zuerst kommt.
+      this.awaitingCallee = true;
+      this.armCalleeTimer(CALLEE_FIRST_WAIT_MS);
+      return;
     }
+    this.speakGreeting();
+  }
+
+  /** Begrüßung als Assistant-Turn — Transkript-Parität zum Deepgram-Agent. */
+  private speakGreeting(): void {
+    const greeting = this.agent.greeting;
+    if (!greeting || this.closed) return;
+    this.startSpeechUnit();
+    this.scriptedUnit = true;
+    this.history.addAssistant(greeting);
+    this.assistantTurnRecorded = true;
+    this.emit("conversationText", { role: "assistant", content: greeting });
+    this.speak(greeting, this.generation);
+    this.flushTts();
+  }
+
+  private armCalleeTimer(ms: number): void {
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = this.deps.setTimer(() => this.finishCalleeWait("timeout"), ms);
+  }
+
+  /** Warten auf die Gegenseite beenden und begrüßen (0.20.0). */
+  private finishCalleeWait(why: "turn" | "timeout"): void {
+    if (!this.awaitingCallee || this.closed) return;
+    this.awaitingCallee = false;
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = undefined;
+    this.log.info(why === "turn" ? "Gegenseite hat sich gemeldet — Begrüßung" : "Gegenseite schweigt — Begrüßung");
+    this.speakGreeting();
   }
 
   sendAudio(chunk: Buffer): void {
@@ -320,6 +371,13 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   injectMessage(message: string): void {
     if (this.closed) return;
+    // Eine Ansage vor der Begrüßung ersetzt das Warten auf die Gegenseite (0.20.0) — sonst
+    // fiele die Begrüßung später mitten in die Ansage.
+    if (this.awaitingCallee) {
+      this.awaitingCallee = false;
+      this.cancelCalleeTimer?.();
+      this.cancelCalleeTimer = undefined;
+    }
     // Kanned-Ansage (z. B. Transfer-Fehlschlag): laufenden Turn verwerfen, Zeile sprechen.
     // Die danach eintreffende (stale) Tool-Response landet nur in der Historie — keine
     // automatische LLM-Fortsetzung, kein Doppel-Sprechen.
@@ -338,6 +396,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.closed = true;
     this.cancelHoldTimer?.();
     this.cancelHoldTimer = undefined;
+    this.cancelCalleeTimer?.();
+    this.cancelCalleeTimer = undefined;
     this.heldText = undefined;
     this.cancelActiveTurn();
     this.stt.close();
@@ -431,9 +491,26 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Barge-in-Kette: callHandler flusht die Media-Queue; wir verwerfen LLM/TTS.
       this.emit("userStartedSpeaking");
       this.cancelActiveTurn(unplayed);
+      // Die Gegenseite meldet sich (0.20.0): auf ihr Turn-Ende warten, aber nicht endlos.
+      if (this.awaitingCallee) this.armCalleeTimer(CALLEE_FIRST_SPEECH_CAP_MS);
     });
     this.stt.on("turnEnded", (transcript: string) => {
       if (this.closed) return;
+      if (this.awaitingCallee) {
+        // Erstes Turn-Ende der Gegenseite (0.20.0): Was sie gesagt hat, gehört in die
+        // Historie — gesprochen wird aber die Begrüßung, kein LLM-Turn. Spekulation und
+        // Gesprächsführung bleiben außen vor: Ein „Müller?“ ist kein unfertiger Satz.
+        const spec = this.speculation;
+        this.speculation = undefined;
+        if (spec) this.abortSpeculation(spec);
+        const said = transcript.trim();
+        if (said) {
+          this.history.addUser(said);
+          this.emit("conversationText", { role: "user", content: said, ...this.independentLanguage() });
+        }
+        this.finishCalleeWait("turn");
+        return;
+      }
       const text = transcript.trim();
       const spec = this.speculation;
       this.speculation = undefined;
@@ -477,7 +554,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       this.beginUserTurn(ready);
     });
     this.stt.on("eagerTurnEnded", (transcript: string) => {
-      if (this.closed || !this.eagerEnabled) return;
+      // Vor der Begrüßung gibt es nichts zu spekulieren (0.20.0).
+      if (this.closed || !this.eagerEnabled || this.awaitingCallee) return;
       const text = transcript.trim();
       if (!text) return;
       const prev = this.speculation;

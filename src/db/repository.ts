@@ -21,6 +21,11 @@ export interface NewRequestInput {
   externalRef?: string;
   /** Ob das Overlay griff. Nur gesetzt, wenn ein Hook konfiguriert ist. */
   resolverStatus?: "ok" | "unavailable";
+  /**
+   * Nummer der Gegenseite (0.20.0). Fehlt sie, gilt bei einem eingehenden Anruf der Anrufer —
+   * ausgehende Gespräche entstehen nicht hier, sondern als Auftrag (siehe outbound/orderStore.ts).
+   */
+  remoteNumber?: string;
 }
 
 export interface TranscriptTurn {
@@ -50,10 +55,60 @@ export async function createRequest(input: NewRequestInput): Promise<string> {
     agentRef: input.agentRef,
     externalRef: input.externalRef,
     resolverStatus: input.resolverStatus,
+    direction: "inbound",
+    remoteNumber: input.remoteNumber ?? input.callerNumber,
     startedAt: new Date(),
     status: "in_progress",
   });
   return doc.id;
+}
+
+// ── Ausgehende Aufträge (0.20.0) ─────────────────────────────────────────────
+// Angelegt werden sie von der API (outbound/orderStore.ts). Hier stehen nur die Übergänge,
+// an denen Ereignisse hängen — der Ereignis-Dekorator (callRepo.ts) sieht so jeden davon.
+
+/**
+ * Das Wählen beginnt: Ab hier ist der Auftrag ein Gespräch (`in_progress`, `startedAt`).
+ * Geschrieben VOR dem Originate — stürzt die Engine danach ab, findet der Boot-Sweep ein
+ * laufendes Gespräch und beendet es, statt den Auftrag ein zweites Mal klingeln zu lassen.
+ * Liefert den Zeitpunkt, oder null, wenn der Auftrag nicht mehr in Vorbereitung war.
+ */
+export async function markDialing(id: string, channelId: string): Promise<Date | null> {
+  const startedAt = new Date();
+  const res = await RequestModel.updateOne(
+    { _id: id, status: "preparing" },
+    { $set: { status: "in_progress", startedAt, channelId } },
+  );
+  return res.modifiedCount ? startedAt : null;
+}
+
+/** Es klingelt beim Ziel. Nur der erste Hinweis zählt (true), weitere sind Wiederholungen. */
+export async function markRinging(id: string): Promise<boolean> {
+  const res = await RequestModel.updateOne(
+    { _id: id, "outbound.ringingAt": null },
+    { $set: { "outbound.ringingAt": new Date() } },
+  );
+  return res.modifiedCount > 0;
+}
+
+/** Der Angerufene hat abgehoben. Ab hier zählt die Gesprächsdauer. */
+export async function markAnswered(id: string): Promise<Date> {
+  const answeredAt = new Date();
+  await RequestModel.updateOne({ _id: id }, { $set: { answeredAt } });
+  return answeredAt;
+}
+
+/**
+ * Auftrag beenden, der nie gewählt wurde (`expired`, `cancelled`, `preparation_failed`) —
+ * nur, solange er noch wartet oder vorbereitet wird. Liefert false, wenn ihn inzwischen
+ * etwas anderes weitergebracht hat. Das Overlay wird dabei entfernt (siehe Request-Schema).
+ */
+export async function failOrder(id: string, endedReason: string): Promise<boolean> {
+  const res = await RequestModel.updateOne(
+    { _id: id, status: { $in: ["queued", "preparing"] } },
+    { $set: { status: "failed", endedReason, endedAt: new Date() }, $unset: { "outbound.overlay": 1 } },
+  );
+  return res.modifiedCount > 0;
 }
 
 export async function appendTranscript(id: string, turn: TranscriptTurn): Promise<void> {
@@ -215,14 +270,24 @@ export async function finalizeRequest(
 ): Promise<void> {
   const endedAt = new Date();
   // Anruflänge aus startedAt ableiten (immer, auch ohne Aufnahme — für Abrechnung/Statistik).
-  const doc = await RequestModel.findById(id, { startedAt: 1 }).lean();
+  const doc = await RequestModel.findById(id, { startedAt: 1, answeredAt: 1, direction: 1 }).lean();
   const set: Record<string, unknown> = { status, endedAt };
-  if (doc?.startedAt) {
-    set.durationSec = Math.max(0, Math.round((endedAt.getTime() - new Date(doc.startedAt).getTime()) / 1000));
+  const seconds = (from: Date | string, to: Date | string) =>
+    Math.max(0, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 1000));
+  if (doc?.direction === "outbound") {
+    // Ausgehend zählt die Dauer ab der Annahme, die Klingelzeit steht getrennt (0.20.0).
+    // Ohne Annahme gab es kein Gespräch: Dauer 0, die ganze Zeit war Klingeln.
+    set.durationSec = doc.answeredAt ? seconds(doc.answeredAt, endedAt) : 0;
+    if (doc.startedAt) set.ringSec = seconds(doc.startedAt, doc.answeredAt ?? endedAt);
+  } else if (doc?.startedAt) {
+    set.durationSec = seconds(doc.startedAt, endedAt);
   }
   if (metrics) set.metrics = metrics;
   if (endedReason) set.endedReason = endedReason;
-  await RequestModel.updateOne({ _id: id }, { $set: set });
+  await RequestModel.updateOne(
+    { _id: id },
+    { $set: set, ...(doc?.direction === "outbound" ? { $unset: { "outbound.overlay": 1 } } : {}) },
+  );
 }
 
 /**
@@ -231,11 +296,30 @@ export async function finalizeRequest(
  * diese Anrufe existieren nicht mehr. Als failed markieren, damit Live-Ansicht und
  * Statistik sauber bleiben. endedAt bleibt bewusst leer (die echte Endezeit ist
  * unbekannt; eine Dauer aus „jetzt" wäre um Tage falsch — UI zeigt dann „—").
+ *
+ * Seit 0.20.0 mit eigenem Grund `engine_restart` und mit Abschluss-Ereignis (callRepo.ts):
+ * Vorher blieb ein `call.started` beim Empfänger für immer offen. Liefert die IDs.
  */
-export async function failOrphanedRequests(): Promise<number> {
+export async function failOrphanedRequests(): Promise<string[]> {
+  const orphans = await RequestModel.find({ status: "in_progress" }, { _id: 1 }).lean();
+  if (!orphans.length) return [];
+  const ids = orphans.map((o) => o._id);
+  await RequestModel.updateMany(
+    { _id: { $in: ids }, status: "in_progress" },
+    { $set: { status: "failed", endedReason: "engine_restart" }, $unset: { "outbound.overlay": 1 } },
+  );
+  return ids.map(String);
+}
+
+/**
+ * Boot-Sweep für ausgehende Aufträge (0.20.0): Was beim Absturz in Vorbereitung war, wurde
+ * nie gewählt und wird wieder frei. `notAfter` gilt auch dann — ein Auftrag, dessen Frist
+ * inzwischen abgelaufen ist, verfällt im nächsten Takt.
+ */
+export async function releasePreparingOrders(): Promise<number> {
   const res = await RequestModel.updateMany(
-    { status: "in_progress" },
-    { $set: { status: "failed" } },
+    { direction: "outbound", status: "preparing" },
+    { $set: { status: "queued" }, $unset: { "outbound.claimedAt": 1 } },
   );
   return res.modifiedCount ?? 0;
 }
