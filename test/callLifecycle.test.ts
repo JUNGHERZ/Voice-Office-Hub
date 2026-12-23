@@ -762,7 +762,15 @@ test("Prior: Lookup-Timeout blockiert den Anrufaufbau nicht", async () => {
   const s = capturingCall({
     lookupLanguage: () => new Promise(() => {}), // löst nie auf
   });
-  await s.start();
+  // withTimeout nutzt einen unref-Timer. Im echten Anruf halten Sockets den Prozess wach, hier
+  // nichts: Ohne diesen Halt läuft die Ereignisschleife leer, und der Test-Runner bricht die Datei
+  // ab dem Timeout ab (cancelledByParent), statt die 200 ms abzuwarten.
+  const keepAlive = setInterval(() => {}, 1_000);
+  try {
+    await s.start();
+  } finally {
+    clearInterval(keepAlive);
+  }
   await settle();
 
   assert.equal(s.session.started, true, "Session steht trotzdem");

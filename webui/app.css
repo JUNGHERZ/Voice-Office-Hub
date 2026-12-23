@@ -283,9 +283,6 @@ app-root { display: block; }
 .vo-dot--idle { background: var(--gl-color-text-muted); box-shadow: none; opacity: .5; }
 .vo-note { font-size: 12px; color: var(--gl-color-text-muted); }
 .vo-fill { fill: currentColor; stroke: none; }
-/* GlassKit zeichnet Icons im Primärknopf als Fläche (stroke-width 0); unsere Icons sind Linien
-   und blieben dort unsichtbar (etwa das Plus in „Neuer Agent“). */
-.glass-btn--primary svg { fill: none; stroke: var(--gl-icon-on-primary, currentColor); stroke-width: 2; }
 
 /* ---------- Ergänzungen ---------- */
 .vo-contents { display: contents; }
@@ -352,8 +349,9 @@ app-root { display: block; }
  */
 @keyframes view-in { from { opacity: 0; } }
 /* Sheets (Überblick, Anruf-Detail) entstehen schon „aktiv" — ohne Zustandswechsel liefe
-   GlassKits Transition nicht. Die Keyframes holen den Auftritt nach. */
-@keyframes vo-sheet-side { from { transform: translateX(calc(100% + var(--gl-sheet-side-inset, 16px))); } }
+   GlassKits Transition nicht. Die Keyframes holen den Auftritt nach. Das seitliche Sheet blendet
+   seit GlassKit 1.46 selbst ein (nicht sein Overlay), sonst sähe sein Glas währenddessen nichts. */
+@keyframes vo-sheet-side { from { transform: translateX(calc(100% + var(--gl-sheet-side-inset, 16px))); opacity: 0; } }
 @keyframes vo-sheet-up { from { transform: translateY(100%); } }
 @media (prefers-reduced-motion: no-preference) {
   .vo-view { animation: view-in 0.22s cubic-bezier(0.22, 0.61, 0.36, 1); }

@@ -64,8 +64,10 @@ await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/resolve`;
 after(() => server.close());
 
+// 2 s statt 500 ms: Unter Last (alle Testdateien parallel) brauchte der lokale Hook schon über
+// 600 ms, und der Test sah den gespeicherten Agenten. Den Timeout-Pfad prüft Test 7 mit eigenen 60 ms.
 function opts(extra: Record<string, unknown> = {}) {
-  return { url, timeoutMs: 500, loadDoc: async () => stubDoc(), ...extra };
+  return { url, timeoutMs: 2_000, loadDoc: async () => stubDoc(), ...extra };
 }
 
 // 1 ─ Ohne RESOLVER_URL bleibt alles wie bisher: kein Verkehr, derselbe Agent.

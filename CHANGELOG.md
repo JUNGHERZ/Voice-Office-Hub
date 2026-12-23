@@ -4,6 +4,19 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.4] – 2026-12-23
+
+### Changed
+
+- **GlassKit 1.44.5 → 1.46.1: Was schwebt, ist jetzt dunkleres Glas.** Die Leiste am Telefon und am Tablet, Toasts und das seitliche Anruf-Detail an Tablet und Desktop dimmen den Inhalt darunter ab, im hellen Theme hellen sie ihn auf, statt ihn hell durchscheinen zu lassen. Am deutlichsten wird das beim Anruf-Detail im dunklen Theme: Bisher lag die Schrift auf milchig hellem Glas, jetzt auf dunklem, mit viel mehr Kontrast. Die Beschriftungen der Leisten sind kräftiger, unter dem aktiven Eintrag liegt eine eigene Scheibe. Im dunklen Theme liegt die gewählte Zeile der Seitenleiste und der Abschnittsliste im Agent-Formular auf Rauchglas mit Rand.
+- **Weniger Transparenz, wenn das System es verlangt.** Ist in macOS „Transparenz reduzieren“ eingeschaltet oder sind in Windows die Transparenzeffekte aus, erscheint die Oberfläche deckend.
+- Eine eigene Regel entfällt, weil GlassKit Icons in Primärknöpfen jetzt selbst als Linien zeichnet. Das seitliche Sheet blendet wie in GlassKit beim Erscheinen selbst ein, nicht sein Overlay.
+- Im Vergleich vorher/nachher an Telefon, Tablet und Desktop in beiden Themes, mit fünf Ansichten, Kalender, Anruf-Detail und Toast, blieben alle Positionen und Größen gleich. Geändert hat sich nur das Aussehen der genannten Teile, das Anruf-Detail am Telefon ist pixelgleich. Der Stand der Oberfläche ist neu, nach dem Update erscheint einmal „Neu laden“.
+
+### Fixed
+
+- **Zwei Tests hingen von ihrer Umgebung ab.** Der Test, ob eine hängende Abfrage der Anrufersprache den Anrufaufbau aufhält, verließ sich darauf, dass etwas anderes die Ereignisschleife wach hält. Die Frist von 200 ms läuft absichtlich auf einem Timer, der den Prozess nicht festhält. Fehlte dieser Halt, brach der Test-Runner die übrigen 38 Tests der Datei ab, auch auf dem unveränderten Stand 0.19.3. Jetzt hält der Test die Schleife selbst. Der Test zum Overlay-Hook lief unter starker Last in seine eigene Frist von 500 ms und sah deshalb den gespeicherten Agenten. Seine Frist beträgt jetzt 2 s, den Timeout-Pfad prüft weiterhin ein eigener Test mit 60 ms. Am Code der Engine ändert sich nichts.
+
 ## [0.19.3] – 2026-12-22
 
 ### Changed
