@@ -2097,8 +2097,8 @@ test("Ausgehend: eine eingespielte Ansage hebt die ausstehende Wiederholung auf"
 
 // ── Kollisionsbremse (0.20.3) ────────────────────────────────────────────────
 // Am 23.12.2026 auf Dev: Ein KI-Assistent nahm einen ausgehenden Anruf an. Beide brachen ab,
-// sobald der andere sprach, und setzten gleich wieder an. Der Assistent rund 0,8 s nach seinem
-// Satzende, der Agent nach 0,13 bis 0,5 s. Sechs Kollisionen in vierzehn Sekunden, bis die
+// sobald der andere sprach, und setzten gleich wieder an. Der Assistent 0,6 bis 0,9 s nach seinem
+// Satzende, der Agent nach 0,13 bis 0,5 s. Sieben Kollisionen in vierzehn Sekunden, bis die
 // Begrüßung durchkam.
 
 const MONA = "Guten Tag, hier spricht Mona. Was kann ich für Sie tun?";

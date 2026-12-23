@@ -144,9 +144,9 @@ export const COLLISION_STREAK = 2;
 /**
  * Zufallspause der Bremse nach dem Turn-Ende der Gegenseite, bevor der Agent seine Antwort
  * überhaupt beginnt. Dazu kommt die Antwortzeit des Modells, denn gebremst wird auch nicht
- * spekuliert. Im Dev-Test vom 23.12.2026 setzte ein KI-Assistent jeweils rund 0,8 s nach
+ * spekuliert. Im Dev-Test vom 23.12.2026 setzte ein KI-Assistent jeweils 0,6 bis 0,9 s nach
  * seinem eigenen Satzende neu an, der Agent nach 0,13 bis 0,5 s, und beide brachen sich
- * sechsmal ab. Mit der Pause fällt der Neuansatz der Gegenseite in die Wartezeit, und der
+ * siebenmal ab. Mit der Pause fällt der Neuansatz der Gegenseite in die Wartezeit, und der
  * Agent lässt ihr den Vortritt. Zufällig, damit zwei gleich gebaute Agenten nicht im Takt
  * weiter kollidieren.
  */
