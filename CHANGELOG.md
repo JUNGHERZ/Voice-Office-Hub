@@ -4,6 +4,22 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.0] – 2026-12-23
+
+### Added
+
+- **Testsitzungen: einen Agenten-Entwurf im Browser sprechen, bevor er gespeichert ist.** Ein angebundenes System konnte einen Entwurf bisher nur ausprobieren, indem es ihn speicherte. Jetzt holt ein Aufrufer mit `x-api-key` über `POST /api/widget/session` mit `"test": true` eine Testsitzung. Der Anruf läuft über das Widget, der Entwurf kommt aus dem Overlay-Hook. Dort darf das Overlay zusätzlich `customTools`, `mcpServers`, `idlePrompts`, `ambience`, `summary` und `recording` setzen. Mit `direction: "outbound"` und `firstSpeaker: "callee"` lässt sich ein ausgehender Anruf nachstellen: Lagehinweis, Begrüßung, die ankommen muss, und der Browser spricht zuerst. Ohne `x-api-key` wird `test` ignoriert, normale Web-Anrufe bleiben unverändert.
+- **Fail-closed statt fail-open.** In einer Testsitzung spricht der gespeicherte Agent nie. Ist der Hook nicht erreichbar, lehnt er ab, ist ein Overlay-Feld unbekannt oder ungültig oder ein MCP-Server beim Aufbau nicht erreichbar, endet der Anruf vor dem Abheben mit `endedReason` `resolver_unavailable`, `resolver_rejected`, `invalid_overlay` oder `preparation_failed`. Fehlt der Hook ganz oder ist `WIDGET_REQUIRE_SESSION` aus, lehnt schon der Session-Endpunkt mit 409 ab.
+- **Der Grund kommt im Browser an.** Abfrage und Strom des Widgets liefern bei Testsitzungen `test`, `endedReason` und die betroffenen Feldnamen (`errors`, nie Werte), auch ohne freigegebenes Transkript und auch, wenn kein Gespräch zustande kam.
+- **Werkzeuge aus einem Entwurf laufen abgesichert.** `${ENV:…}`-Platzhalter werden für sie nicht aufgelöst. Sie erreichen nur öffentliche Adressen: Geprüft wird nach der Namensauflösung und bei jeder Verbindung, also auch nach Umleitungen. URL und Kopfzeilen stehen nicht im Log, nicht am Gespräch und nicht in Ereignissen, protokolliert wird nur der Host.
+- **Testsitzungen hinterlassen nichts.** Sie tragen `test: true` am Gespräch, in jedem Ereignis (`call.failed` dazu `call.errors`) und im Umschlag jedes Werkzeugs, zählen in keiner Statistik, schreiben keine Übersetzungen und kein Anrufer-Gedächtnis und werden nur aufgenommen, wenn das Overlay es verlangt. Die Anrufliste markiert sie mit „Test“ und nennt bei einem Abbruch Grund und Felder.
+
+## [0.20.5] – 2026-12-23
+
+### Fixed
+
+- **Ein ausgehender Anruf belegte seinen Platz bis zum Neustart, wenn am Ende das Schreiben scheiterte.** Der Abschluss eines Gesprächs wartete auf den letzten Schreibvorgang, und erst danach meldete er der Engine das Ende. Warf dieser Vorgang, etwa weil die Datenbank kurz weg war, kam die Meldung nie an. Bei `OUTBOUND_MAX_CONCURRENT=2` wählte die Engine nach zwei solchen Fällen nicht mehr, der Auftrag blieb auf `in_progress` und ein Ende-Ereignis kam nicht. Jetzt wird der Platz in jedem Fall frei, und das Ende wird im Hintergrund nachgeholt, mit der echten Endezeit (Abstände 1 s bis 15 min, gut 20 Minuten lang). Danach schließt der nächste Neustart das Gespräch wie bisher als `engine_restart`. Die Zusammenfassung startet erst, wenn das Ende steht. Das gilt auch für eingehende und durchgestellte Gespräche, die bisher bis zum Neustart als laufend dastanden. Nebenbei läuft ein angenommenes Gespräch auch dann, wenn nur der Vermerk der Annahme scheitert; bisher hörte die Gegenseite Stille. Scheitert der Vermerk des Wählbeginns, wird die Vorbereitung wieder abgebaut.
+
 ## [0.20.4] – 2026-12-23
 
 ### Added

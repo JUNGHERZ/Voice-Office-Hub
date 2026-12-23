@@ -62,6 +62,12 @@ export interface ResolvedCustomTool {
   enabled: boolean;
   /** Optionale eigene Filler-Ansage für dieses Tool (Standardsprache; wird zur Laufzeit lokalisiert). */
   fillerPhrase?: string;
+  /**
+   * Herkunft (0.21.0): `overlay` = aus dem Overlay einer Testsitzung. Dann keine
+   * `${ENV:…}`-Platzhalter, keine internen Adressen, und Adresse wie Kopfzeilen sind geheim.
+   * Fehlt = am Agenten gespeichert.
+   */
+  origin?: "overlay";
 }
 
 /** Am Agent hinterlegter MCP-Server als Tool-Quelle (Streamable HTTP, statische Header). */
@@ -82,6 +88,8 @@ export interface ResolvedMcpServer {
    * deshalb ist die Vorgabe aus.
    */
   callContext: McpCallContext;
+  /** Herkunft (0.21.0), wie bei ResolvedCustomTool. */
+  origin?: "overlay";
 }
 
 export type McpCallContext = "none" | "ids" | "full";

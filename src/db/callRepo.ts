@@ -56,6 +56,8 @@ interface CallContext {
   startedAt?: Date;
   answeredAt?: Date;
   idempotencyKey?: string;
+  /** Testsitzung (0.21.0) — steht dann in jedem Ereignis. */
+  test?: boolean;
   seq: number;
 }
 
@@ -107,6 +109,8 @@ export function createEventRepo(
         ...(ctx.remoteNumber ? { remoteNumber: ctx.remoteNumber } : {}),
         ...(ctx.startedAt ? { startedAt: ctx.startedAt.toISOString() } : {}),
         ...(ctx.resolverStatus ? { resolverStatus: ctx.resolverStatus } : {}),
+        // Testsitzung (0.21.0): in JEDEM Ereignis, damit der Empfänger es nicht abrechnet.
+        ...(ctx.test ? { test: true } : {}),
         ...call,
       },
       ...rest,
@@ -131,6 +135,7 @@ export function createEventRepo(
       startedAt,
       answeredAt: doc.answeredAt ? new Date(doc.answeredAt) : undefined,
       idempotencyKey: doc.outbound?.idempotencyKey,
+      ...(doc.test === true ? { test: true } : {}),
       seq: 0,
     };
   }
@@ -183,6 +188,8 @@ export function createEventRepo(
           // Freier String, absichtlich ohne Aufzählung: Ein künftig ergänzter Grund darf
           // beim Empfänger nicht als Validierungsfehler landen.
           ...(endReason ? { endedReason: endReason } : {}),
+          // Testsitzung (0.21.0): an welchen Feldern sie scheiterte — Name und Art, nie Wert.
+          ...(doc?.fieldErrors?.length ? { errors: doc.fieldErrors } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
         },
         {
@@ -224,6 +231,7 @@ export function createEventRepo(
         resolverStatus: input.resolverStatus,
         createdAt: new Date(now),
         startedAt: new Date(now),
+        ...(input.test ? { test: true } : {}),
         seq: 0,
       };
       contexts.set(id, ctx);
@@ -330,8 +338,9 @@ export function createEventRepo(
       status: repo.CallEndStatus,
       metrics?: repo.CallMetrics,
       endedReason?: string,
+      endedAt?: Date,
     ): Promise<void> {
-      await base.finalizeRequest(id, status, metrics, endedReason);
+      await base.finalizeRequest(id, status, metrics, endedReason, endedAt);
       // Der einzige Nachlesevorgang: Transkript, Tool-Aufrufe, Transfer, Aufnahme und
       // Metriken stehen erst jetzt vollständig — und er liegt hinter dem Anrufende.
       const doc = await readDoc(id);

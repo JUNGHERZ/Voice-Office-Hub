@@ -345,7 +345,7 @@ function tableRow(host, r) {
         <span class="vo-cell-sub">${out ? `von ${r.callerNumber || "–"}` : `→ ${r.targetNumber || "–"}`}</span>
       </td>
       <td>${agentName(r)}</td>
-      <td class="vo-opt"><span class="glass-badge ${modeCls}">${out ? "Ausgehend" : modeLabel}</span></td>
+      <td class="vo-opt"><span class="glass-badge ${modeCls}">${out ? "Ausgehend" : modeLabel}</span>${r.test && html` <span class="glass-badge glass-badge--warning" title="Testsitzung: zählt in keiner Statistik">Test</span>`}</td>
       <td><span class="glass-badge ${stCls}">${stLabel}</span></td>
       <td class="glass-table__num">${rowDuration(r, host.now)}</td>
       <td class="glass-table__num vo-opt">${fmtSec(m.timeToFirstAudioMs)}</td>
@@ -404,7 +404,7 @@ function phoneList(host) {
         return html`
           <button class="glass-list__item glass-list__item--interactive" type="button" onclick="${(h) => open(h, r)}">
             <span class="glass-list__content"><span class="glass-list__title">${partyLabel(r)}</span><span class="glass-list__subtitle">${whenLabel(r.startedAt)} · ${agentName(r)}</span></span>
-            <span class="glass-list__trailing"><span class="glass-badge ${stCls}">${stLabel}</span></span>
+            <span class="glass-list__trailing">${r.test && html`<span class="glass-badge glass-badge--warning">Test</span> `}<span class="glass-badge ${stCls}">${stLabel}</span></span>
           </button>
         `.key(r._id);
       })}
@@ -481,8 +481,22 @@ function transcriptLines(r) {
   }
   if (r.status === "in_progress") turns.push(sys(unanswered ? "Klingelt …" : "Gespräch läuft …"));
   else if (r.mode !== "passthrough" && transfer.attempted && transfer.connected) turns.push(sys(`Weitergeleitet an ${transfer.target || "–"}.`));
+  else if (r.test && Object.hasOwn(TEST_END_NOTES, r.endedReason || "")) turns.push(sys(testEndNote(r)));
   else if (Object.hasOwn(END_NOTES, r.endedReason || "")) turns.push(sys(END_NOTES[r.endedReason]));
   return turns;
+}
+
+/** Testsitzungen (0.21.0): Grund des Abbruchs, dazu die Namen der Felder — nie ihre Werte. */
+const TEST_END_NOTES = {
+  resolver_unavailable: "Testsitzung beendet: Overlay-Hook nicht erreichbar.",
+  resolver_rejected: "Testsitzung beendet: vom Overlay-Hook abgelehnt.",
+  invalid_overlay: "Testsitzung beendet: Overlay ungültig.",
+  preparation_failed: "Testsitzung beendet: Vorbereitung gescheitert.",
+};
+
+function testEndNote(r) {
+  const fields = (r.fieldErrors || []).map((e) => `${e.field} (${e.reason})`);
+  return `${TEST_END_NOTES[r.endedReason]}${fields.length ? ` Felder: ${fields.join(", ")}.` : ""}`;
 }
 
 /** Systemzeile zum Ende eines Anrufs, je Grund (ausgehende Gründe seit 0.20.0). */
@@ -604,6 +618,7 @@ function sheet(host) {
               <span class="glass-badge ${stCls}">${stLabel}</span>
               <span class="glass-badge ${modeCls}">${modeLabel}</span>
               ${isOutbound(r) && html`<span class="glass-badge glass-badge--primary">Ausgehend</span>`}
+              ${r.test && html`<span class="glass-badge glass-badge--warning" title="Testsitzung: zählt in keiner Statistik und wirkt nicht auf den Agenten zurück">Test</span>`}
               ${r.language &&
               html`<span class="glass-badge" title="${m.languageSource === "scorer" ? "Geschätzt aus dem Anrufertext" : "Im Gespräch erkannt"}">${m.languageSource === "scorer" ? "≈ " : ""}${langLabel(r.language)}</span>`}
               <span class="glass-badge">${live ? liveSince(r, now) : sec ? fmtDuration(sec) : "0:00"}</span>

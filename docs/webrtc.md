@@ -71,6 +71,52 @@ Zwei Punkte dazu:
 - Ein Server-zu-Server-Aufruf schickt keinen `Origin`, und ohne diesen Header lässt der Endpunkt seit jeher durch — ein Vermittler braucht also **keinen** Eintrag in `allowedOrigins`. Schickt sein HTTP-Client doch einen, muss der Wert gelistet sein (sonst 403, und der Fehler wird beim Schlüssel gesucht).
 - `ADMIN_API_KEY` ist der volle Management-Schlüssel. Ein eigener, schmalerer wäre sauberer, wäre hier aber Fassade: Wer Agenten samt `widget.allowedOrigins` über die API anlegt, hält ihn ohnehin. Ein zweites Geheimnis brächte keine Trennung, nur eine zweite Rotationspflicht.
 
+### Entwurf testen: Testsitzung (0.21.0)
+
+Ein Vermittler mit `x-api-key` kann eine Sitzung als **Testsitzung** holen, um einen Entwurf zu sprechen, bevor er gespeichert ist. Der Anruf läuft wie jeder Web-Anruf über das Widget, der Agent dafür kommt aber aus dem Overlay-Hook (`RESOLVER_URL`, siehe [configuration.md](configuration.md#konfigurations-overlay-pro-anruf-agentresolve)): Der gespeicherte Agent liefert nur die Grundwerte, der Entwurf steht im Overlay. Ohne gültigen `x-api-key` wird `test` ignoriert, die Sitzung ist dann eine gewöhnliche.
+
+```http
+POST /api/widget/session
+x-api-key: <ADMIN_API_KEY>
+Content-Type: application/json
+
+{ "key": "<widget.key>",
+  "test": true,
+  "direction": "outbound",      // optional: einen ausgehenden Anruf nachstellen
+  "firstSpeaker": "callee" }    // optional: der Browser spricht zuerst (nur mit "outbound")
+```
+
+Die Antwort trägt zusätzlich `"test": true`, bei nachgestelltem ausgehendem Anruf auch `"direction": "outbound"`. Fehlt etwas, das eine Testsitzung braucht, lehnt der Endpunkt gleich ab, statt den gespeicherten Agenten sprechen zu lassen:
+
+| Status | `error` | Grund |
+|---|---|---|
+| 409 | `resolver_not_configured` | kein `RESOLVER_URL`: Ohne Hook gibt es keinen Entwurf. |
+| 409 | `session_required` | `WIDGET_REQUIRE_SESSION=false`: Ohne eingelöste Sitzung trägt der Anruf kein Test-Kennzeichen. |
+| 400 | `invalid_session` | `firstSpeaker: "callee"` ohne `direction: "outbound"` (`errors: [{field: "firstSpeaker", reason: "requires_outbound"}]`). |
+| 400 | `unsupported` | `firstSpeaker: "callee"` bei einem Agenten mit Deepgram-Voice-Agent; das geht nur mit der nativen Kaskade. |
+
+**Fail-closed.** Ein normaler Anruf läuft weiter, wenn der Hook ausfällt (fail-open). In einer Testsitzung spricht der gespeicherte Agent dagegen nie. Der Hook bekommt im Umschlag zusätzlich `"test": true` und bei nachgestelltem ausgehendem Anruf `"direction": "outbound"`. Scheitert der Versuch, bevor jemand spricht, legt die Engine das Gespräch trotzdem an, hebt nicht ab und beendet es mit einem Grund:
+
+| `endedReason` | wann |
+|---|---|
+| `resolver_unavailable` | Hook nicht erreichbar, Timeout, Nicht-200, unlesbare Antwort oder unbekanntes `verdict` |
+| `resolver_rejected` | `verdict: "reject"` |
+| `invalid_overlay` | ein Overlay-Feld ist unbekannt oder ungültig. Im normalen Anruf wird es verworfen, hier bricht es ab. |
+| `preparation_failed` | ein MCP-Server ist beim Aufbau nicht erreichbar, oder der Agent ist eine Durchleitung (`mode`) |
+
+**Mehr Felder im Overlay.** In einer Testsitzung darf das Overlay außer den üblichen Feldern auch `customTools`, `mcpServers`, `idlePrompts`, `ambience`, `summary` und `recording` setzen, also den ganzen Entwurf. Für Werkzeuge daraus gelten strengere Regeln als für gespeicherte: keine `${ENV:…}`-Platzhalter, nur öffentliche Ziele, URL und Kopfzeilen bleiben geheim (Details in [tools.md](tools.md#werkzeuge-aus-einer-testsitzung)).
+
+**Grund im Browser.** Bei Testsitzungen liefern `GET /api/widget/call/<token>` und der Strom zusätzlich `test: true`, nach dem Ende `endedReason` und, wenn es um Felder geht, `errors: [{field, reason}]`. Das sind nur Feldnamen, nie Werte. Das gilt auch bei abgeschaltetem `widget.showTranscript` (dann ohne Turns) und auch, wenn nie ein Gespräch zustande kam. Kam der Anruf gar nicht bei der Engine an, bleibt es bei 404.
+
+```
+event: status
+data: {"status":"failed","test":true,"endedReason":"invalid_overlay","errors":[{"field":"overlay.speak.provider","reason":"enum"}]}
+```
+
+**Keine Spuren.** Eine Testsitzung zählt in keiner Statistik (Übersicht und Kennzahlen je Agent), schreibt keine Übersetzungen und kein Anrufer-Gedächtnis und wird nur aufgenommen, wenn das Overlay `recording.enabled: true` setzt. In der Anrufliste steht sie mit dem Abzeichen „Test“. Jedes Ereignis trägt `call.test: true`, `call.failed` dazu `call.errors`. HTTP-Werkzeuge sehen `call.test: true` im Umschlag, MCP-Server in `_meta`, auch bei `callContext: "none"`.
+
+**Ausgehenden Anruf nachstellen.** Mit `direction: "outbound"` führt der Entwurf das Gespräch wie einen ausgehenden Anruf: Lagehinweis im Prompt, die Begrüßung muss ankommen, Werkzeuge sehen `direction: "outbound"`, und legt der Browser auf, endet das Gespräch mit `endedReason: "callee"`. Mit `firstSpeaker: "callee"` wartet der Agent, bis der Browser zuerst spricht, wie bei einem echten Anruf, bei dem sich die angerufene Person zuerst meldet. Gewählt wird dabei nichts, der Browser spielt die angerufene Seite.
+
 ## Live-Transkript im Widget (optional)
 
 Das Widget kann das Gespräch live mitschreiben (einklappbares Panel „Transkript anzeigen"), abschaltbar pro Agent (`widget.showTranscript`). Mechanik: Das Widget generiert pro Anruf ein 128-bit-Token und sendet es als SIP-Header `X-Widget-Token`; der Dialplan reicht es als drittes Stasis-Argument durch, die Engine speichert es am Request. `GET /api/widget/call/<token>` liefert dann Status + Transkript-Turns (Polling alle 2 s) — nur für laufende Anrufe plus 120 s Nachlauf, rate-limitiert, Token nie erratbar.

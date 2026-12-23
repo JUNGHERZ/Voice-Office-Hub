@@ -15,21 +15,22 @@ import { config } from "../config.js";
 import { callRepo } from "../db/callRepo.js";
 import * as repo from "../db/repository.js";
 import { uploadRecording } from "../db/gridfs.js";
+import { END_WRITE_RETRY_MS, writeCallEnd } from "../db/callEnd.js";
 import { CallLocalizer, type CallLocalizerLike } from "../llm/callLocalizer.js";
 import { lookupLanguage, rememberLanguage, type CallerPrior } from "../llm/callerProfile.js";
 import { generateGreeting } from "../llm/greetingPrompt.js";
 import { runPostCallSummary } from "../llm/summarize.js";
 import { ensureTranslations, loadUsable } from "../llm/translationStore.js";
-import { buildCallToolset, type CallToolset, type ToolContext } from "../tools/index.js";
+import { buildCallToolset, toolsetFieldErrors, type CallToolset, type ToolContext } from "../tools/index.js";
 import type { ResolvedAgent, ResolvedAmbience } from "../types.js";
 import { logger } from "../util/logger.js";
 import { createVoiceAgentSession } from "../voice/factory.js";
 import { withOutboundHint } from "../outbound/promptHint.js";
 import type { VoiceAgentSession } from "../voice/types.js";
-import { consumeWidgetSession } from "../db/widgetSessions.js";
+import { consumeWidgetSession, type TestSessionOptions } from "../db/widgetSessions.js";
 import { findAgent, defaultAgent } from "./agentResolver.js";
 import { isChannelGone } from "./ariErrors.js";
-import { resolveOverlay } from "./callResolver.js";
+import { resolveOverlay, type FieldError, type TestFailReason } from "./callResolver.js";
 import { IdleWatcher } from "./idleWatcher.js";
 import { MediaBridge } from "./media.js";
 import { audioSocketServer } from "./audiosocketServer.js";
@@ -91,6 +92,7 @@ export type CallRepo = Pick<
   | "setRecording"
   | "setLanguage"
   | "setGreetingText"
+  | "setFieldErrors"
   | "finalizeRequest"
 >;
 
@@ -138,6 +140,8 @@ export interface CallHandlerDeps {
   rememberLanguage: typeof rememberLanguage;
   /** Nach dem Gespräch: fehlende Übersetzungen der gesprochenen Sprache nachziehen. */
   ensureTranslations: typeof ensureTranslations;
+  /** Abstände, in denen ein gescheiterter Abschluss-Schreibvorgang nachgeholt wird (0.20.5). */
+  endWriteRetryMs: readonly number[];
 }
 
 export const defaultDeps: CallHandlerDeps = {
@@ -163,6 +167,7 @@ export const defaultDeps: CallHandlerDeps = {
   loadTranslations: loadUsable,
   rememberLanguage,
   ensureTranslations,
+  endWriteRetryMs: END_WRITE_RETRY_MS,
   now: () => Date.now(),
   random: () => Math.random(),
 };
@@ -200,6 +205,8 @@ export async function handleStasisStart(
   let overlay: OverlayDecision = { report: true, announce: false };
   // Sprache des Web-Besuchers aus der eingelösten Sitzung (0.18.3).
   let visitorLang: string | undefined;
+  // Testsitzung (0.21.0), ebenfalls aus der eingelösten Sitzung — nie aus dem Anruf selbst.
+  let testSession: TestSessionOptions | undefined;
 
   if (agent) {
     // Widget-Sitzung einlösen (0.11.0), noch vor dem Overlay-Hook und vor jedem Schreiben.
@@ -224,6 +231,7 @@ export async function handleStasisStart(
         return;
       }
       visitorLang = admission.lang;
+      testSession = admission.test;
     }
 
     // Overlay-Hook auf dem Klingelpfad: läuft NUR auf einem DB-Treffer und VOR dem Answer.
@@ -233,7 +241,12 @@ export async function handleStasisStart(
       targetNumber,
       callerNumber,
       ...(widgetToken ? { widgetToken } : {}),
+      ...(testSession ? { test: true, ...(testSession.direction ? { direction: testSession.direction } : {}) } : {}),
     });
+    if (decision.kind === "fail") {
+      await endTestSession(channel, agent, { targetNumber, callerNumber, widgetToken, log }, decision, deps);
+      return;
+    }
     if (decision.kind === "reject") {
       // Ablehnung geht ausdrücklich VOR UNKNOWN_NUMBER_BEHAVIOR: kein Answer, kein
       // requests-Dokument, kein Default-Agent. Das Netz des Anrufers spielt die Standardansage.
@@ -257,6 +270,19 @@ export async function handleStasisStart(
     return;
   }
 
+  if (agent.mode === "passthrough" && testSession) {
+    // Eine Durchleitung hat keinen Entwurf, den man testen könnte — und sie wählt eine echte
+    // Nummer. Eine Testsitzung endet deshalb mit Grund, statt durchzustellen.
+    await endTestSession(
+      channel,
+      agent,
+      { targetNumber, callerNumber, widgetToken, log },
+      { reason: "preparation_failed", errors: [{ field: "mode", reason: "unsupported" }], resolverStatus: overlay.resolverStatus ?? "ok", ...(overlay.agentRef ? { agentRef: overlay.agentRef } : {}) },
+      deps,
+    );
+    return;
+  }
+
   if (agent.mode === "passthrough") {
     // Durchleitung kennt weder Prompt noch Ansage — vom Overlay bleiben nur die beiden
     // Kennzeichen am Request. `report:false` wäre hier ein Widerspruch (eine Durchleitung
@@ -274,9 +300,68 @@ export async function handleStasisStart(
     client,
     channel,
     agent,
-    { targetNumber, callerNumber, widgetToken, visitorLang, log, ...overlay },
+    {
+      targetNumber,
+      callerNumber,
+      widgetToken,
+      visitorLang,
+      log,
+      ...overlay,
+      // Testsitzung (0.21.0). Ein nachgestellter ausgehender Anruf führt das Gespräch wie
+      // ausgehend; aufgebaut wird er wie jeder Web-Anruf.
+      ...(testSession
+        ? {
+            test: true,
+            ...(testSession.direction === "outbound" ? { direction: "outbound" as const } : {}),
+            ...(testSession.firstSpeaker ? { firstSpeaker: testSession.firstSpeaker } : {}),
+          }
+        : {}),
+    },
     deps,
   );
+}
+
+/**
+ * Testsitzung, die nicht zustande kommt (0.21.0): Gespräch anlegen, sofort mit Grund
+ * beenden, dann vor dem Abheben auflegen. So liest der Browser über die Widget-Endpunkte,
+ * warum — ein Auflegen allein hinterließe dort nur einen SIP-Fehler ohne Grund, und den
+ * Webhook erreicht ein ausgefallener Hook meist auch nicht.
+ */
+async function endTestSession(
+  channel: AriChannel,
+  agent: ResolvedAgent,
+  meta: { targetNumber?: string; callerNumber?: string; widgetToken?: string; log: ReturnType<typeof logger.child> },
+  fail: { reason: TestFailReason; errors?: FieldError[]; agentRef?: string; resolverStatus: "ok" | "unavailable" },
+  deps: CallHandlerDeps,
+): Promise<void> {
+  const { log } = meta;
+  log.info("Testsitzung endet, bevor gesprochen wurde", {
+    grund: fail.reason,
+    ...(fail.errors?.length ? { felder: fail.errors.map((e) => e.field) } : {}),
+  });
+  try {
+    const id = await deps.repo.createRequest({
+      channelId: channel.id,
+      mode: "agent",
+      callerNumber: meta.callerNumber,
+      targetNumber: meta.targetNumber,
+      ...(meta.widgetToken ? { widgetToken: meta.widgetToken } : {}),
+      ...(agent.id ? { agentId: agent.id as unknown as never } : {}),
+      ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
+      ...(fail.agentRef ? { agentRef: fail.agentRef } : {}),
+      resolverStatus: fail.resolverStatus,
+      test: true,
+      ...(fail.errors?.length ? { fieldErrors: fail.errors } : {}),
+    });
+    await writeCallEnd(deps.repo, id, "failed", { endedReason: fail.reason, log, retryMs: deps.endWriteRetryMs });
+  } catch (err) {
+    log.error("Testsitzung: Gespräch nicht angelegt", { err: String(err) });
+  }
+  try {
+    await channel.hangup({ reason: "rejected" });
+  } catch {
+    try { await channel.hangup(); } catch { /* ignore */ }
+  }
 }
 
 /**
@@ -621,6 +706,15 @@ interface CallMeta extends Partial<OverlayDecision> {
   direction?: "inbound" | "outbound";
   /** Ausgehender Anruf (0.20.0): vorbereitet, gewählt und angenommen. */
   outbound?: OutboundRun;
+  /**
+   * Testsitzung (0.21.0): `test: true` am Gespräch, in jedem Ereignis und im Umschlag der
+   * Werkzeuge; keine Übersetzungen, kein Anrufer-Gedächtnis; aufgenommen nur mit `recordTest`.
+   */
+  test?: boolean;
+  /** Nur Testsitzungen: Das Overlay hat die Aufnahme eingeschaltet. */
+  recordTest?: boolean;
+  /** Nachgestellter ausgehender Anruf einer Testsitzung: Die Person im Browser spricht zuerst. */
+  firstSpeaker?: "callee";
   log: ReturnType<typeof logger.child>;
 }
 
@@ -669,6 +763,7 @@ function nullRepo(channelId: string): CallRepo {
     setRecording: async () => {},
     setLanguage: async () => {},
     setGreetingText: async () => {},
+    setFieldErrors: async () => {},
     finalizeRequest: async () => {},
   };
 }
@@ -690,6 +785,10 @@ async function runAgentCall(
   // die Annahme selbst. Der Rest des Gesprächs läuft auf demselben Weg wie eingehend.
   const outbound = meta.outbound;
   let answeredAt = outbound?.answeredAt ?? 0;
+  // Gesprächsführung wie ausgehend (0.20.1–0.20.3): echt gewählt oder in einer Testsitzung
+  // nachgestellt (0.21.0). Aufbau, Abheben und Zählung folgen dagegen dem echten Weg.
+  const asOutbound = !!outbound || meta.direction === "outbound";
+  const firstSpeaker = outbound?.firstSpeaker ?? meta.firstSpeaker;
 
   // report:false → nichts schreiben, nichts aufnehmen, nichts nacharbeiten.
   const reported = meta.report !== false;
@@ -707,6 +806,7 @@ async function runAgentCall(
         ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
         ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
         ...(meta.resolverStatus ? { resolverStatus: meta.resolverStatus } : {}),
+        ...(meta.test ? { test: true } : {}),
       });
 
   // Laufzeit-Lokalisierung der Filler-/System-Ansagen (aktiv nur bei mehrsprachigem Agent;
@@ -794,134 +894,162 @@ async function runAgentCall(
     if (calleeChannel && ch?.id === calleeChannel.id) void cleanup("completed");
   };
 
+  // Reihenfolge der Gründe: ein ausdrückliches Auflegen der Engine gewinnt; sonst
+  // entscheidet, ob ein Mensch übernommen hatte. Eine Weiterleitung läuft NICHT über
+  // requestHangup (beide Beine legen einfach auf) und sähe sonst aus wie ein Anrufer,
+  // der auflegt — für die Auswertung der wichtigste Unterschied überhaupt.
+  const reasonFor = (status: repo.CallEndStatus): string =>
+    status === "abandoned"
+      ? "abandoned"
+      : hangupReason ??
+        (transferActive ? "transfer" : status === "failed" ? "failed" : asOutbound ? "callee" : "caller");
+
   const cleanup = async (status: repo.CallEndStatus) => {
     if (cleaned) return;
     cleaned = true;
-    // Ausgehend war der Anruf bereits angenommen: Wer gleich wieder auflegt, hat trotzdem
-    // abgehoben. `abandoned` heißt „vor dem Zustandekommen weg“ und gibt es dort nicht.
-    if (outbound && status === "abandoned") status = "completed";
-    log.info("Teardown", { status });
-    // Zuerst: Klingelt gerade ein Weiterleitungsziel, soll es sofort aufhören — nicht erst
-    // nach dem Timeout, und niemand soll mehr in ein beendetes Gespräch abnehmen können.
-    transferAbort.abort();
-    if (hangupTimer) clearTimeout(hangupTimer);
-    if (maxDurationTimer) clearTimeout(maxDurationTimer);
-    if (drainInterval) clearInterval(drainInterval);
-    if (idleInterval) clearInterval(idleInterval);
-    client.removeListener("StasisEnd", onEnd);
-    client.removeListener("ChannelDestroyed", onCalleeGone);
+    // Ausgehend zählt die Engine den Anruf, bis `onEnded` kommt (Höchstzahl gleichzeitiger
+    // Anrufe). Es kommt deshalb in jedem Fall, auch wenn unten etwas scheitert — sonst bliebe
+    // der Platz bis zum Neustart belegt (0.20.5). Das Ende selbst holt writeCallEnd nach.
+    let endAttempted = false;
     try {
-      if (recording) await recording.stop();
-    } catch { /* ignore */ }
-    // TTS-Verbrauch VOR dem Schließen abgreifen (Pro-Anruf-Kostenrechnung, nur native).
-    const usage = session?.getUsage?.();
-    if (usage?.ttsCharacters) {
-      metrics.ttsProvider = usage.ttsProvider;
-      metrics.ttsModel = usage.ttsModel;
-      metrics.ttsCharacters = usage.ttsCharacters;
-      if (usage.ttsCredits !== undefined) metrics.ttsCredits = usage.ttsCredits;
-      if (usage.ttsAudioSeconds !== undefined) metrics.ttsAudioSeconds = usage.ttsAudioSeconds;
-    }
-    // LLM-Mengen kennt nur die native Kaskade — beim gebündelten Provider denkt der
-    // Anbieter selbst und meldet keine Token.
-    if (usage?.llmRequests) {
-      metrics.llmModel = usage.llmModel;
-      metrics.llmPromptTokens = usage.llmPromptTokens;
-      metrics.llmCachedPromptTokens = usage.llmCachedPromptTokens;
-      if (usage.llmCacheWriteTokens) metrics.llmCacheWriteTokens = usage.llmCacheWriteTokens;
-      metrics.llmCompletionTokens = usage.llmCompletionTokens;
-      metrics.llmRequests = usage.llmRequests;
-    }
-    // Unabhängig von llmRequests: Scheitern ALLE Stufen, gab es keinen erfolgreichen
-    // Aufruf — genau dann muss der Ausfall trotzdem im Protokoll stehen. Dasselbe gilt für
-    // abgebrochene Streams: Legt der Anrufer während der ersten Antwort auf, ist das der
-    // einzige Hinweis, dass überhaupt etwas angefallen ist.
-    if (usage?.llmErrors) metrics.llmErrors = usage.llmErrors;
-    if (usage?.llmFallbacks) metrics.llmFallbacks = usage.llmFallbacks;
-    if (usage?.llmAbortedRequests) metrics.llmAbortedRequests = usage.llmAbortedRequests;
-    // 16 Bit mono → 2 Bytes je Sample. Provider-neutral, deshalb immer gesetzt.
-    if (callerAudioBytes > 0) {
-      metrics.sttSeconds = Math.round(callerAudioBytes / (config.audio.sampleRate * 2));
-    }
-    if (turnLatencies.length) {
-      metrics.turns = turnLatencies.length;
-      metrics.turnLatencyMs = medianMs(turnLatencies.map((l) => l.total));
-      metrics.turnThinkMs = medianMs(turnLatencies.map((l) => l.ttt));
-      metrics.turnTtsMs = medianMs(turnLatencies.map((l) => l.tts));
-    }
-    abortGreeting(); // wirkungslos, wenn die Begrüßung längst steht
-    client.removeListener("StasisEnd", onEarlyEnd);
-    // Instanz-Listener MÜSSEN einzeln abgemeldet werden: ari-client hält sie in einer
-    // Liste pro Ereignistyp, die es bei jedem ChannelDestroyed komplett durchläuft und
-    // von sich aus nie kürzt — ohne das hier wüchse sie mit jedem Anruf weiter.
-    channel.removeListener("ChannelDestroyed", onEarlyDestroyed);
-    channel.removeListener("ChannelDestroyed", onChannelDestroyed);
-    session?.close();
-    localizer.close(); // laufende Sprach-Erkennung abbrechen, späte Ergebnisse verwerfen
-    media?.close();
-    try { await toolset?.close(); } catch { /* ignore */ }
-    // Beide Beine + Medienkanal beenden (durchgeschaltete Beendigung).
-    try { await calleeChannel?.hangup(); } catch { /* ignore */ }
-    try { await externalChannel?.hangup(); } catch { /* ignore */ }
-    try { await channel.hangup(); } catch { /* ignore */ }
-    try { await bridge?.destroy(); } catch { /* ignore */ }
-
-    // Aufnahme in GridFS ablegen (best effort), danach die temporäre WAV löschen.
-    if (recording) {
+      // Ausgehend war der Anruf bereits angenommen: Wer gleich wieder auflegt, hat trotzdem
+      // abgehoben. `abandoned` heißt „vor dem Zustandekommen weg“ und gibt es dort nicht.
+      if (outbound && status === "abandoned") status = "completed";
+      log.info("Teardown", { status });
+      // Zuerst: Klingelt gerade ein Weiterleitungsziel, soll es sofort aufhören — nicht erst
+      // nach dem Timeout, und niemand soll mehr in ein beendetes Gespräch abnehmen können.
+      transferAbort.abort();
+      if (hangupTimer) clearTimeout(hangupTimer);
+      if (maxDurationTimer) clearTimeout(maxDurationTimer);
+      if (drainInterval) clearInterval(drainInterval);
+      if (idleInterval) clearInterval(idleInterval);
+      client.removeListener("StasisEnd", onEnd);
+      client.removeListener("ChannelDestroyed", onCalleeGone);
       try {
-        const gridFsId = await deps.uploadRecording(recording.filePath, `${requestId}.wav`, { requestId });
-        const durationSec = await wavDurationSec(recording.filePath).catch(() => 0);
-        await store.setRecording(requestId, { gridFsId, filename: `${requestId}.wav`, durationSec });
-        await rm(recording.filePath, { force: true });
-      } catch (err) {
-        log.warn("GridFS-Upload fehlgeschlagen", { err: String(err) });
+        if (recording) await recording.stop();
+      } catch { /* ignore */ }
+      // TTS-Verbrauch VOR dem Schließen abgreifen (Pro-Anruf-Kostenrechnung, nur native).
+      const usage = session?.getUsage?.();
+      if (usage?.ttsCharacters) {
+        metrics.ttsProvider = usage.ttsProvider;
+        metrics.ttsModel = usage.ttsModel;
+        metrics.ttsCharacters = usage.ttsCharacters;
+        if (usage.ttsCredits !== undefined) metrics.ttsCredits = usage.ttsCredits;
+        if (usage.ttsAudioSeconds !== undefined) metrics.ttsAudioSeconds = usage.ttsAudioSeconds;
       }
-    }
-
-    // Was der Anrufer tatsächlich gesprochen hat — erst nach dem Gespräch steht es fest.
-    const lang = localizer.getLanguageState();
-    if (lang.lang && lang.confirmed) {
-      metrics.priorConfirmed = lang.priorLang ? lang.priorLang === lang.lang : undefined;
-      metrics.languageSource = "localizer";
-    } else {
-      // Gesprächssprache für JEDEN Anruf (0.18.3): Hat der Localizer nichts bestätigt — er
-      // ruht bei einsprachigen Agenten, oder das Gespräch war zu kurz für die Erkennung —,
-      // schätzt der Stopwort-Scorer über alles, was der Anrufer gesagt hat. Nur fürs
-      // Protokoll: Profil und Vorübersetzung lernen weiter ausschließlich aus bestätigten
-      // Sprachen (unten). Vor dem Finalisieren, damit sie auch in `call.ended` steht.
-      const estimate = localizer.estimateLanguage();
-      if (estimate) {
-        metrics.languageSource = "scorer";
-        await store
-          .setLanguage(requestId, estimate)
-          .catch((err) => log.warn("Gesprächssprache nicht gespeichert", { err: String(err) }));
+      // LLM-Mengen kennt nur die native Kaskade — beim gebündelten Provider denkt der
+      // Anbieter selbst und meldet keine Token.
+      if (usage?.llmRequests) {
+        metrics.llmModel = usage.llmModel;
+        metrics.llmPromptTokens = usage.llmPromptTokens;
+        metrics.llmCachedPromptTokens = usage.llmCachedPromptTokens;
+        if (usage.llmCacheWriteTokens) metrics.llmCacheWriteTokens = usage.llmCacheWriteTokens;
+        metrics.llmCompletionTokens = usage.llmCompletionTokens;
+        metrics.llmRequests = usage.llmRequests;
       }
-    }
+      // Unabhängig von llmRequests: Scheitern ALLE Stufen, gab es keinen erfolgreichen
+      // Aufruf — genau dann muss der Ausfall trotzdem im Protokoll stehen. Dasselbe gilt für
+      // abgebrochene Streams: Legt der Anrufer während der ersten Antwort auf, ist das der
+      // einzige Hinweis, dass überhaupt etwas angefallen ist.
+      if (usage?.llmErrors) metrics.llmErrors = usage.llmErrors;
+      if (usage?.llmFallbacks) metrics.llmFallbacks = usage.llmFallbacks;
+      if (usage?.llmAbortedRequests) metrics.llmAbortedRequests = usage.llmAbortedRequests;
+      // 16 Bit mono → 2 Bytes je Sample. Provider-neutral, deshalb immer gesetzt.
+      if (callerAudioBytes > 0) {
+        metrics.sttSeconds = Math.round(callerAudioBytes / (config.audio.sampleRate * 2));
+      }
+      if (turnLatencies.length) {
+        metrics.turns = turnLatencies.length;
+        metrics.turnLatencyMs = medianMs(turnLatencies.map((l) => l.total));
+        metrics.turnThinkMs = medianMs(turnLatencies.map((l) => l.ttt));
+        metrics.turnTtsMs = medianMs(turnLatencies.map((l) => l.tts));
+      }
+      abortGreeting(); // wirkungslos, wenn die Begrüßung längst steht
+      client.removeListener("StasisEnd", onEarlyEnd);
+      // Instanz-Listener MÜSSEN einzeln abgemeldet werden: ari-client hält sie in einer
+      // Liste pro Ereignistyp, die es bei jedem ChannelDestroyed komplett durchläuft und
+      // von sich aus nie kürzt — ohne das hier wüchse sie mit jedem Anruf weiter.
+      channel.removeListener("ChannelDestroyed", onEarlyDestroyed);
+      channel.removeListener("ChannelDestroyed", onChannelDestroyed);
+      session?.close();
+      localizer.close(); // laufende Sprach-Erkennung abbrechen, späte Ergebnisse verwerfen
+      media?.close();
+      try { await toolset?.close(); } catch { /* ignore */ }
+      // Beide Beine + Medienkanal beenden (durchgeschaltete Beendigung).
+      try { await calleeChannel?.hangup(); } catch { /* ignore */ }
+      try { await externalChannel?.hangup(); } catch { /* ignore */ }
+      try { await channel.hangup(); } catch { /* ignore */ }
+      try { await bridge?.destroy(); } catch { /* ignore */ }
 
-    // Reihenfolge der Gründe: ein ausdrückliches Auflegen der Engine gewinnt; sonst
-    // entscheidet, ob ein Mensch übernommen hatte. Eine Weiterleitung läuft NICHT über
-    // requestHangup (beide Beine legen einfach auf) und sähe sonst aus wie ein Anrufer,
-    // der auflegt — für die Auswertung der wichtigste Unterschied überhaupt.
-    const endedReason =
-      status === "abandoned"
-        ? "abandoned"
-        : hangupReason ??
-          (transferActive ? "transfer" : status === "failed" ? "failed" : outbound ? "callee" : "caller");
-    await store.finalizeRequest(requestId, status, metrics, endedReason);
+      // Aufnahme in GridFS ablegen (best effort), danach die temporäre WAV löschen.
+      if (recording) {
+        try {
+          const gridFsId = await deps.uploadRecording(recording.filePath, `${requestId}.wav`, { requestId });
+          const durationSec = await wavDurationSec(recording.filePath).catch(() => 0);
+          await store.setRecording(requestId, { gridFsId, filename: `${requestId}.wav`, durationSec });
+          await rm(recording.filePath, { force: true });
+        } catch (err) {
+          log.warn("GridFS-Upload fehlgeschlagen", { err: String(err) });
+        }
+      }
 
-    // Post-Call-Arbeiten, alle asynchron — der Anruf ist zu diesem Zeitpunkt beendet.
-    if (reported && status === "completed" && agent.summary.enabled) {
-      void deps.runPostCallSummary(requestId, agent, log);
+      // Was der Anrufer tatsächlich gesprochen hat — erst nach dem Gespräch steht es fest.
+      const lang = localizer.getLanguageState();
+      if (lang.lang && lang.confirmed) {
+        metrics.priorConfirmed = lang.priorLang ? lang.priorLang === lang.lang : undefined;
+        metrics.languageSource = "localizer";
+      } else {
+        // Gesprächssprache für JEDEN Anruf (0.18.3): Hat der Localizer nichts bestätigt — er
+        // ruht bei einsprachigen Agenten, oder das Gespräch war zu kurz für die Erkennung —,
+        // schätzt der Stopwort-Scorer über alles, was der Anrufer gesagt hat. Nur fürs
+        // Protokoll: Profil und Vorübersetzung lernen weiter ausschließlich aus bestätigten
+        // Sprachen (unten). Vor dem Finalisieren, damit sie auch in `call.ended` steht.
+        const estimate = localizer.estimateLanguage();
+        if (estimate) {
+          metrics.languageSource = "scorer";
+          await store
+            .setLanguage(requestId, estimate)
+            .catch((err) => log.warn("Gesprächssprache nicht gespeichert", { err: String(err) }));
+        }
+      }
+
+      endAttempted = true;
+      await writeCallEnd(store, requestId, status, {
+        metrics,
+        endedReason: reasonFor(status),
+        log,
+        retryMs: deps.endWriteRetryMs,
+        // Post-Call-Arbeiten erst, wenn das Ende steht (sofort oder nachgeholt) — die
+        // Zusammenfassung soll beim Empfänger nicht vor dem Ende-Ereignis ankommen. Alle
+        // asynchron, der Anruf ist zu diesem Zeitpunkt beendet.
+        onWritten: () => {
+          if (reported && status === "completed" && agent.summary.enabled) {
+            void deps.runPostCallSummary(requestId, agent, log);
+          }
+          // Nur LLM-bestätigte Sprachen: Eine Scorer-Vermutung darf keine Begrüßung steuern.
+          // Eine Testsitzung (0.21.0) wirkt nicht auf den gespeicherten Agenten zurück: Sie
+          // spricht mit dem Entwurf, und dessen Texte gehören nicht in die Übersetzungen.
+          if (reported && !meta.test && status === "completed" && lang.lang && lang.confirmed) {
+            void deps.rememberLanguage(agent, remoteNumber, lang.lang, lang.priorLang);
+            // Fehlt die Vorübersetzung dieser Sprache noch, entsteht sie jetzt — ab dem nächsten
+            // Anruf derselben Nummer sitzt damit auch die Begrüßung.
+            void deps.ensureTranslations(agent, lang.lang);
+          }
+        },
+      });
+    } catch (err) {
+      log.error("Abschluss des Gesprächs mit Fehler", { err: String(err) });
+      if (!endAttempted) {
+        await writeCallEnd(store, requestId, status, {
+          metrics,
+          endedReason: reasonFor(status),
+          log,
+          retryMs: deps.endWriteRetryMs,
+        });
+      }
+    } finally {
+      outbound?.onEnded?.();
     }
-    // Nur LLM-bestätigte Sprachen: Eine Scorer-Vermutung darf keine Begrüßung steuern.
-    if (reported && status === "completed" && lang.lang && lang.confirmed) {
-      void deps.rememberLanguage(agent, remoteNumber, lang.lang, lang.priorLang);
-      // Fehlt die Vorübersetzung dieser Sprache noch, entsteht sie jetzt — ab dem nächsten
-      // Anruf derselben Nummer sitzt damit auch die Begrüßung.
-      void deps.ensureTranslations(agent, lang.lang);
-    }
-    // Ausgehend: Erst jetzt ist der Anruf für die Engine vorbei (Höchstzahl gleichzeitiger Anrufe).
-    outbound?.onEnded?.();
   };
 
   try {
@@ -963,6 +1091,23 @@ async function runAgentCall(
         return;
       }
 
+      // Testsitzung (0.21.0): Werkzeuge stehen VOR dem Abheben, und ein nicht erreichbarer
+      // MCP-Server beendet sie mit Grund — wer einen Entwurf testet, soll ihn vollständig
+      // hören oder erfahren, was fehlt.
+      if (meta.test) {
+        try {
+          toolset = await deps.buildCallToolset(agent, { strictMcp: true });
+        } catch (err) {
+          log.warn("Werkzeuge der Testsitzung nicht bereit — Testsitzung endet", { err: String(err) });
+          hangupReason = "preparation_failed";
+          const errors = toolsetFieldErrors(err);
+          if (errors.length) await store.setFieldErrors(requestId, errors).catch(() => undefined);
+          try { await channel.hangup({ reason: "rejected" }); } catch { /* ignore */ }
+          await cleanup("failed");
+          return;
+        }
+      }
+
       await channel.answer();
       answeredAt = Date.now();
     }
@@ -980,12 +1125,12 @@ async function runAgentCall(
 
     // Toolset für diesen Anruf: eingebaute Tools (agent.tools) + Custom-HTTP-Tools des Agenten.
     // Ausgehend steht es schon (vor dem Wählen, ohne übersprungene MCP-Server).
-    toolset = outbound ? outbound.toolset : await deps.buildCallToolset(agent);
+    toolset = outbound ? outbound.toolset : (toolset ?? (await deps.buildCallToolset(agent)));
     const callToolset = toolset; // non-optionale Bindung für die Event-Handler unten
 
     // Steht bereits (vor dem Answer bestimmt, siehe oben). Ausgehend (0.20.1) bekommt der
     // Gesprächs-Prompt den Lagehinweis: Das Modell muss wissen, dass es selbst angerufen hat.
-    const sessionAgent = outbound ? withOutboundHint(greeting.agent) : greeting.agent;
+    const sessionAgent = asOutbound ? withOutboundHint(greeting.agent) : greeting.agent;
     // Was tatsächlich gesprochen wird, gehört ans Gespräch — nicht nur an den Agenten:
     // Beide werden zu verschiedenen Zeitpunkten gelesen, und ein später geändertes
     // `greeting` würde sonst rückwirkend einen Satz belegen, der nie fiel.
@@ -1004,9 +1149,9 @@ async function runAgentCall(
       ...(meta.announce ? { listen: false } : {}),
       // Ausgehend (0.20.0): Viele melden sich zuerst mit ihrem Namen — dann hört der Agent
       // erst zu und begrüßt danach.
-      ...(outbound?.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
+      ...(firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
       // Ausgehend muss die Begrüßung ankommen — unterbrochen wird sie einmal wiederholt (0.20.1).
-      ...(outbound ? { outbound: true } : {}),
+      ...(asOutbound ? { outbound: true } : {}),
     });
 
     /**
@@ -1058,8 +1203,10 @@ async function runAgentCall(
       // Kontext für Werkzeuge (0.19.6): dieselben Kennungen wie in den Ereignissen.
       ...(meta.agentRef ? { agentRef: meta.agentRef } : {}),
       ...(agent.externalRef ? { externalRef: agent.externalRef } : {}),
-      direction: outbound ? "outbound" : "inbound",
+      direction: asOutbound ? "outbound" : "inbound",
       channel: meta.widgetToken ? "web" : "phone",
+      // Testsitzung (0.21.0): Nur der Empfänger kann verhindern, dass ein Test echt bucht.
+      ...(meta.test ? { test: true } : {}),
       // Erlaubte Weiterleitungsziele (0.19.7) — transfer_call prüft dagegen, bevor es wählt.
       ...(agent.transferTargets ? { transferTargets: agent.transferTargets } : {}),
       requestTransfer: async (target: string) => {
@@ -1271,7 +1418,8 @@ async function runAgentCall(
     // Ausgehend (0.20.0) nur, wenn der Auftrag es einschaltet — die Vorgabe am Agenten gilt
     // dort ausdrücklich nicht.
     recording =
-      reported && (outbound ? outbound.recording : agent.recording.enabled)
+      // Ausgehend und in Testsitzungen nur, wenn Auftrag bzw. Overlay es einschalten.
+      reported && (outbound ? outbound.recording : meta.test ? meta.recordTest === true : agent.recording.enabled)
         ? await deps.startBridgeRecording(bridge, requestId)
         : null;
 

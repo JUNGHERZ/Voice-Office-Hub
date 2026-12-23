@@ -9,6 +9,7 @@ import {
   agentStatsPipeline,
   buildListFilter,
   dayKeys,
+  listProjection,
   overviewPipeline,
   normalizeSort,
   safeTimeZone,
@@ -196,4 +197,12 @@ test("Kennzahlen je Agent: Tagesreihe, Quote, Ø Erste Antwort und Ø Antwortzei
     { daily: [0, 0], total: 1, answeredPct: null, firstAvgMs: null, latencyAvgMs: null },
     "nur laufende Anrufe: keine Quote, keine Mittelwerte",
   );
+});
+
+test("Statistik ohne Testsitzungen (0.21.0): Übersicht und Agenten filtern test aus", () => {
+  const pipeline = overviewPipeline(new Date("2026-12-01"), new Date("2026-12-08"), "Europe/Berlin");
+  assert.deepEqual((pipeline[0] as { $match: Record<string, unknown> }).$match.test, { $ne: true });
+  const agents = agentStatsPipeline(new Date("2026-12-01"), new Date("2026-12-08"), "Europe/Berlin");
+  assert.deepEqual((agents[0] as { $match: Record<string, unknown> }).$match.test, { $ne: true });
+  assert.equal(listProjection().test, 1, "die Anrufliste zeigt Testsitzungen markiert");
 });

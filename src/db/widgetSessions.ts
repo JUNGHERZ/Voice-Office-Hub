@@ -14,8 +14,21 @@ import { WidgetSession } from "./models/WidgetSession.js";
 /** Warum ein INVITE nicht durchgelassen wurde — landet als `grund` im Log. */
 export type AdmissionReason = "missing" | "unknown" | "expired" | "consumed" | "foreign-agent";
 
-/** `lang`: Sprache des Besuchers, sofern sein Browser eine meldete (0.18.3). */
-export type Admission = { ok: true; lang?: string } | { ok: false; reason: AdmissionReason };
+/** Was eine Testsitzung (0.21.0) über den Anruf festlegt. */
+export interface TestSessionOptions {
+  /** Nachgestellter ausgehender Anruf: Lagehinweis, Begrüßung muss ankommen. */
+  direction?: "outbound";
+  /** Nur mit `direction: "outbound"`: Die Person im Browser spricht zuerst. */
+  firstSpeaker?: "callee";
+}
+
+/**
+ * `lang`: Sprache des Besuchers, sofern sein Browser eine meldete (0.18.3).
+ * `test`: Testsitzung (0.21.0) samt ihren Festlegungen; fehlt bei normalen Sitzungen.
+ */
+export type Admission =
+  | { ok: true; lang?: string; test?: TestSessionOptions }
+  | { ok: false; reason: AdmissionReason };
 
 /** Gespeicherte Sitzung, soweit das Einlösen sie braucht. */
 export interface StoredSession {
@@ -23,6 +36,9 @@ export interface StoredSession {
   consumedAt?: Date;
   expiresAt?: Date;
   lang?: string;
+  test?: boolean;
+  direction?: string;
+  firstSpeaker?: string;
 }
 
 /**
@@ -70,6 +86,9 @@ export interface SessionStore {
     agentId: string;
     exten?: string;
     lang?: string;
+    test?: boolean;
+    direction?: "outbound";
+    firstSpeaker?: "callee";
     expiresAt: Date;
   }) => Promise<void>;
   /** Liefert die beanspruchte Sitzung (für die Besuchersprache) oder `null`. */
@@ -102,20 +121,34 @@ const defaultStore: SessionStore = {
  */
 export async function issueWidgetSession(
   agentId: string,
-  session: { exten?: string; lang?: string },
+  session: { exten?: string; lang?: string; test?: TestSessionOptions },
   ttlSec: number,
   now: number = Date.now(),
   store: SessionStore = defaultStore,
 ): Promise<string> {
   const token = randomBytes(16).toString("hex");
+  const test = session.test;
   await store.create({
     token,
     agentId,
     ...(session.exten ? { exten: session.exten } : {}),
     ...(session.lang ? { lang: session.lang } : {}),
+    ...(test ? { test: true } : {}),
+    ...(test?.direction === "outbound" ? { direction: "outbound" as const } : {}),
+    ...(test?.direction === "outbound" && test.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
     expiresAt: new Date(now + ttlSec * 1000),
   });
   return token;
+}
+
+/** Festlegungen einer Testsitzung aus dem gespeicherten Eintrag, sonst `undefined`. */
+function testOptionsOf(stored: StoredSession): TestSessionOptions | undefined {
+  if (stored.test !== true) return undefined;
+  const outbound = stored.direction === "outbound";
+  return {
+    ...(outbound ? { direction: "outbound" as const } : {}),
+    ...(outbound && stored.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
+  };
 }
 
 /**
@@ -138,7 +171,10 @@ export async function consumeWidgetSession(
   if (!token) return { ok: false, reason: "missing" };
 
   const claimed = await store.claim(token, agentId, new Date(now));
-  if (claimed) return { ok: true, ...(claimed.lang ? { lang: claimed.lang } : {}) };
+  if (claimed) {
+    const test = testOptionsOf(claimed);
+    return { ok: true, ...(claimed.lang ? { lang: claimed.lang } : {}), ...(test ? { test } : {}) };
+  }
 
   // Nichts beansprucht — warum, steht im Dokument, sofern es überhaupt (noch) eines gibt.
   const existing = await store.find(token);

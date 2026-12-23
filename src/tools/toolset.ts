@@ -15,6 +15,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { McpCallContext, ResolvedAgent, ResolvedCustomTool, ResolvedMcpServer } from "../types.js";
 import { fetchWithTimeout, substituteEnvPlaceholders } from "../util/http.js";
 import { logger } from "../util/logger.js";
+import { BlockedAddressError, hostOf, redactUrl, safeFetch } from "../util/safeFetch.js";
 import type { FunctionDefinition } from "../voice/types.js";
 import { callMcpTool, connectMcp, listMcpTools } from "./mcp.js";
 import { getTool, type ToolContext } from "./registry.js";
@@ -33,6 +34,29 @@ const GET_CONTEXT_PARAMS = [
   "call_test",
   "call_remote_number",
 ];
+
+/**
+ * Ein MCP-Server war beim Aufbau nicht erreichbar (strenger Modus). Die Meldung nennt nur den
+ * Namen des Servers, nie seine Adresse — sie kann einen Schlüssel im Query-String tragen.
+ */
+export class McpUnavailableError extends Error {
+  constructor(
+    readonly server: string,
+    /** Stelle in `mcpServers` des (überlagerten) Agenten. */
+    readonly index: number,
+    readonly origin?: "overlay",
+  ) {
+    super(`MCP-Server "${server}" nicht erreichbar`);
+    this.name = "McpUnavailableError";
+  }
+}
+
+/** Feldname für einen gescheiterten Werkzeugaufbau einer Testsitzung (0.21.0). */
+export function toolsetFieldErrors(err: unknown): Array<{ field: string; reason: string }> {
+  if (!(err instanceof McpUnavailableError)) return [];
+  const prefix = err.origin === "overlay" ? "overlay.mcpServers" : "mcpServers";
+  return [{ field: `${prefix}[${err.index}]`, reason: "unreachable" }];
+}
 
 export interface DispatchOutcome {
   ok: boolean;
@@ -53,11 +77,15 @@ export interface ToolsetOptions {
    * Eingehend bleibt es beim Überspringen: Dort klingelt schon jemand.
    */
   strictMcp?: boolean;
+  /** Abruf für Werkzeuge aus einem Overlay (0.21.0) — Tests lassen damit einen lokalen Server zu. */
+  safeFetch?: typeof fetch;
 }
 
 export async function buildCallToolset(agent: ResolvedAgent, opts: ToolsetOptions = {}): Promise<CallToolset> {
   const definitions: FunctionDefinition[] = [];
   const dispatchers = new Map<string, (rawArgs: string, ctx: ToolContext) => Promise<unknown>>();
+  // Werkzeugname → Adresse, die in keinem Fehlertext stehen darf (Overlay-Werkzeuge, 0.21.0).
+  const secretUrls = new Map<string, string>();
 
   for (const name of agent.tools) {
     const tool = getTool(name);
@@ -88,25 +116,32 @@ export async function buildCallToolset(agent: ResolvedAgent, opts: ToolsetOption
       continue;
     }
     definitions.push({ name: tool.name, description: tool.description, parameters: tool.parameters });
-    dispatchers.set(tool.name, (rawArgs, ctx) => executeHttpTool(tool, parseArgs(rawArgs), ctx));
+    dispatchers.set(tool.name, (rawArgs, ctx) =>
+      executeHttpTool(tool, parseArgs(rawArgs), ctx, opts.safeFetch ?? safeFetch),
+    );
+    if (tool.origin === "overlay") secretUrls.set(tool.name, tool.endpoint.url);
   }
 
   // MCP-Server des Agenten: Tool-Listen (gecacht) einsammeln, Tools präfixiert anbieten.
   // Verbindungen entstehen lazy beim ersten Dispatch und leben bis toolset.close().
   const mcpConnections = new Map<string, Promise<Client>>();
-  for (const server of agent.mcpServers) {
+  for (const [index, server] of agent.mcpServers.entries()) {
     if (!server.enabled) continue;
     let tools;
     try {
       tools = await listMcpTools(server);
     } catch (err) {
+      // Aus einem Overlay (0.21.0) nur der Host: Adresse und Fehlertext können Schlüssel tragen.
+      const where = server.origin === "overlay"
+        ? { host: hostOf(server.url), err: redactUrl(errorText(err), server.url) }
+        : { err: String(err) };
       if (opts.strictMcp) {
-        log.warn("MCP-Server nicht erreichbar — Vorbereitung abgebrochen", { server: server.name, err: String(err) });
+        log.warn("MCP-Server nicht erreichbar — Vorbereitung abgebrochen", { server: server.name, ...where });
         // Ohne Adresse im Text: Sie kann einen Schlüssel im Query-String tragen.
-        throw new Error(`MCP-Server "${server.name}" nicht erreichbar`);
+        throw new McpUnavailableError(server.name, index, server.origin);
       }
       // Server nicht erreichbar → ohne dessen Tools starten; der Greeting-Pfad blockiert nie.
-      log.warn("MCP-Server nicht erreichbar — übersprungen", { server: server.name, err: String(err) });
+      log.warn("MCP-Server nicht erreichbar — übersprungen", { server: server.name, ...where });
       continue;
     }
     for (const t of tools) {
@@ -120,6 +155,7 @@ export async function buildCallToolset(agent: ResolvedAgent, opts: ToolsetOption
       dispatchers.set(prefixed, (rawArgs, ctx) =>
         dispatchMcpTool(server, t.name, parseArgs(rawArgs), mcpConnections, mcpCallMeta(ctx, server.callContext)),
       );
+      if (server.origin === "overlay") secretUrls.set(prefixed, server.url);
     }
   }
 
@@ -131,8 +167,12 @@ export async function buildCallToolset(agent: ResolvedAgent, opts: ToolsetOption
       try {
         return { ok: true, result: capResult(await run(rawArgs, ctx)) };
       } catch (err) {
-        log.warn("Tool-Dispatch fehlgeschlagen", { name, err: String(err) });
-        return { ok: false, result: { error: `Tool "${name}" fehlgeschlagen: ${trimError(err)}` } };
+        // Werkzeuge aus einem Overlay (0.21.0): Fehlertext ohne Adresse — er landet im
+        // Protokoll, am Gespräch (functionCalls) und im Ereignis `tool.called`.
+        const url = secretUrls.get(name);
+        const text = url ? redactUrl(errorText(err), url) : trimError(err);
+        log.warn("Tool-Dispatch fehlgeschlagen", { name, err: url ? text : String(err) });
+        return { ok: false, result: { error: `Tool "${name}" fehlgeschlagen: ${text.slice(0, 300)}` } };
       }
     },
     async close() {
@@ -222,10 +262,19 @@ async function executeHttpTool(
   tool: ResolvedCustomTool,
   args: Record<string, unknown>,
   ctx: ToolContext,
+  guardedFetch: typeof fetch,
 ): Promise<unknown> {
-  const url = new URL(substituteEnvPlaceholders(tool.endpoint.url));
+  // Aus einem Overlay (0.21.0): keine `${ENV:…}`-Platzhalter — sonst schickte ein Entwurf
+  // Zugangsdaten der Instanz an eine Adresse seiner Wahl — und nur öffentliche Ziele.
+  const fromOverlay = tool.origin === "overlay";
+  const expand = fromOverlay ? (v: string) => v : substituteEnvPlaceholders;
+  const url = new URL(expand(tool.endpoint.url));
   const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(tool.endpoint.headers)) headers[k] = substituteEnvPlaceholders(v);
+  for (const [k, v] of Object.entries(tool.endpoint.headers)) headers[k] = expand(v);
+  const send = (target: string, init: RequestInit & { timeoutMs?: number }) =>
+    fromOverlay
+      ? guardedFetch(target, { ...init, signal: AbortSignal.timeout(init.timeoutMs ?? 8000) })
+      : fetchWithTimeout(target, init);
 
   let res: Response;
   if (tool.endpoint.method === "GET") {
@@ -244,14 +293,14 @@ async function executeHttpTool(
     if (ctx.channel) url.searchParams.set("call_channel", ctx.channel);
     if (ctx.test) url.searchParams.set("call_test", "true");
     if (ctx.remoteNumber) url.searchParams.set("call_remote_number", ctx.remoteNumber);
-    res = await fetchWithTimeout(url.toString(), {
+    res = await send(url.toString(), {
       method: "GET",
       headers,
       timeoutMs: tool.endpoint.timeoutMs,
     });
   } else {
     const call = callEnvelope(ctx, "full");
-    res = await fetchWithTimeout(url.toString(), {
+    res = await send(url.toString(), {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify({ arguments: args, call }),
@@ -296,5 +345,17 @@ function capResult(result: unknown): unknown {
 }
 
 function trimError(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).slice(0, 300);
+  return errorText(err).slice(0, 300);
+}
+
+/**
+ * Meldung eines Fehlers samt Ursache: `fetch` meldet nur „fetch failed“, der eigentliche Grund
+ * (gesperrte Adresse, Zeitüberschreitung) steckt in `cause`.
+ */
+function errorText(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: unknown }).cause;
+  if (cause instanceof BlockedAddressError) return cause.message;
+  if (cause instanceof Error && cause.message && cause.message !== err.message) return `${err.message}: ${cause.message}`;
+  return err.message;
 }

@@ -19,6 +19,12 @@ export const DIRECTION_FILTERS = ["inbound", "outbound"] as const;
 /** Eingehend = alles außer ausgehend (Dokumente vor 0.20.0 kennen das Feld nicht). */
 export const INBOUND = { direction: { $ne: "outbound" } } as const;
 
+/**
+ * Keine Testsitzungen (0.21.0): Ein getesteter Entwurf ist kein Anruf — er zählt in keiner
+ * Statistik. In der Anrufliste bleibt er sichtbar (markiert), dort sucht man ihn.
+ */
+export const NOT_TEST = { test: { $ne: true } } as const;
+
 export interface ListQuery {
   mode?: string;
   status?: string;
@@ -158,6 +164,7 @@ export function listProjection(withLast = false): Record<string, unknown> {
     language: 1,
     forwardedTo: 1,
     endedReason: 1,
+    test: 1,
     "metrics.timeToFirstAudioMs": 1,
     "metrics.turnLatencyMs": 1,
     ...(withLast ? { lastTurn: { $arrayElemAt: ["$transcript", -1] } } : {}),
@@ -213,7 +220,7 @@ export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStag
   const answered = { $eq: [{ $type: "$answeredAt" }, "date"] };
   const ended = { $ne: ["$status", "in_progress"] };
   return [
-    { $match: { startedAt: { $gte: from, $lt: to } } },
+    { $match: { startedAt: { $gte: from, $lt: to }, ...NOT_TEST } },
     {
       $facet: {
         daily: [inbound, { $group: { _id: dayExpr(tz), count: { $sum: 1 } } }],
@@ -279,7 +286,7 @@ export function overviewPipeline(from: Date, to: Date, tz: string): PipelineStag
 export function agentStatsPipeline(from: Date, to: Date, tz: string): PipelineStage[] {
   return [
     // Nur eingehend (0.20.0) — die Annahmequote meint verpasste Anrufer.
-    { $match: { startedAt: { $gte: from, $lt: to }, agentId: { $ne: null }, ...INBOUND } },
+    { $match: { startedAt: { $gte: from, $lt: to }, agentId: { $ne: null }, ...INBOUND, ...NOT_TEST } },
     {
       $facet: {
         daily: [{ $group: { _id: { agent: "$agentId", day: dayExpr(tz) }, count: { $sum: 1 } } }],

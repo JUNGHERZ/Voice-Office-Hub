@@ -14,6 +14,12 @@
  *     Identität: `id` entsteht ausschließlich aus dem Dokument (siehe applyOverlay).
  *
  * Ohne `RESOLVER_URL` entsteht kein ausgehender Verkehr und die Funktion ist inert.
+ *
+ * **Testsitzungen (0.21.0) sind fail-closed.** Wer einen Entwurf testet, muss den Entwurf
+ * hören oder erfahren, warum nicht — der gespeicherte Agent darf dort nie stillschweigend
+ * einspringen. Statt des Rückfalls liefert der Hook dann `kind: "fail"` mit einem Grund, und
+ * ein ungültiges oder unbekanntes Feld im Overlay bricht mit seinem Namen ab, statt verworfen
+ * zu werden. Das Overlay darf dort zusätzlich die Felder aus TEST_OVERLAY_FIELDS setzen.
  */
 import { config } from "../config.js";
 import { Agent } from "../db/models/Agent.js";
@@ -21,7 +27,7 @@ import type { ResolvedAgent } from "../types.js";
 import { fetchWithTimeout } from "../util/http.js";
 import { logger } from "../util/logger.js";
 import { signBody } from "../util/signature.js";
-import { resolveWithOverlay } from "./agentResolver.js";
+import { OVERLAY_FIELDS, TEST_OVERLAY_FIELDS, resolveWithOverlay } from "./agentResolver.js";
 
 const log = logger.child({ mod: "callResolver" });
 
@@ -41,6 +47,19 @@ export interface ResolveContext {
    * Moment des Anrufs. Wer pro Anruf anderen Kontext einsetzen will, korreliert darüber.
    */
   widgetToken?: string;
+  /** Testsitzung (0.21.0): fail-closed, erweiterte Overlay-Felder, `test: true` im Umschlag. */
+  test?: boolean;
+  /** Eine Testsitzung kann einen ausgehenden Anruf nachstellen (0.21.0). */
+  direction?: "outbound";
+}
+
+/** Warum eine Testsitzung endet, bevor gesprochen wird (0.21.0). */
+export type TestFailReason = "resolver_unavailable" | "resolver_rejected" | "invalid_overlay" | "preparation_failed";
+
+/** Ein Feld, das eine Testsitzung abbrach — nur der Name und die Art, nie der Wert. */
+export interface FieldError {
+  field: string;
+  reason: string;
 }
 
 export interface ResolverOptions {
@@ -72,8 +91,21 @@ export type CallResolution =
       report: boolean;
       /** true = nur die Begrüßung ausspielen, danach auflegen. */
       announce: boolean;
+      /**
+       * Nur Testsitzungen (0.21.0): Hat das Overlay die Aufnahme eingeschaltet? Aufgenommen
+       * wird dort nur dann — die Einstellung des gespeicherten Agenten gilt nicht.
+       */
+      recordTest?: boolean;
     }
-  | { kind: "reject" };
+  | { kind: "reject" }
+  | {
+      /** Nur Testsitzungen (0.21.0): Ende mit Grund, bevor gesprochen wird. */
+      kind: "fail";
+      reason: TestFailReason;
+      errors?: FieldError[];
+      agentRef?: string;
+      resolverStatus: "ok" | "unavailable";
+    };
 
 function passthrough(agent: ResolvedAgent, resolverStatus?: "ok" | "unavailable"): CallResolution {
   return { kind: "run", agent, report: true, announce: false, ...(resolverStatus ? { resolverStatus } : {}) };
@@ -85,7 +117,11 @@ export async function resolveOverlay(
   opts: ResolverOptions = {},
 ): Promise<CallResolution> {
   const url = opts.url ?? config.resolver.url;
-  if (!url) return passthrough(agent);
+  if (!url) {
+    // Ohne Hook gibt es keinen Entwurf — eine Testsitzung hörte sonst den gespeicherten Agenten.
+    if (ctx.test) return { kind: "fail", reason: "resolver_unavailable", resolverStatus: "unavailable" };
+    return passthrough(agent);
+  }
 
   const secret = opts.secret ?? config.resolver.secret;
   const timeoutMs = opts.timeoutMs ?? config.resolver.timeoutMs;
@@ -103,6 +139,9 @@ export async function resolveOverlay(
     // Nur bei Web-Anrufen. Bewusst weggelassen statt leer gesetzt, damit ein Telefonat
     // exakt denselben Umschlag wie bisher schickt.
     ...(ctx.widgetToken ? { widgetToken: ctx.widgetToken } : {}),
+    // Testsitzung (0.21.0) — fehlt sonst, damit ein normaler Anruf denselben Umschlag schickt.
+    ...(ctx.test ? { test: true } : {}),
+    ...(ctx.test && ctx.direction === "outbound" ? { direction: "outbound" } : {}),
     receivedAt: new Date().toISOString(),
   });
 
@@ -120,6 +159,10 @@ export async function resolveOverlay(
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     answer = (await res.json()) as Record<string, any>;
   } catch (err) {
+    if (ctx.test) {
+      log.warn("Overlay-Hook nicht erreichbar — Testsitzung endet", { err: String(err), agent: agent.name });
+      return { kind: "fail", reason: "resolver_unavailable", resolverStatus: "unavailable" };
+    }
     // Fail-open: der Aufrufer erkennt am resolverStatus, dass sein Overlay nicht griff.
     log.warn("Overlay-Hook nicht erreichbar — gespeicherter Agent gilt", {
       err: String(err),
@@ -128,20 +171,43 @@ export async function resolveOverlay(
     return passthrough(agent, "unavailable");
   }
 
+  const agentRef = typeof answer?.agentRef === "string" && answer.agentRef ? answer.agentRef : undefined;
   const verdict = String(answer?.verdict ?? "");
-  if (verdict === "reject") return { kind: "reject" };
+  if (verdict === "reject") {
+    // Eine Testsitzung braucht einen sichtbaren Abschluss — ein Auflegen vor dem Abheben
+    // hinterließe im Browser nur einen SIP-Fehler ohne Grund.
+    if (ctx.test) {
+      return { kind: "fail", reason: "resolver_rejected", resolverStatus: "ok", ...(agentRef ? { agentRef } : {}) };
+    }
+    return { kind: "reject" };
+  }
   if (verdict !== "allow" && verdict !== "announce") {
+    if (ctx.test) {
+      log.warn("Unbekanntes verdict — Testsitzung endet", { verdict });
+      return { kind: "fail", reason: "resolver_unavailable", resolverStatus: "unavailable" };
+    }
     log.warn("Unbekanntes verdict — gespeicherter Agent gilt", { verdict });
     return passthrough(agent, "unavailable");
   }
 
+  const merged = await mergeOverlay(agent, answer.overlay, opts, !!ctx.test);
+  if ("fail" in merged) {
+    return {
+      kind: "fail",
+      reason: merged.fail,
+      resolverStatus: "ok",
+      ...(merged.errors.length ? { errors: merged.errors } : {}),
+      ...(agentRef ? { agentRef } : {}),
+    };
+  }
   return {
     kind: "run",
-    agent: await mergeOverlay(agent, answer.overlay, opts),
-    ...(typeof answer.agentRef === "string" && answer.agentRef ? { agentRef: answer.agentRef } : {}),
+    agent: merged.agent,
+    ...(agentRef ? { agentRef } : {}),
     resolverStatus: "ok",
     report: answer.report !== false,
     announce: verdict === "announce",
+    ...(ctx.test ? { recordTest: merged.recordTest } : {}),
   };
 }
 
@@ -153,24 +219,49 @@ async function loadAgentDoc(id: string): Promise<Record<string, any> | null> {
  * Overlay anwenden. Der Weg führt über das gespeicherte Dokument und `fromDoc()`, damit
  * überlagerte Felder dieselben Normalisierungen und Defaults bekommen wie gespeicherte.
  */
+type MergeResult =
+  | { agent: ResolvedAgent; recordTest: boolean }
+  | { fail: "invalid_overlay" | "preparation_failed"; errors: FieldError[] };
+
 async function mergeOverlay(
   agent: ResolvedAgent,
   overlay: unknown,
   opts: ResolverOptions,
-): Promise<ResolvedAgent> {
-  if (!overlay || typeof overlay !== "object" || !Object.keys(overlay).length) return agent;
-  if (!agent.id) return agent; // Default-Agent hat kein Dokument — Hook läuft nur auf DB-Treffern.
+  test: boolean,
+): Promise<MergeResult> {
+  if (overlay !== undefined && overlay !== null && (typeof overlay !== "object" || Array.isArray(overlay))) {
+    // Testsitzung: Ein Overlay, das kein Objekt ist, ist ein Fehler des Aufrufers — und kein
+    // Grund, den gespeicherten Agenten sprechen zu lassen.
+    if (test) return { fail: "invalid_overlay", errors: [{ field: "overlay", reason: "type" }] };
+    return { agent, recordTest: false };
+  }
+  if (!overlay || !Object.keys(overlay).length) return { agent, recordTest: false };
+  if (!agent.id) return { agent, recordTest: false }; // Default-Agent hat kein Dokument — Hook läuft nur auf DB-Treffern.
 
   const doc = await (opts.loadDoc ?? loadAgentDoc)(agent.id).catch(() => null);
   if (!doc) {
+    if (test) {
+      log.warn("Agent-Dokument nicht lesbar — Testsitzung endet", { agent: agent.name });
+      return { fail: "preparation_failed", errors: [] };
+    }
     log.warn("Agent-Dokument nicht lesbar — Overlay verworfen", { agent: agent.name });
-    return agent;
+    return { agent, recordTest: false };
   }
 
   const { agent: resolved, ignored, invalid, reasons, accepted } = resolveWithOverlay(
     doc,
     overlay as Record<string, unknown>,
+    test ? TEST_OVERLAY_FIELDS : OVERLAY_FIELDS,
   );
+  if (test && (ignored.length || invalid.length)) {
+    // Fail-closed mit dem Namen jedes Feldes — wie beim ausgehenden Auftrag, nie mit dem Wert.
+    const errors: FieldError[] = [
+      ...ignored.map((key) => ({ field: `overlay.${key}`, reason: "unknown" })),
+      ...invalid.map((path) => ({ field: `overlay.${path}`, reason: reasons[path] ?? "invalid" })),
+    ];
+    log.warn("Overlay ungültig — Testsitzung endet", { fields: errors.map((e) => e.field), agent: agent.name });
+    return { fail: "invalid_overlay", errors };
+  }
   // Einmal pro Anruf, nicht je Feld — und nie ein Abbruch: ein unbekannter Schlüssel ist
   // ein Vertragsfehler des Aufrufers, kein Grund, einen Anruf fallen zu lassen.
   if (ignored.length) log.warn("Overlay-Felder ignoriert", { keys: ignored, agent: agent.name });
@@ -188,7 +279,8 @@ async function mergeOverlay(
       { agent: agent.name, provider: resolved.speak.provider, model: resolved.speak.model },
     );
   }
-  return resolved;
+  const rec = accepted.recording as { enabled?: unknown } | undefined;
+  return { agent: resolved, recordTest: rec?.enabled === true };
 }
 
 /**

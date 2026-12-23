@@ -5,8 +5,16 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, test } from "node:test";
 
-import { buildCallToolset, registerAllTools, registerTool, type ToolContext } from "../src/tools/index.js";
+import {
+  buildCallToolset,
+  McpUnavailableError,
+  registerAllTools,
+  registerTool,
+  toolsetFieldErrors,
+  type ToolContext,
+} from "../src/tools/index.js";
 import type { ResolvedCustomTool } from "../src/types.js";
+import { createSafeFetch } from "../src/util/safeFetch.js";
 import { testAgent } from "./helpers/fakes.js";
 
 // ── Lokaler HTTP-Endpoint (kein Netz nach außen) ─────────────────────────────
@@ -312,4 +320,65 @@ test("Dispatch: unbekanntes Tool und kaputtes JSON → ok:false", async () => {
   const badJson = await ts.dispatch("crm_lookup", "{kein json", ctx);
   assert.equal(badJson.ok, false);
   assert.match(String((badJson.result as { error: string }).error), /kein JSON/);
+});
+
+// ── Werkzeuge aus dem Overlay einer Testsitzung (0.21.0) ─────────────────────────────
+
+test("Overlay-Werkzeug: interne Adresse wird nicht aufgerufen, der Fehler nennt keine Adresse", async () => {
+  const before = seen.length;
+  const ts = await buildCallToolset(
+    testAgent({
+      tools: [],
+      customTools: [
+        customTool({ origin: "overlay", endpoint: { url: `${base}/echo?key=geheim-999`, headers: { authorization: "Bearer x" } } }),
+      ],
+    }),
+  );
+  const out = await ts.dispatch("crm_lookup", "{}", { ...ctx, test: true });
+  assert.equal(out.ok, false);
+  assert.equal(seen.length, before, "kein Aufruf");
+  const text = JSON.stringify(out.result);
+  assert.match(text, /Ziel nicht erlaubt/);
+  assert.ok(!text.includes("geheim-999") && !text.includes("127.0.0.1"), "weder Schlüssel noch Adresse im Ergebnis");
+});
+
+test("Overlay-Werkzeug: ${ENV:}-Platzhalter bleiben unaufgelöst, test steht im Umschlag", async () => {
+  process.env.TOOLSET_TEST_KEY = "geheim-123";
+  const ts = await buildCallToolset(
+    testAgent({
+      tools: [],
+      customTools: [
+        customTool({
+          origin: "overlay",
+          endpoint: { headers: { authorization: "Bearer ${ENV:TOOLSET_TEST_KEY}" } },
+        }),
+      ],
+    }),
+    // Nur für den Test: den lokalen Server zulassen, sonst gilt dieselbe Prüfung.
+    { safeFetch: createSafeFetch({ isBlocked: () => false }) },
+  );
+  const out = await ts.dispatch("crm_lookup", JSON.stringify({ q: "x" }), { ...ctx, test: true });
+  assert.equal(out.ok, true);
+  const req = seen.at(-1)!;
+  assert.equal(req.headers.authorization, "Bearer ${ENV:TOOLSET_TEST_KEY}", "kein Geheimnis der Instanz");
+  assert.equal(JSON.parse(req.body).call.test, true);
+});
+
+test("Overlay-MCP-Server: interne Adresse → übersprungen, streng mit Feldnamen; gespeicherter Server bleibt ohne Herkunft", async () => {
+  const mcp = { name: "crm", url: `${base}/mcp?key=geheim-777`, headers: {}, enabled: true, toolFilter: [], timeoutMs: 2_000, callContext: "none" as const };
+  const lenient = await buildCallToolset(testAgent({ tools: [], mcpServers: [{ ...mcp, origin: "overlay" }] }));
+  assert.equal(lenient.definitions.length, 0);
+  await assert.rejects(
+    buildCallToolset(testAgent({ tools: [], mcpServers: [{ ...mcp, origin: "overlay" }] }), { strictMcp: true }),
+    (err: unknown) => {
+      assert.ok(err instanceof McpUnavailableError);
+      assert.deepEqual(toolsetFieldErrors(err), [{ field: "overlay.mcpServers[0]", reason: "unreachable" }]);
+      assert.ok(!String(err).includes("geheim-777"));
+      return true;
+    },
+  );
+  await assert.rejects(buildCallToolset(testAgent({ tools: [], mcpServers: [mcp] }), { strictMcp: true }), (err: unknown) => {
+    assert.deepEqual(toolsetFieldErrors(err), [{ field: "mcpServers[0]", reason: "unreachable" }]);
+    return true;
+  });
 });

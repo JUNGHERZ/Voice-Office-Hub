@@ -12,7 +12,7 @@ import { dialOutbound, reasonFromCause, type DialOutcome } from "../src/outbound
 import type { OrderCheckDeps } from "../src/outbound/order.js";
 import type { StoredOrder } from "../src/outbound/orderStore.js";
 import { startOutboundWorker, type OutboundWorkerDeps } from "../src/outbound/worker.js";
-import { settle } from "./helpers/fakes.js";
+import { settle, waitFor } from "./helpers/fakes.js";
 
 const AGENT_ID = "65a000000000000000000001";
 const NOW = new Date("2026-12-23T10:00:00Z");
@@ -233,6 +233,54 @@ test("Auftrag: Wählen scheitert → call.failed mit Grund, Vorbereitung aufger�
   await runOutboundOrder(f.client, order(), new AbortController().signal, f.deps);
   assert.deepEqual(f.log, ["dialing:req-1:out-1", "dial:+4915112345678:outbound,req-1", "ringing", "final:failed:busy"]);
   assert.equal(f.disposed(), 1);
+});
+
+test("Auftrag: Wählen scheitert und das Ende lässt sich nicht schreiben → kehrt trotzdem zurück, Ende nachgeholt (0.20.5)", async () => {
+  let attempts = 0;
+  const f = flow({ endWriteRetryMs: [5] });
+  const repo = f.deps.repo!;
+  f.deps.repo = {
+    ...repo,
+    finalizeRequest: async (id, status, metrics, reason, endedAt) => {
+      attempts++;
+      if (attempts === 1) throw new Error("MongoNetworkError");
+      return repo.finalizeRequest(id, status, metrics, reason, endedAt);
+    },
+  };
+  await runOutboundOrder(f.client, order(), new AbortController().signal, f.deps);
+  assert.equal(f.disposed(), 1);
+  assert.ok(!f.log.includes("final:failed:busy"), "erster Versuch gescheitert");
+  await waitFor(() => f.log.includes("final:failed:busy"));
+  assert.equal(attempts, 2);
+});
+
+test("Auftrag: Annahme nicht vermerkt → Gespräch läuft trotzdem (0.20.5)", async () => {
+  const f = flow({}, { kind: "answered", channel: { id: "out-1" } as never });
+  const repo = f.deps.repo!;
+  f.deps.repo = {
+    ...repo,
+    markAnswered: async () => {
+      throw new Error("MongoNetworkError");
+    },
+  };
+  await runOutboundOrder(f.client, order(), new AbortController().signal, f.deps);
+  assert.equal(f.runs.length, 1, "Gespräch geführt");
+  const run = (f.runs[0] as { run: { answeredAt: number } }).run;
+  assert.equal(run.answeredAt, NOW.getTime(), "Annahmezeit aus der Uhr der Engine");
+});
+
+test("Auftrag: Wählbeginn nicht vermerkt → Vorbereitung abgebaut, nicht gewählt (0.20.5)", async () => {
+  const f = flow();
+  const repo = f.deps.repo!;
+  f.deps.repo = {
+    ...repo,
+    markDialing: async () => {
+      throw new Error("MongoNetworkError");
+    },
+  };
+  await assert.rejects(runOutboundOrder(f.client, order(), new AbortController().signal, f.deps), /MongoNetworkError/);
+  assert.equal(f.disposed(), 1);
+  assert.ok(!f.log.some((l) => l.startsWith("dial:")), "nicht gewählt");
 });
 
 test("Auftrag: schon anderweitig beendet (markDialing ohne Treffer) → nicht gewählt", async () => {

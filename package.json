@@ -1,6 +1,6 @@
 {
   "name": "voice-office-hub",
-  "version": "0.20.4",
+  "version": "0.21.0",
   "private": true,
   "description": "Voice-Office-Hub — telefonisch erreichbarer KI-Voice-Agent: Asterisk (ARI) <-> Deepgram Voice Agent API",
   "type": "module",
@@ -31,6 +31,7 @@
     "hybrids": "^9.1.22",
     "mongoose": "^8.24.12",
     "sip.js": "^0.21.2",
+    "undici": "7.30.5",
     "ws": "^8.23.1"
   },
   "devDependencies": {

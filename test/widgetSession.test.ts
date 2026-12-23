@@ -541,3 +541,154 @@ test("CORS: Preflight des Session-Endpunkts erlaubt POST samt Headern", async ()
   assert.match(String(res.headers["access-control-allow-headers"]), /x-api-key/);
   await app.close();
 });
+
+// ── Testsitzungen (0.21.0) ──────────────────────────────────────────────────────────
+
+const KEY_HEADERS = { "x-api-key": "test-management-key" };
+
+function testSessionReq(body: Record<string, unknown>, headers: Record<string, string> = KEY_HEADERS) {
+  return {
+    method: "POST" as const,
+    url: "/api/widget/session",
+    payload: { key: WIDGET_AGENT.widget.key, ...body },
+    headers: { host: "localhost:8080", ...headers },
+  };
+}
+
+async function withResolver<T>(url: string, fn: () => Promise<T>): Promise<T> {
+  const before = config.resolver.url;
+  config.resolver.url = url;
+  try {
+    return await fn();
+  } finally {
+    config.resolver.url = before;
+  }
+}
+
+test("Testsitzung: mit x-api-key ausgestellt und bestätigt, ohne Schlüssel wirkungslos", async () => {
+  await withResolver("https://hook.example/resolve", async () => {
+    const issued: unknown[] = [];
+    const app = makeApp({
+      issueSession: async (_a, _e, _l, t) => {
+        issued.push(t);
+        return "f".repeat(32);
+      },
+    });
+    const res = await app.inject(testSessionReq({ test: true, direction: "outbound" }));
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().test, true);
+    assert.equal(res.json().direction, "outbound");
+    assert.deepEqual(issued.at(-1), { direction: "outbound" });
+
+    const anon = await app.inject(testSessionReq({ test: true, direction: "outbound" }, {}));
+    assert.equal(anon.statusCode, 200);
+    assert.equal("test" in anon.json(), false, "ohne Schlüssel keine Testsitzung");
+    assert.equal(issued.at(-1), undefined);
+    await app.close();
+  });
+});
+
+test("Testsitzung: ohne Hook oder ohne Sitzungspflicht → 409, nie der gespeicherte Agent", async () => {
+  const app = makeApp();
+  await withResolver("", async () => {
+    const res = await app.inject(testSessionReq({ test: true }));
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.json().error, "resolver_not_configured");
+  });
+  await withResolver("https://hook.example/resolve", async () => {
+    const before = config.widget.requireSession;
+    config.widget.requireSession = false;
+    try {
+      const res = await app.inject(testSessionReq({ test: true }));
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.json().error, "session_required");
+    } finally {
+      config.widget.requireSession = before;
+    }
+  });
+  await app.close();
+});
+
+test("Testsitzung: firstSpeaker callee nur nachgestellt ausgehend und nur mit nativer Kaskade", async () => {
+  await withResolver("https://hook.example/resolve", async () => {
+    const deepgram = makeApp();
+    const inbound = await deepgram.inject(testSessionReq({ test: true, firstSpeaker: "callee" }));
+    assert.equal(inbound.statusCode, 400);
+    assert.deepEqual(inbound.json().errors, [{ field: "firstSpeaker", reason: "requires_outbound" }]);
+    const bundled = await deepgram.inject(testSessionReq({ test: true, direction: "outbound", firstSpeaker: "callee" }));
+    assert.equal(bundled.statusCode, 400);
+    assert.equal(bundled.json().error, "unsupported");
+    await deepgram.close();
+
+    const issued: unknown[] = [];
+    const native = makeApp({
+      findByWidgetKey: async () => ({ ...WIDGET_AGENT, voiceProvider: "native" }),
+      issueSession: async (_a, _e, _l, t) => {
+        issued.push(t);
+        return "f".repeat(32);
+      },
+    });
+    const ok = await native.inject(testSessionReq({ test: true, direction: "outbound", firstSpeaker: "callee" }));
+    assert.equal(ok.statusCode, 200);
+    assert.deepEqual(issued.at(-1), { direction: "outbound", firstSpeaker: "callee" });
+    await native.close();
+  });
+});
+
+function testCallDoc(extra: Record<string, unknown> = {}) {
+  return {
+    widgetToken: TOKEN,
+    status: "failed",
+    endedAt: new Date(),
+    agentId: "a1",
+    test: true,
+    endedReason: "invalid_overlay",
+    fieldErrors: [{ field: "overlay.speak.provider", reason: "enum" }],
+    transcript: [{ t: 0, speaker: "agent", text: "geheimer Entwurfstext" }],
+    ...extra,
+  };
+}
+
+test("Testsitzung: Abfrage liefert Grund und Felder, ohne freigegebenes Transkript ohne Turns", async () => {
+  const hidden = makeApp({
+    findCallByToken: async () => testCallDoc(),
+    widgetSettingsForAgent: async () => ({ showTranscript: false, allowedOrigins: [] }),
+  });
+  const res = await hidden.inject({ method: "GET", url: `/api/widget/call/${TOKEN}` });
+  assert.equal(res.statusCode, 200);
+  const body = res.json();
+  assert.equal(body.status, "failed");
+  assert.equal(body.test, true);
+  assert.equal(body.endedReason, "invalid_overlay");
+  assert.deepEqual(body.errors, [{ field: "overlay.speak.provider", reason: "enum" }]);
+  assert.equal("transcript" in body, false);
+  await hidden.close();
+
+  // Normale Anrufe bleiben, wie sie waren: ohne Freigabe 404, sonst ohne neue Felder.
+  const normalHidden = makeApp({
+    findCallByToken: async () => testCallDoc({ test: undefined }),
+    widgetSettingsForAgent: async () => ({ showTranscript: false, allowedOrigins: [] }),
+  });
+  assert.equal((await normalHidden.inject({ method: "GET", url: `/api/widget/call/${TOKEN}` })).statusCode, 404);
+  await normalHidden.close();
+  const normal = makeApp({ findCallByToken: async () => testCallDoc({ test: undefined }) });
+  const plain = (await normal.inject({ method: "GET", url: `/api/widget/call/${TOKEN}` })).json();
+  assert.deepEqual(Object.keys(plain).sort(), ["durationSec", "status", "transcript"].filter((k) => k in plain).sort());
+  assert.equal("endedReason" in plain, false);
+  await normal.close();
+});
+
+test("Testsitzung: Strom meldet den Grund auch ohne Transkript und ohne Gespräch", async () => {
+  const app = makeApp({
+    findCallByToken: async () => testCallDoc(),
+    findCallsByTokens: async () => [testCallDoc()],
+    widgetSettingsForAgent: async () => ({ showTranscript: false, allowedOrigins: [] }),
+  });
+  const s = await openStream(await serve(app));
+  assert.equal(s.status, 200);
+  await s.until('"endedReason":"invalid_overlay"');
+  assert.ok(s.text().includes('"field":"overlay.speak.provider"'));
+  assert.ok(!s.text().includes("geheimer Entwurfstext"), "keine Turns ohne Freigabe");
+  await s.close();
+  await app.close();
+});

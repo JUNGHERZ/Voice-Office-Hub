@@ -21,6 +21,7 @@ import {
   FakeVoiceAgentSession,
   settle,
   testAgent,
+  waitFor,
 } from "./helpers/fakes.js";
 
 const REMOTE = "+4915112345678";
@@ -238,6 +239,82 @@ test("Gespräch: Gegenseite legt auf → completed/callee, Metriken der Vorberei
   assert.equal(s.repo.metrics?.greetingLanguage, "en");
   assert.equal(s.repo.metrics?.priorSource, "profile");
   assert.equal(s.ended(), 1);
+});
+
+// ── Abschluss scheitert (0.20.5) ──────────────────────────────────────────────
+// Gemeldet in Issue #5: Warf der letzte Schreibvorgang, kam `onEnded` nie — der Platz blieb
+// bis zum Neustart belegt, der Auftrag auf `in_progress`, ein Ende-Ereignis kam nicht.
+
+/** Die ersten `failures` Abschlüsse werfen; merkt sich die Endezeit jedes Versuchs. */
+function failingFinalize(repo: FakeRepo, failures: number) {
+  const finalize = repo.finalizeRequest;
+  const endedAts: Array<Date | undefined> = [];
+  repo.finalizeRequest = async (id, status, metrics, endedReason, endedAt) => {
+    endedAts.push(endedAt);
+    if (endedAts.length <= failures) throw new Error("MongoNetworkError: connection closed");
+    return finalize(id, status, metrics, endedReason, endedAt);
+  };
+  return endedAts;
+}
+
+test("Abschluss: letzter Schreibvorgang scheitert → Platz frei (onEnded genau einmal), Ende nachgeholt", async () => {
+  const s = outboundCall({ deps: { endWriteRetryMs: [5, 5] } });
+  const attempts = failingFinalize(s.repo, 1);
+  await s.start();
+  s.client.emitStasisEnd(s.channel);
+  await settle(8);
+  assert.equal(s.ended(), 1, "Platz frei, obwohl das Schreiben scheiterte");
+  assert.deepEqual(s.repo.finalized, [], "noch nicht geschrieben");
+  await waitFor(() => s.repo.finalized.length === 1);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-out", status: "completed", endedReason: "callee" }]);
+  assert.equal(s.repo.metrics?.greetingLanguage, "en", "mit den Metriken des Gesprächs");
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0] instanceof Date);
+  assert.equal(attempts[1], attempts[0], "dieselbe Endezeit beim Nachholen");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(s.ended(), 1, "kein zweites onEnded");
+});
+
+test("Abschluss: Ende kommt nie an → Platz trotzdem frei, keine Zusammenfassung ohne Ende", async () => {
+  let summaries = 0;
+  const s = outboundCall({
+    agent: testAgent({ voiceProvider: "native", summary: { enabled: true, prompt: "", model: "openai/gpt-4.1-mini" } }),
+    deps: {
+      endWriteRetryMs: [2, 2],
+      runPostCallSummary: async () => {
+        summaries++;
+      },
+    },
+  });
+  const attempts = failingFinalize(s.repo, 99);
+  await s.start();
+  s.client.emitStasisEnd(s.channel);
+  await settle(8);
+  assert.equal(s.ended(), 1);
+  await waitFor(() => attempts.length === 3);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(summaries, 0, "Zusammenfassung erst nach dem Ende");
+  assert.deepEqual(s.repo.finalized, []);
+});
+
+test("Abschluss: nachgeholtes Ende startet die Zusammenfassung erst danach", async () => {
+  let summaries = 0;
+  const s = outboundCall({
+    agent: testAgent({ voiceProvider: "native", summary: { enabled: true, prompt: "", model: "openai/gpt-4.1-mini" } }),
+    deps: {
+      endWriteRetryMs: [5],
+      runPostCallSummary: async () => {
+        summaries++;
+      },
+    },
+  });
+  failingFinalize(s.repo, 1);
+  await s.start();
+  s.client.emitStasisEnd(s.channel);
+  await settle(8);
+  assert.equal(summaries, 0);
+  await waitFor(() => summaries === 1);
+  assert.equal(s.repo.finalized.length, 1);
 });
 
 test("Gespräch: Abbruch über die API → sofort auflegen, endedReason cancelled", async () => {

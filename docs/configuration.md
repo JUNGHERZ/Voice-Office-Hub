@@ -284,6 +284,8 @@ X-VOH-Signature: sha256=<hex>
   "channelId": "1755769964.42",
   "callId": "1755769964.42",                // veraltet, s. u.
   "widgetToken": "a1b2c3d4e5f60718",        // nur bei "channel": "web"
+  "test": true,                             // seit 0.21.0: nur in einer Testsitzung
+  "direction": "outbound",                  // seit 0.21.0: nur bei nachgestelltem ausgehendem Anruf
   "receivedAt": "2026-08-21T09:12:44.120Z" }
 ```
 
@@ -308,7 +310,7 @@ Antworten (immer HTTP 200):
 
 - **Overlay-Felder (Whitelist):** `prompt`, `greeting`, `greetingPrompt`, `maxDurationSec`, `tools`, `language`, `speak`, `think`, `listen` und seit 0.19.7 `transferTargets`. Ersetzt wird flach je Feld: ein gesetztes Feld gilt vollständig, ein nicht gesetztes bleibt aus dem gespeicherten Agenten. Alles andere — insbesondere `id`/`_id`, `name` und die Rufnummern — wird verworfen und einmal pro Anruf als `warn` protokolliert; ein unbekannter Schlüssel bricht **nie** einen Anruf ab. Der Agent bleibt damit der gespeicherte Agent: Anrufliste, Übersetzungen und Anrufer-Gedächtnis hängen weiter an seiner `id`.
 
-  **Feldprüfung (seit 0.19.8).** Jeder Overlay-Wert wird gegen das Agent-Schema geprüft, dieselben Regeln wie beim Speichern eines Agenten: Typ, erlaubte Werte (etwa `speak.provider`, `think.reasoning_mode`), Grenzen (etwa `maxDurationSec` mindestens 5). Ein ungültiger Wert verwirft **nur sein Feld**, es gilt der gespeicherte Wert, die übrigen Overlay-Felder wirken, der Anruf läuft. Die Engine protokolliert das einmal pro Anruf als `warn` (`Overlay-Werte ungültig — verworfen`) mit Feldnamen wie `speak.provider` oder `tools[1]` und einem Grund je Feld (`type`, `enum`, `min`, `max`, `maxlength` …), nie mit dem Wert selbst. Gültige Werte kommen umgewandelt an, so wie sie geprüft wurden: `"20"` als `maxDurationSec` wird die Zahl 20, `"end_call"` als `tools` die Liste `["end_call"]`, `speak.stability: "0.5"` die Zahl 0.5. Bei `speak`, `listen` und `think` gilt das nur für die gesetzten Schlüssel; Vorgaben des Schemas werden nicht ergänzt. `null` bleibt erlaubt und setzt ein Feld auf den Standard zurück. Abbrechen werden später nur Aufträge für ausgehende Anrufe und Testsitzungen, mit dem Feldnamen in der Antwort.
+  **Feldprüfung (seit 0.19.8).** Jeder Overlay-Wert wird gegen das Agent-Schema geprüft, dieselben Regeln wie beim Speichern eines Agenten: Typ, erlaubte Werte (etwa `speak.provider`, `think.reasoning_mode`), Grenzen (etwa `maxDurationSec` mindestens 5). Ein ungültiger Wert verwirft **nur sein Feld**, es gilt der gespeicherte Wert, die übrigen Overlay-Felder wirken, der Anruf läuft. Die Engine protokolliert das einmal pro Anruf als `warn` (`Overlay-Werte ungültig — verworfen`) mit Feldnamen wie `speak.provider` oder `tools[1]` und einem Grund je Feld (`type`, `enum`, `min`, `max`, `maxlength` …), nie mit dem Wert selbst. Gültige Werte kommen umgewandelt an, so wie sie geprüft wurden: `"20"` als `maxDurationSec` wird die Zahl 20, `"end_call"` als `tools` die Liste `["end_call"]`, `speak.stability: "0.5"` die Zahl 0.5. Bei `speak`, `listen` und `think` gilt das nur für die gesetzten Schlüssel; Vorgaben des Schemas werden nicht ergänzt. `null` bleibt erlaubt und setzt ein Feld auf den Standard zurück. Abgebrochen wird nur bei Aufträgen für ausgehende Anrufe (der Auftrag wird mit dem Feldnamen abgelehnt) und seit 0.21.0 bei Testsitzungen (siehe unten).
 
   `transferTargets` wird strenger geprüft als die übrigen Felder, weil ein Fehler hier keine Tür öffnen darf: Ist der Wert kein Array, auch `null`, gilt eine leere Liste und es wird an niemanden weitergeleitet. Einzelne ungültige Einträge entfallen, die gültigen bleiben. Beides protokolliert die Engine einmal pro Anruf als `warn` (`Overlay-Werte ungültig`, mit Feldnamen wie `transferTargets[2]`), der Anruf läuft weiter. Details in [tools.md](tools.md#transfer_call-erlaubte-ziele).
 
@@ -317,6 +319,7 @@ Antworten (immer HTTP 200):
 - **`verdict: "reject"`** lehnt **vor** dem Answer mit `unallocated` ab und übergeht `UNKNOWN_NUMBER_BEHAVIOR` ausdrücklich: es entsteht weder ein Anruf noch ein Eintrag.
 - **`verdict: "announce"`** spricht die Begrüßung aus dem Overlay und legt danach auf. Der Satz wird vollständig ausgespielt (dieselbe Drain-Logik wie bei `end_call`). Mit `tools: []` hört der Agent gar nicht zu — die Ansage kann nicht in ein Gespräch kippen. Anders als `UNKNOWN_NUMBER_BEHAVIOR=announce` (feste WAV-Datei) ist der Text frei wählbar; gesprochen wird er über den Assistenten, es entsteht also eine kurze Provider-Session.
 - **Fail-open.** Timeout, Verbindungsfehler, Nicht-200, unlesbare Antwort oder ein unbekanntes `verdict` → der gespeicherte Agent gilt unverändert, der Anruf läuft. Am Request steht dann `resolverStatus: "unavailable"` (sonst `"ok"`), damit der Aufrufer erkennt, dass sein Overlay nicht griff. Begründung: Der Hook liegt auf dem Klingelpfad; ein Ausfall der Gegenstelle darf nicht alle Anschlüsse stumm schalten.
+- **Testsitzungen** *(seit 0.21.0)* drehen das um: fail-closed. Ein Vermittler mit `x-api-key` holt über `POST /api/widget/session` mit `"test": true` eine Sitzung, um einen Entwurf im Browser zu sprechen; der Umschlag trägt dann `"test": true`. Der gespeicherte Agent spricht dabei nie. Ist der Hook nicht erreichbar, lehnt er ab oder ist ein Overlay-Feld unbekannt oder ungültig, endet der Anruf vor dem Abheben mit `endedReason` `resolver_unavailable`, `resolver_rejected` oder `invalid_overlay`, die betroffenen Feldnamen stehen am Gespräch. Zusätzlich zur Whitelist oben darf das Overlay dort `customTools`, `mcpServers`, `idlePrompts`, `ambience`, `summary` und `recording` setzen; Werkzeuge daraus laufen mit strengeren Regeln (keine `${ENV:…}`-Platzhalter, nur öffentliche Ziele, siehe [tools.md](tools.md#werkzeuge-aus-einer-testsitzung)). Ablauf, Antworten und Grenzen in [webrtc.md](webrtc.md#entwurf-testen-testsitzung-0210).
 
 **Einschränkung:** Ein überlagerter `greeting`-Text ist nicht vorübersetzt und wird deshalb in `contentLanguage` gesprochen, auch wenn für die Rufnummer eine andere Sprache bekannt ist. Die gespeicherten Ansagen des Agenten sind davon nicht betroffen.
 
@@ -375,6 +378,12 @@ Mit 0.20.0 kamen die Richtung und die Gegenseite dazu:
 - **`call.remoteNumber`** — der Mensch am anderen Ende, in beiden Richtungen. `from` bleibt „wer anruft“ und `to` „wer angerufen wird“: Ausgehend steht in `from` die eigene Nummer.
 - **Zeitpunkte im Abschluss-Ereignis** — `createdAt` immer, `startedAt` falls gewählt, `answeredAt` falls angenommen, dazu `idempotencyKey` bei Aufträgen mit Schlüssel. Ein verspätetes oder verlorenes `call.started` schadet damit nicht. Ausgehend zählt `durationSec` ab der Annahme, die Klingelzeit steht in `ringSec`.
 - **Neue Werte für `endedReason`** — `callee` (die angerufene Person hat aufgelegt), `no_answer`, `busy`, `rejected`, `unreachable`, `cancelled` (Abbruch über die API oder die Verwaltung), `expired` (`notAfter` verstrichen, nie gewählt), `preparation_failed` (nie gewählt) und `engine_restart` (Gespräch lief beim Neustart der Engine, in beiden Richtungen).
+
+Mit 0.21.0 kamen Testsitzungen dazu:
+
+- **`call.test`** — `true` in **jedem** Ereignis einer Testsitzung, sonst fehlt das Feld. Der Empfänger sollte daraus nichts Echtes ableiten (keine Rechnung, keine Nachricht an Kunden).
+- **`call.errors`** — im Abschluss-Ereignis einer abgebrochenen Testsitzung die betroffenen Felder als `[{field, reason}]`, nur Namen, nie Werte.
+- **Neue Werte für `endedReason`** — `resolver_unavailable`, `resolver_rejected` und `invalid_overlay`, alle nur in Testsitzungen und immer als `call.failed`.
 
 **Vor der Annahme aufgelegte Anrufe** (0.10.1) melden sich als `call.ended` mit `endedReason: "abandoned"` — nicht als `call.failed`. Der Anrufer war zwischen `call.started` und dem Abheben wieder weg; das ist ein regulärer Ausgang und keine Störung. Erkennbar ist er zusätzlich am leeren Transkript und an `durationSec` im Sekundenbereich. Ein Empfänger, der daraus kein Gespräch anlegen will, filtert auf diesen Grund. Ganz ohne Ereignis bliebe das bereits gesendete `call.started` unbeantwortet, deshalb entfällt es nicht.
 
@@ -486,6 +495,8 @@ Content-Type: application/json
 4. **Eigene Nummern:** keine Nummer eines Agenten und nicht `OUTBOUND_CALLER_ID` — sonst telefonieren zwei Agenten miteinander.
 
 **Neustart der Engine:** Gespräche, die schon gewählt waren, enden mit `engine_restart` und einem `call.failed`. Aufträge in Vorbereitung gehen zurück in die Warteschlange; ihre Frist (`notAfter`) gilt weiter.
+
+**Scheitert das Schreiben des Endes** *(seit 0.20.5)*, etwa weil die Datenbank kurz weg ist, wird der Platz trotzdem sofort frei. Das Ende holt die Engine im Hintergrund nach, mit der echten Endezeit: nach 1 s, 5 s, 15 s, 1 min, 5 min und 15 min. Bis dahin steht das Gespräch noch auf `in_progress`, das Ende-Ereignis kommt mit dem Nachholen. Gelingt es auch nach gut 20 Minuten nicht, schließt der nächste Neustart das Gespräch als `engine_restart`. Das gilt für eingehende Gespräche genauso. Scheitert nur der Vermerk der Annahme, läuft das Gespräch trotzdem.
 
 **Werkzeuge** bekommen `direction: "outbound"` und die Gegenseite in `remoteNumber` (siehe [docs/tools.md](tools.md)). `callerNumber` bleibt „wer anruft“, ausgehend also die eigene Nummer. Das Anrufer-Gedächtnis (Sprache) hängt an der Gegenseite, in beiden Richtungen.
 

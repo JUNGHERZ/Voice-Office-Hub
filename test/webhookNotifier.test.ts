@@ -366,3 +366,38 @@ test("Eingehend: direction inbound und remoteNumber = Anrufer im Umschlag", asyn
   assert.equal(events[0]!.payload.call.direction, "inbound");
   assert.equal(events[0]!.payload.call.remoteNumber, "+49171");
 });
+
+// ── Testsitzungen (0.21.0) ──────────────────────────────────────────────────────────
+
+test("Testsitzung: test steht in jedem Ereignis, Felder im call.failed — normale Anrufe ohne", async () => {
+  const { sink, events } = fakeSink();
+  const failedDoc = {
+    ...endedDoc,
+    test: true,
+    endedReason: "invalid_overlay",
+    fieldErrors: [{ field: "overlay.speak.provider", reason: "enum" }],
+  };
+  const r = createEventRepo(fakeBase(), sink, { enabled: true, loadRequest: async () => failedDoc });
+  const id = await r.createRequest({ channelId: "chan-9", mode: "agent", test: true });
+  await r.appendFunctionCall(id, { name: "termin_buchen", status: "ok" });
+  await r.setRecording(id, { gridFsId: "abc" as never, filename: "req-9.wav", durationSec: 3 });
+  await r.finalizeRequest(id, "failed", undefined, "invalid_overlay");
+  assert.deepEqual(events.map((e) => e.event), ["call.started", "tool.called", "recording.ready", "call.failed"]);
+  for (const e of events) assert.equal(e.payload.call.test, true, `test fehlt in ${e.event}`);
+  const failed = events.at(-1)!.payload;
+  assert.equal(failed.call.endedReason, "invalid_overlay");
+  assert.deepEqual(failed.call.errors, [{ field: "overlay.speak.provider", reason: "enum" }]);
+
+  // Nach einem Neustart rekonstruiert: das Kennzeichen kommt aus dem Dokument.
+  const { sink: s2, events: e2 } = fakeSink();
+  const rebuilt = createEventRepo(fakeBase(), s2, { enabled: true, loadRequest: async () => failedDoc });
+  await rebuilt.finalizeRequest("req-x", "failed", undefined, "invalid_overlay");
+  assert.equal(e2.at(-1)?.payload.call.test, true);
+
+  const { sink: s3, events: e3 } = fakeSink();
+  const plain = createEventRepo(fakeBase(), s3, { enabled: true, loadRequest: async () => endedDoc });
+  const pid = await plain.createRequest({ channelId: "chan-9", mode: "agent" });
+  await plain.finalizeRequest(pid, "completed");
+  for (const e of e3) assert.equal("test" in e.payload.call, false, `${e.event} ohne test`);
+  assert.equal("errors" in e3.at(-1)!.payload.call, false);
+});

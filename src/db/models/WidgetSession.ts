@@ -31,6 +31,15 @@ const WidgetSessionSchema = new Schema(
      * Anrufer-Profil, weil sich ihr Identifikator nie wiederholt.
      */
     lang: { type: String },
+    /**
+     * Testsitzung (0.21.0): nur von einem Aufrufer mit `x-api-key` ausgestellt. Der Anruf ist
+     * fail-closed, darf mehr Overlay-Felder setzen und trägt `test: true` in jedem Ereignis.
+     */
+    test: { type: Boolean },
+    /** Testsitzung, die einen ausgehenden Anruf nachstellt (0.21.0). Sonst fehlt das Feld. */
+    direction: { type: String, enum: ["outbound"] },
+    /** Wer im nachgestellten ausgehenden Anruf zuerst spricht (0.21.0). Fehlt = der Agent. */
+    firstSpeaker: { type: String, enum: ["callee"] },
     /** Wann das INVITE kam. Gesetzt = verbraucht; ein zweites INVITE wird abgewiesen. */
     consumedAt: { type: Date },
     expiresAt: { type: Date, required: true },

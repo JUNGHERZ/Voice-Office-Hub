@@ -129,6 +129,15 @@ Statt einzelne Endpoints zu pflegen, kann ein Agent komplette **MCP-Server** ein
 
 **Latenz-Hinweis:** Für Gesprächs-Tools gilt dieselbe Dead-Air-Regel wie oben — MCP-Server mit trägen Tools (Web-Recherche etc.) lieber per `toolFilter` auf die schnellen Tools begrenzen.
 
+## Werkzeuge aus einer Testsitzung
+
+In einer Testsitzung (seit 0.21.0, siehe [webrtc.md](webrtc.md#entwurf-testen-testsitzung-0210)) darf das Overlay `customTools` und `mcpServers` mitbringen. Diese Werkzeuge kommen nicht vom Betreiber der Instanz, sondern aus dem Entwurf. Deshalb gelten für sie strengere Regeln als für gespeicherte:
+
+- **Keine Platzhalter.** `${ENV:NAME}` bleibt wörtlich stehen und wird nie aufgelöst, die Geheimnisse der Instanz erreichen ein Werkzeug aus dem Overlay nicht. Schlüssel gehören direkt in dessen Kopfzeilen.
+- **Nur öffentliche Ziele.** Vor jeder Verbindung prüft die Engine die aufgelösten Adressen. Gesperrt sind Loopback, private Netze (10/8, 172.16/12, 192.168/16, fc00::/7), Link-Local (auch 169.254.169.254), Carrier-NAT, Multicast, Dokumentations- und andere reservierte Bereiche, dazu IPv4-Adressen, die in IPv6 eingebettet sind (`::ffff:…`, NAT64, 6to4). Geprüft wird nach der Namensauflösung und bei jeder Verbindung, also auch nach jeder Umleitung. Löst ein Name auch nur auf eine gesperrte Adresse auf, unterbleibt der Aufruf. Erlaubt sind nur `http` und `https`.
+- **URL und Kopfzeilen bleiben geheim.** Sie stehen nicht im Log, nicht am Gespräch und nicht in Ereignissen, protokolliert wird nur der Host. Fehlertexte, die ans Modell gehen, sind um die URL bereinigt.
+- **MCP-Server müssen erreichbar sein.** Die Engine fragt sie schon beim Aufbau ab. Ist einer nicht erreichbar oder gesperrt, endet die Testsitzung vor dem Abheben mit `endedReason: "preparation_failed"` und dem Feld `overlay.mcpServers[<i>]`. Ein Entwurf ohne seine Werkzeuge wäre ein anderer als der, den man speichern will. In einer Testsitzung gilt das auch für die gespeicherten MCP-Server des Agenten (Feld `mcpServers[<i>]`).
+
 ## Beispiel: Mini-Endpoint (Node)
 
 ```js

@@ -132,6 +132,26 @@ export const OVERLAY_FIELDS = [
 ] as const;
 
 /**
+ * Zusätzliche Felder einer Testsitzung (0.21.0): Ein Entwurf soll vollständig prüfbar sein,
+ * samt eigener Werkzeuge. In normalen Anrufen und in ausgehenden Aufträgen bleiben sie dem
+ * gespeicherten Agenten vorbehalten.
+ *
+ * Werkzeuge aus einem Overlay (`customTools`, `mcpServers`) bekommen eine Herkunft
+ * (`origin: "overlay"`) und werden strenger behandelt als gespeicherte: keine
+ * `${ENV:…}`-Platzhalter, keine internen Adressen (auch nicht nach Namensauflösung oder
+ * Umleitung), Adresse und Kopfzeilen gelten als geheim — siehe util/safeFetch.ts.
+ */
+export const TEST_OVERLAY_FIELDS = [
+  ...OVERLAY_FIELDS,
+  "customTools",
+  "mcpServers",
+  "idlePrompts",
+  "ambience",
+  "summary",
+  "recording",
+] as const;
+
+/**
  * Overlay auf das lean-Dokument legen, BEVOR `fromDoc()` läuft. Bewusst so herum:
  *   - es greifen exakt dieselben Normalisierungen und Defaults wie im gespeicherten Fall
  *     (ein Overlay `listen: {model:"flux-general-multi"}` bekommt so die üblichen
@@ -152,9 +172,10 @@ export const OVERLAY_FIELDS = [
 export function applyOverlay(
   doc: Record<string, any>,
   overlay: Record<string, unknown> | undefined,
+  fields: readonly string[] = OVERLAY_FIELDS,
 ): OverlayResult {
   if (!overlay || typeof overlay !== "object") return { doc, ignored: [], invalid: [], reasons: {}, accepted: {} };
-  const allowed = new Set<string>(OVERLAY_FIELDS);
+  const allowed = new Set<string>(fields);
   const merged = { ...doc };
   const ignored: string[] = [];
   const invalid: string[] = [];
@@ -202,11 +223,20 @@ export function applyOverlay(
 export function resolveWithOverlay(
   doc: Record<string, any>,
   overlay: Record<string, unknown> | undefined,
+  fields: readonly string[] = OVERLAY_FIELDS,
 ): OverlayResult & { agent: ResolvedAgent } {
-  const result = applyOverlay(doc, overlay);
+  const result = applyOverlay(doc, overlay, fields);
   const agent = fromDoc(result.doc);
   const tools = result.accepted.tools;
   if (Array.isArray(tools)) agent.tools = tools.map(String);
+  // Werkzeuge aus dem Overlay (nur Testsitzungen, 0.21.0) tragen ihre Herkunft: Das Toolset
+  // ruft sie über den abgesicherten Weg auf und nennt ihre Adresse nirgends.
+  if (result.accepted.customTools !== undefined) {
+    agent.customTools = agent.customTools.map((t) => ({ ...t, origin: "overlay" as const }));
+  }
+  if (result.accepted.mcpServers !== undefined) {
+    agent.mcpServers = agent.mcpServers.map((s) => ({ ...s, origin: "overlay" as const }));
+  }
   return { ...result, agent };
 }
 

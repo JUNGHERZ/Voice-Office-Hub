@@ -12,6 +12,7 @@ import type { AriClient } from "ari-client";
 
 import { prepareOutboundCall, runOutboundCall, type OutboundPreparation } from "../ari/callHandler.js";
 import { config } from "../config.js";
+import { END_WRITE_RETRY_MS, writeCallEnd } from "../db/callEnd.js";
 import { callRepo } from "../db/callRepo.js";
 import type * as repo from "../db/repository.js";
 import { logger } from "../util/logger.js";
@@ -26,6 +27,8 @@ export interface OutboundCallDeps {
   dial: typeof dialOutbound;
   runCall: typeof runOutboundCall;
   now: () => Date;
+  /** Abstände, in denen ein gescheiterter Abschluss-Schreibvorgang nachgeholt wird (0.20.5). */
+  endWriteRetryMs: readonly number[];
 }
 
 export const defaultOutboundCallDeps: OutboundCallDeps = {
@@ -42,6 +45,7 @@ export const defaultOutboundCallDeps: OutboundCallDeps = {
   dial: dialOutbound,
   runCall: runOutboundCall,
   now: () => new Date(),
+  endWriteRetryMs: END_WRITE_RETRY_MS,
 };
 
 /** Stasis-Argumente eines ausgehenden Kanals — ariClient.ts erkennt ihn daran. */
@@ -112,7 +116,15 @@ export async function runOutboundOrder(
   // Ab hier ist der Auftrag ein Gespräch. Der Wechsel steht in der Datenbank, BEVOR es
   // klingelt: Ein Absturz danach endet als `engine_restart`, nie als zweites Klingeln.
   const channel = client.Channel();
-  const startedAt = await deps.repo.markDialing(order.id, channel.id);
+  let startedAt: Date | null;
+  try {
+    startedAt = await deps.repo.markDialing(order.id, channel.id);
+  } catch (err) {
+    // Nicht gewählt: Die Vorbereitung (Werkzeuge, offene Verbindungen) wieder abbauen. Der
+    // Auftrag bleibt in Vorbereitung, der Boot-Sweep gibt ihn frei.
+    await prepared.dispose();
+    throw err;
+  }
   if (!startedAt) {
     await prepared.dispose();
     log.warn("Auftrag war nicht mehr in Vorbereitung — nicht gewählt");
@@ -134,11 +146,24 @@ export async function runOutboundOrder(
 
   if (outcome.kind === "failed") {
     await prepared.dispose();
-    await deps.repo.finalizeRequest(order.id, "failed", undefined, outcome.reason);
+    // Scheitert das Schreiben, holt writeCallEnd es nach — der Platz wird trotzdem frei.
+    await writeCallEnd(deps.repo, order.id, "failed", {
+      endedReason: outcome.reason,
+      log,
+      retryMs: deps.endWriteRetryMs,
+    });
     return;
   }
 
-  const answeredAt = await deps.repo.markAnswered(order.id);
+  // Abgehoben ist abgehoben: Scheitert nur der Vermerk, läuft das Gespräch trotzdem — sonst
+  // hörte die Gegenseite Stille, und niemand räumte den Kanal ab (0.20.5).
+  let answeredAt: Date;
+  try {
+    answeredAt = await deps.repo.markAnswered(order.id);
+  } catch (err) {
+    answeredAt = deps.now();
+    log.warn("Annahme nicht vermerkt — Gespräch läuft trotzdem", { err: String(err) });
+  }
   log.info("Angenommen", { ringMs: answeredAt.getTime() - startedAt.getTime() });
 
   let resolveEnded!: () => void;

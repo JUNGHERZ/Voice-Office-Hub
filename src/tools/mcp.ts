@@ -24,6 +24,7 @@ import type { ResolvedMcpServer } from "../types.js";
 import { appVersion } from "../util/banner.js";
 import { substituteEnvPlaceholders } from "../util/http.js";
 import { logger } from "../util/logger.js";
+import { safeFetch } from "../util/safeFetch.js";
 
 const log = logger.child({ mod: "mcp" });
 
@@ -44,9 +45,18 @@ export function resetMcpToolCache(): void {
   listCache.clear();
 }
 
+/**
+ * Platzhalter auflösen — nur bei gespeicherten Servern. Einer aus einem Overlay (0.21.0) löst
+ * keine `${ENV:…}` auf: Sonst schickte ein Entwurf Zugangsdaten der Instanz an eine Adresse
+ * seiner Wahl.
+ */
+function expand(server: ResolvedMcpServer, value: string): string {
+  return server.origin === "overlay" ? value : substituteEnvPlaceholders(value);
+}
+
 function resolvedHeaders(server: ResolvedMcpServer): Record<string, string> {
   const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(server.headers)) headers[k] = substituteEnvPlaceholders(v);
+  for (const [k, v] of Object.entries(server.headers)) headers[k] = expand(server, v);
   return headers;
 }
 
@@ -64,16 +74,18 @@ export function mcpListCacheKey(server: ResolvedMcpServer): string {
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
   const digest = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
-  return `${substituteEnvPlaceholders(server.url)}#${digest}`;
+  return `${expand(server, server.url)}#${digest}`;
 }
 
 /** Baut eine verbundene MCP-Client-Session zum Server auf (Timeout = server.timeoutMs). */
 export async function connectMcp(server: ResolvedMcpServer): Promise<Client> {
   const client = new Client({ name: "voice-office-hub", version: appVersion() });
-  const transport = new StreamableHTTPClientTransport(
-    new URL(substituteEnvPlaceholders(server.url)),
-    { requestInit: { headers: resolvedHeaders(server) } },
-  );
+  const transport = new StreamableHTTPClientTransport(new URL(expand(server, server.url)), {
+    requestInit: { headers: resolvedHeaders(server) },
+    // Aus einem Overlay (0.21.0) nur öffentliche Ziele — geprüft je Verbindung, also auch
+    // nach jeder Umleitung (util/safeFetch.ts).
+    ...(server.origin === "overlay" ? { fetch: safeFetch } : {}),
+  });
   await client.connect(transport, { timeout: server.timeoutMs });
   return client;
 }

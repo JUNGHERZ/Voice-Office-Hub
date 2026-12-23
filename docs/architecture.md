@@ -71,6 +71,12 @@ API und Engine teilen nur die Datenbank, deshalb ist der Auftrag ein `requests`-
 
 Beim Start beendet die Engine Gespräche, die beim Absturz liefen (`engine_restart`, mit `call.failed`), und gibt Aufträge in Vorbereitung wieder frei.
 
+Das Ende eines Gesprächs schreibt [db/callEnd.ts](../src/db/callEnd.ts) (seit 0.20.5, für alle Gespräche). Der erste Versuch kehrt immer zurück. Scheitert er, kommt `onEnded` trotzdem, und ein Hintergrund-Takt holt das Ende mit der Endezeit des ersten Versuchs nach. Nacharbeiten wie die Zusammenfassung starten erst, wenn das Ende steht, damit sie beim Empfänger nicht vor dem Ende-Ereignis ankommen.
+
+## Testsitzungen (0.21.0)
+
+Eine Testsitzung ist ein Web-Anruf, dessen Sitzung mit `test` ausgestellt wurde ([admin/routes/widget.ts](../src/admin/routes/widget.ts), nur mit `x-api-key`). Das Kennzeichen liegt an der Sitzung in `widgetSessions`, die Engine erfährt es beim Einlösen ([db/widgetSessions.ts](../src/db/widgetSessions.ts)) und reicht es an den Overlay-Hook weiter. [callResolver.ts](../src/ari/callResolver.ts) arbeitet dann fail-closed: Statt des gespeicherten Agenten kommt eine Entscheidung `fail` mit Grund und Feldnamen, und `endTestSession` im callHandler legt das Gespräch an und beendet es, ohne abzuheben. Das Overlay darf mehr Felder setzen (`TEST_OVERLAY_FIELDS` in [agentResolver.ts](../src/ari/agentResolver.ts)), Werkzeuge daraus tragen `origin: "overlay"`. Für sie löst das Toolset keine `${ENV:}`-Platzhalter auf und ruft über [util/safeFetch.ts](../src/util/safeFetch.ts) ab: ein undici-Agent, dessen Connector jede aufgelöste Adresse prüft, bei jeder Verbindung und damit auch nach Umleitungen. Das `test`-Kennzeichen steht am `requests`-Dokument, im Umschlag jedes Ereignisses und jedes Werkzeugs. Die Statistik filtert es aus ([admin/requestQuery.ts](../src/admin/requestQuery.ts)), Übersetzungen und Anrufer-Gedächtnis werden nicht geschrieben.
+
 ## Betriebsmodi
 
 - **agent** (Default) — KI beantwortet; Tools, Transfer-mit-Rückkehr, Live-Transkript, Aufnahme.
@@ -111,7 +117,7 @@ src/
   db/                 Mongoose-Connection, Models, GridFS, Repository
   admin/              Admin-UI/API: Fastify-Server, Auth, Komprimierung, Service Worker, Routen (agents, calls, requests, stats, tts, tools, ambience, widget)
   scripts/            seedAgents.ts (Demo-Agents)
-  util/               Logger, Audio-Helfer
+  util/               Logger, Audio-Helfer, abgesicherter Abruf für Werkzeuge aus Testsitzungen (safeFetch)
 webui/                Statisches Admin-Frontend (Hybrids-SPA + GlassKit, kein Build)
 docker/               Dockerfile-Assets (supervisord, entrypoint, Asterisk-Beispielconfig)
 ```

@@ -256,13 +256,21 @@ export class FakeRepo implements CallRepo {
   setLanguage = async (id: string, language: string): Promise<void> => {
     this.languages.push({ id, language });
   };
+  fieldErrors: Array<{ field: string; reason: string }> = [];
+  setFieldErrors = async (_id: string, errors: Array<{ field: string; reason: string }>): Promise<void> => {
+    this.fieldErrors.push(...errors);
+  };
+  /** Endezeiten der Abschlüsse, in derselben Reihenfolge wie `finalized` (0.20.5). */
+  endedAts: Array<Date | undefined> = [];
   finalizeRequest = async (
     id: string,
     status: CallEndStatus,
     metrics?: CallMetrics,
     endedReason?: string,
+    endedAt?: Date,
   ): Promise<void> => {
     this.finalized.push({ id, status, ...(endedReason ? { endedReason } : {}) });
+    this.endedAts.push(endedAt);
     this.metrics = metrics;
   };
 }

@@ -445,3 +445,118 @@ test("Feldprüfung im Anruf: leere Tool-Liste bleibt leer", async () => {
   if (res.kind !== "run") return;
   assert.deepEqual(res.agent.tools, []);
 });
+
+// ── Testsitzungen (0.21.0): fail-closed, erweiterte Felder ──────────────────────────
+const testCtx: ResolveContext = { channel: "web", channelId: "chan-t", widgetToken: "a".repeat(32), test: true };
+
+test("Testsitzung: Umschlag trägt test und die nachgestellte Richtung, normale Anrufe nicht", async () => {
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow" }) });
+  await resolveOverlay(testAgent({ id: AGENT_ID }), { ...testCtx, direction: "outbound" }, opts());
+  const body = JSON.parse(seen?.raw ?? "{}");
+  assert.equal(body.test, true);
+  assert.equal(body.direction, "outbound");
+  await resolveOverlay(testAgent({ id: AGENT_ID }), { ...ctx, channel: "web" }, opts());
+  const plain = JSON.parse(seen?.raw ?? "{}");
+  assert.equal("test" in plain, false);
+  assert.equal("direction" in plain, false);
+});
+
+test("Testsitzung: Hook fehlt, schweigt, antwortet 500 oder unbekannt → fail resolver_unavailable", async () => {
+  const agent = testAgent({ id: AGENT_ID });
+  const none = await resolveOverlay(agent, testCtx, { url: "" });
+  assert.deepEqual(none, { kind: "fail", reason: "resolver_unavailable", resolverStatus: "unavailable" });
+
+  respond = () => "hang";
+  const hang = await resolveOverlay(agent, testCtx, opts({ timeoutMs: 60 }));
+  assert.equal(hang.kind, "fail");
+  if (hang.kind === "fail") assert.equal(hang.reason, "resolver_unavailable");
+
+  respond = () => ({ status: 500 });
+  const err = await resolveOverlay(agent, testCtx, opts());
+  assert.equal(err.kind === "fail" && err.reason, "resolver_unavailable");
+
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "maybe" }) });
+  const odd = await resolveOverlay(agent, testCtx, opts());
+  assert.equal(odd.kind === "fail" && odd.reason, "resolver_unavailable");
+});
+
+test("Testsitzung: reject → fail resolver_rejected mit agentRef (statt stillem Auflegen)", async () => {
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "reject", agentRef: "draft-9" }) });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), testCtx, opts());
+  assert.deepEqual(res, { kind: "fail", reason: "resolver_rejected", resolverStatus: "ok", agentRef: "draft-9" });
+});
+
+test("Testsitzung: unbekanntes oder ungültiges Feld → fail invalid_overlay mit Feldnamen, ohne Werte", async () => {
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({
+      verdict: "allow",
+      overlay: { greating: "Hallo", speak: { provider: "nope" }, prompt: "Entwurf" },
+    }),
+  });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), testCtx, opts());
+  assert.equal(res.kind, "fail");
+  if (res.kind !== "fail") return;
+  assert.equal(res.reason, "invalid_overlay");
+  assert.deepEqual(res.errors, [
+    { field: "overlay.greating", reason: "unknown" },
+    { field: "overlay.speak.provider", reason: "enum" },
+  ]);
+  assert.ok(!JSON.stringify(res).includes("nope"), "kein Wert im Ergebnis");
+
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: ["prompt"] }) });
+  const arr = await resolveOverlay(testAgent({ id: AGENT_ID }), testCtx, opts());
+  assert.deepEqual(arr.kind === "fail" && arr.errors, [{ field: "overlay", reason: "type" }]);
+});
+
+test("Testsitzung: Entwurf mit eigenem Werkzeug, Stille-Ansagen und Aufnahme — Werkzeuge tragen ihre Herkunft", async () => {
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({
+      verdict: "allow",
+      overlay: {
+        prompt: "Entwurf",
+        customTools: [
+          {
+            name: "termin_buchen",
+            description: "Bucht einen Termin",
+            endpoint: { url: "https://crm.example.com/buchen?key=geheim", headers: { authorization: "Bearer x" } },
+          },
+        ],
+        mcpServers: [{ name: "crm", url: "https://mcp.example.com/mcp" }],
+        idlePrompts: { enabled: true, phrases: ["Sind Sie noch da?"] },
+        recording: { enabled: true },
+      },
+    }),
+  });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), testCtx, opts());
+  assert.equal(res.kind, "run");
+  if (res.kind !== "run") return;
+  assert.equal(res.agent.prompt, "Entwurf");
+  assert.equal(res.agent.customTools.length, 1);
+  assert.equal(res.agent.customTools[0]?.origin, "overlay");
+  assert.equal(res.agent.customTools[0]?.endpoint.headers.authorization, "Bearer x");
+  assert.equal(res.agent.mcpServers[0]?.origin, "overlay");
+  assert.equal(res.agent.idlePrompts.enabled, true);
+  assert.equal(res.recordTest, true);
+});
+
+test("Testsitzung: ohne recording im Overlay keine Aufnahme; normaler Anruf ignoriert Entwurfsfelder weiter", async () => {
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: { prompt: "Entwurf" } }) });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), testCtx, opts());
+  assert.equal(res.kind === "run" && res.recordTest, false);
+
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({
+      verdict: "allow",
+      overlay: { prompt: "Laufzeit", customTools: [{ name: "x", endpoint: { url: "https://a.example" } }] },
+    }),
+  });
+  const normal = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts());
+  assert.equal(normal.kind, "run");
+  if (normal.kind !== "run") return;
+  assert.equal(normal.agent.prompt, "Laufzeit");
+  assert.equal(normal.agent.customTools.length, 0, "customTools bleibt im normalen Anruf dem Agenten vorbehalten");
+  assert.equal("recordTest" in normal, false);
+});

@@ -176,6 +176,16 @@ const RequestSchema = new Schema(
     // "ok" = Overlay wurde angewendet, "unavailable" = der Hook war nicht erreichbar und
     // der gespeicherte Agent galt (Fail-open). Fehlt, wenn kein Hook konfiguriert ist.
     resolverStatus: { type: String, enum: ["ok", "unavailable"] },
+    // Testsitzung (0.21.0): Ein Entwurf wurde über das Widget getestet. Steht in jedem
+    // Ereignis, zählt in keiner Statistik und hinterlässt am gespeicherten Agenten nichts
+    // (keine Übersetzungen, kein Anrufer-Gedächtnis). Fehlt bei allen anderen Gesprächen.
+    test: { type: Boolean },
+    // Felder, an denen eine Testsitzung scheiterte (0.21.0): nur Name und Art, nie der Wert —
+    // ein Overlay darf Geheimes tragen. Der Browser liest sie über die Widget-Endpunkte.
+    fieldErrors: {
+      type: [{ _id: false, field: { type: String }, reason: { type: String } }],
+      default: undefined,
+    },
     // Der TATSÄCHLICH gesprochene Eröffnungssatz (0.10.0). Bewusst am Gespräch und nicht
     // nur am Agenten: Beide werden zu verschiedenen Zeitpunkten gelesen, und ein seither
     // geändertes `greeting` würde sonst rückwirkend eine Antwort belegen, die nie fiel.
@@ -184,7 +194,8 @@ const RequestSchema = new Schema(
     // darf weder ein Bestandsdokument noch einen älteren Empfänger in einen Fehler laufen
     // lassen. Bekannte Werte: caller | agent | transfer | idle | announce | maxDuration |
     // abandoned | failed | engine_restart; ausgehend (0.20.0) zusätzlich callee | no_answer |
-    // busy | rejected | unreachable | cancelled | expired | preparation_failed.
+    // busy | rejected | unreachable | cancelled | expired | preparation_failed. Testsitzungen
+    // (0.21.0): resolver_unavailable | resolver_rejected | invalid_overlay | preparation_failed.
     endedReason: { type: String },
     forwardedTo: { type: String },
     language: { type: String },

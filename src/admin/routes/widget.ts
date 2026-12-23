@@ -9,6 +9,11 @@
  *                                CSP-frame-ancestors-Header (wer darf einbetten).
  *   GET  /api/widget/call/:token token-gebunden: Live-Transkript des laufenden Web-Anrufs.
  *
+ * Testsitzungen (0.21.0): Ein Aufrufer mit `x-api-key` kann mit `test: true` eine Sitzung für
+ * einen Entwurf holen. Der Anruf ist dann fail-closed (siehe ari/callResolver.ts), und beide
+ * Anruf-Endpunkte liefern `endedReason` samt Feldnamen — auch ohne freigegebenes Transkript
+ * und auch, wenn nie ein Gespräch zustande kam.
+ *
  * Threat-Model siehe docs/webrtc.md — Worst Case bei geleaktem SIP-Passwort ist "mit dem
  * KI-Agenten sprechen" (gleiche Exposure-Klasse wie die öffentliche Rufnummer), begrenzt
  * durch Kill-Switch, Rate-Limits, Concurrent-Cap und den dedizierten Dialplan-Context.
@@ -21,7 +26,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { config } from "../../config.js";
 import { Agent } from "../../db/models/Agent.js";
 import { RequestModel } from "../../db/models/Request.js";
-import { issueWidgetSession, visitorLanguage } from "../../db/widgetSessions.js";
+import { issueWidgetSession, visitorLanguage, type TestSessionOptions } from "../../db/widgetSessions.js";
 import { logger } from "../../util/logger.js";
 import { hasValidApiKey } from "../auth.js";
 import { SlidingWindowLimiter } from "../rateLimit.js";
@@ -31,6 +36,7 @@ const log = logger.child({ mod: "widget" });
 interface WidgetAgentDoc {
   _id?: unknown;
   name?: string;
+  voiceProvider?: string;
   widget?: {
     enabled?: boolean;
     key?: string;
@@ -46,6 +52,10 @@ interface WidgetCallDoc {
   durationSec?: number;
   agentId?: unknown;
   transcript?: Array<{ t: number; speaker: string; text: string }>;
+  /** Testsitzung (0.21.0): Grund und Felder gehen dann immer an den Browser. */
+  test?: boolean;
+  endedReason?: string;
+  fieldErrors?: Array<{ field: string; reason: string }>;
 }
 
 /** Injizierbare Datenzugriffe (Tests reichen Fakes ein; Produktion nutzt Mongoose). */
@@ -53,7 +63,8 @@ export interface WidgetRouteDeps {
   findByWidgetKey: (key: string) => Promise<WidgetAgentDoc | null>;
   /** Stellt das Anruf-Token aus (0.11.0) und gibt es zurück. */
   /** `lang`: Sprache des Besuchers (0.18.3), Vorbelegung für die Begrüßung. */
-  issueSession: (agentId: string, exten: string | undefined, lang?: string) => Promise<string>;
+  /** `test`: Testsitzung (0.21.0), nur für Aufrufer mit `x-api-key`. */
+  issueSession: (agentId: string, exten: string | undefined, lang?: string, test?: TestSessionOptions) => Promise<string>;
   countActiveWebCalls: () => Promise<number>;
   findCallByToken: (token: string) => Promise<WidgetCallDoc | null>;
   /**
@@ -78,8 +89,8 @@ export interface WidgetRouteDeps {
 export const defaultWidgetDeps: WidgetRouteDeps = {
   findByWidgetKey: (key) =>
     Agent.findOne({ "widget.key": key, "widget.enabled": true, enabled: true }).lean<WidgetAgentDoc>(),
-  issueSession: (agentId, exten, lang) =>
-    issueWidgetSession(agentId, { exten, lang }, config.widget.sessionTtlSec),
+  issueSession: (agentId, exten, lang, test) =>
+    issueWidgetSession(agentId, { exten, lang, ...(test ? { test } : {}) }, config.widget.sessionTtlSec),
   // Nutzt den Partial-Index auf in_progress; Web-Anrufe sind an der Caller-ID erkennbar.
   countActiveWebCalls: () =>
     RequestModel.countDocuments({ status: "in_progress", callerNumber: /^web-/ }),
@@ -87,7 +98,17 @@ export const defaultWidgetDeps: WidgetRouteDeps = {
   findCallsByTokens: (tokens) =>
     RequestModel.find(
       { widgetToken: { $in: tokens } },
-      { widgetToken: 1, status: 1, endedAt: 1, durationSec: 1, transcript: 1 },
+      {
+        widgetToken: 1,
+        status: 1,
+        endedAt: 1,
+        durationSec: 1,
+        transcript: 1,
+        agentId: 1,
+        test: 1,
+        endedReason: 1,
+        fieldErrors: 1,
+      },
     ).lean<Array<WidgetCallDoc & { widgetToken: string }>>(),
   widgetSettingsForAgent: async (agentId) => {
     if (!agentId) return { showTranscript: false, allowedOrigins: [] };
@@ -115,8 +136,25 @@ const STREAM_WARMUP_TRIES = 10;
 interface StreamClient {
   token: string;
   sent: number;
+  /** false = nur der Abschluss, keine Turns (Testsitzung ohne freigegebenes Transkript). */
+  turns: boolean;
   write: (chunk: string) => void;
   close: () => void;
+}
+
+/**
+ * Abschluss einer Testsitzung für den Browser (0.21.0): Grund und Felder, nie Werte. Bei
+ * normalen Anrufen leer — dort bleibt die Antwort, wie sie war.
+ */
+function testOutcome(call: WidgetCallDoc): Record<string, unknown> {
+  if (call.test !== true) return {};
+  return {
+    test: true,
+    ...(call.endedReason && call.status !== "in_progress" ? { endedReason: call.endedReason } : {}),
+    ...(call.fieldErrors?.length
+      ? { errors: call.fieldErrors.map((e) => ({ field: e.field, reason: e.reason })) }
+      : {}),
+  };
 }
 
 /**
@@ -214,6 +252,10 @@ export async function widgetRoutes(
             key: { type: "string", minLength: 8, maxLength: 64 },
             // BCP-47 wie `navigator.language` („en-US"); verwertet wird das Primär-Subtag.
             lang: { type: "string", maxLength: 35 },
+            // Testsitzung (0.21.0) — nur mit `x-api-key`, sonst ohne Wirkung.
+            test: { type: "boolean" },
+            direction: { type: "string", enum: ["inbound", "outbound"] },
+            firstSpeaker: { type: "string", enum: ["agent", "callee"] },
           },
           required: ["key"],
         },
@@ -222,7 +264,13 @@ export async function widgetRoutes(
     async (req, reply) => {
       if (!config.widget.enabled) return reply.code(404).send({ error: "not found" });
 
-      const { key, lang } = req.body as { key: string; lang?: string };
+      const { key, lang, ...testInput } = req.body as {
+        key: string;
+        lang?: string;
+        test?: boolean;
+        direction?: "inbound" | "outbound";
+        firstSpeaker?: "agent" | "callee";
+      };
       // Ein authentifizierter Aufrufer ist ein Vermittler, kein Besucher: Holt ein Backend
       // die Sitzung (damit der Widget-Schlüssel den Browser nie erreicht), zählt der
       // IP-Deckel nicht mehr Besucher, sondern Worker — aus „10 pro Minute und Besucher"
@@ -239,6 +287,45 @@ export async function widgetRoutes(
       // Origin kostet also höchstens eine Suche über den indizierten Widget-Key.
       const agent = await deps.findByWidgetKey(key);
       if (!agent?.widget?.exten) return reply.code(404).send({ error: "not found" });
+
+      // Testsitzung (0.21.0): nur ein authentifizierter Aufrufer. Ohne Schlüssel bleibt alles
+      // wie bisher — `test`, `direction` und `firstSpeaker` wirken dann schlicht nicht.
+      let test: TestSessionOptions | undefined;
+      if (broker && testInput.test === true) {
+        if (testInput.firstSpeaker === "callee" && testInput.direction !== "outbound") {
+          return reply.code(400).send({
+            error: "invalid_session",
+            message: "firstSpeaker \"callee\" gibt es nur mit direction \"outbound\".",
+            errors: [{ field: "firstSpeaker", reason: "requires_outbound" }],
+          });
+        }
+        if (testInput.firstSpeaker === "callee" && (agent.voiceProvider ?? "deepgram") !== "native") {
+          return reply.code(400).send({
+            error: "unsupported",
+            message: "firstSpeaker \"callee\" geht nur mit der nativen Kaskade.",
+            errors: [{ field: "firstSpeaker", reason: "unsupported" }],
+          });
+        }
+        // Ohne Hook gibt es keinen Entwurf, und ohne eingelöste Sitzung kein Kennzeichen am
+        // Anruf. In beiden Fällen spräche der gespeicherte Agent — genau das soll eine
+        // Testsitzung nie tun. Also gleich hier ablehnen, nicht erst im Anruf.
+        if (!config.resolver.url) {
+          return reply.code(409).send({
+            error: "resolver_not_configured",
+            message: "Testsitzungen brauchen den Overlay-Hook (RESOLVER_URL).",
+          });
+        }
+        if (!config.widget.requireSession) {
+          return reply.code(409).send({
+            error: "session_required",
+            message: "Testsitzungen brauchen WIDGET_REQUIRE_SESSION=true.",
+          });
+        }
+        test = {
+          ...(testInput.direction === "outbound" ? { direction: "outbound" as const } : {}),
+          ...(testInput.firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
+        };
+      }
 
       // Same-origin (der Fetch aus dem iframe der Appliance selbst) oder eine Seite, die
       // der Agent ausdrücklich nennt. Alles andere ist ein Skript-Zugriff von außen.
@@ -286,6 +373,7 @@ export async function widgetRoutes(
         agent.widget.exten,
         // Vorbelegung für die Begrüßung (0.18.3): Web-Anrufe haben kein Anrufer-Profil.
         visitorLanguage(lang, req.headers["accept-language"]),
+        test,
       );
 
       return {
@@ -298,6 +386,8 @@ export async function widgetRoutes(
         iceServers: [{ urls: config.widget.stunServer }],
         showTranscript: agent.widget.showTranscript !== false,
         agentName: agent.name ?? "",
+        // Bestätigung für den Aufrufer, dass er eine Testsitzung bekommen hat (0.21.0).
+        ...(test ? { test: true, ...(test.direction ? { direction: test.direction } : {}) } : {}),
       };
     },
   );
@@ -374,7 +464,7 @@ export async function widgetRoutes(
     for (const client of streams.values()) {
       const call = byToken.get(client.token);
       if (!call) continue;
-      const turns = call.transcript ?? [];
+      const turns = client.turns ? (call.transcript ?? []) : [];
       for (let i = client.sent; i < turns.length; i++) {
         const t = turns[i]!;
         client.write(`id: ${i}\nevent: turn\ndata: ${JSON.stringify(t)}\n\n`);
@@ -382,8 +472,9 @@ export async function widgetRoutes(
       client.sent = Math.max(client.sent, turns.length);
       // Ende: Status melden und schließen. Der Nachlauf des Polling-Endpunkts wird hier
       // nicht gebraucht — wer nachlesen will, holt sich das fertige Transkript dort.
+      // Testsitzungen (0.21.0) bekommen den Grund mit, normale Anrufe nichts Neues.
       if (call.status && call.status !== "in_progress") {
-        client.write(`event: status\ndata: ${JSON.stringify({ status: call.status })}\n\n`);
+        client.write(`event: status\ndata: ${JSON.stringify({ status: call.status, ...testOutcome(call) })}\n\n`);
         client.close();
       }
     }
@@ -441,7 +532,10 @@ export async function widgetRoutes(
         }
       }
       const settings = await deps.widgetSettingsForAgent(call.agentId);
-      if (!settings.showTranscript) return reply.code(404).send({ error: "not found" });
+      // Eine Testsitzung (0.21.0) bekommt ihren Abschluss auch ohne freigegebenes Transkript —
+      // dann nur den, ohne einen einzigen Turn.
+      const isTest = call.test === true;
+      if (!settings.showTranscript && !isTest) return reply.code(404).send({ error: "not found" });
       allowCrossOrigin(reply, req.headers.origin, settings.allowedOrigins);
 
       // Ab hier gehört die Antwort uns: Fastify soll sie weder serialisieren noch beenden.
@@ -477,6 +571,7 @@ export async function widgetRoutes(
       const client: StreamClient = {
         token,
         sent: Number.isFinite(lastSeen) && lastSeen >= 0 ? lastSeen + 1 : 0,
+        turns: settings.showTranscript,
         write: (chunk) => {
           if (!res.writableEnded) res.write(chunk);
         },
@@ -523,17 +618,24 @@ export async function widgetRoutes(
       }
 
       const settings = await deps.widgetSettingsForAgent(call.agentId);
-      if (!settings.showTranscript) return reply.code(404).send({ error: "not found" });
+      const isTest = call.test === true;
+      if (!settings.showTranscript && !isTest) return reply.code(404).send({ error: "not found" });
       allowCrossOrigin(reply, req.headers.origin, settings.allowedOrigins);
 
       return {
         status: call.status,
         durationSec: call.durationSec,
-        transcript: (call.transcript ?? []).map((turn) => ({
-          t: turn.t,
-          speaker: turn.speaker,
-          text: turn.text,
-        })),
+        // Testsitzung (0.21.0): Grund und Felder, auch ohne freigegebenes Transkript.
+        ...testOutcome(call),
+        ...(settings.showTranscript
+          ? {
+              transcript: (call.transcript ?? []).map((turn) => ({
+                t: turn.t,
+                speaker: turn.speaker,
+                text: turn.text,
+              })),
+            }
+          : {}),
       };
     },
   );

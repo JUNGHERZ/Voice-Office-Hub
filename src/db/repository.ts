@@ -26,6 +26,10 @@ export interface NewRequestInput {
    * ausgehende Gespräche entstehen nicht hier, sondern als Auftrag (siehe outbound/orderStore.ts).
    */
   remoteNumber?: string;
+  /** Testsitzung (0.21.0) — fehlt bei allen anderen Gesprächen. */
+  test?: boolean;
+  /** Felder, an denen eine Testsitzung scheiterte (0.21.0): Name und Art, nie der Wert. */
+  fieldErrors?: Array<{ field: string; reason: string }>;
 }
 
 export interface TranscriptTurn {
@@ -57,6 +61,8 @@ export async function createRequest(input: NewRequestInput): Promise<string> {
     resolverStatus: input.resolverStatus,
     direction: "inbound",
     remoteNumber: input.remoteNumber ?? input.callerNumber,
+    ...(input.test ? { test: true } : {}),
+    ...(input.fieldErrors?.length ? { fieldErrors: input.fieldErrors } : {}),
     startedAt: new Date(),
     status: "in_progress",
   });
@@ -140,6 +146,15 @@ export async function appendFunctionCall(id: string, call: FunctionCallRecord): 
 /** Der gesprochene Eröffnungssatz — siehe `greetingText` im Request-Schema. */
 export async function setGreetingText(id: string, greetingText: string): Promise<void> {
   await RequestModel.updateOne({ _id: id }, { $set: { greetingText } });
+}
+
+/**
+ * Felder, an denen eine Testsitzung scheiterte (0.21.0) — für die Fälle, in denen das erst
+ * nach dem Anlegen feststeht (Werkzeuge). Vor dem Abschluss geschrieben, damit das
+ * Ende-Ereignis sie mitnimmt.
+ */
+export async function setFieldErrors(id: string, fieldErrors: Array<{ field: string; reason: string }>): Promise<void> {
+  await RequestModel.updateOne({ _id: id }, { $set: { fieldErrors } });
 }
 
 export async function setLanguage(id: string, language: string): Promise<void> {
@@ -267,8 +282,12 @@ export async function finalizeRequest(
   metrics?: CallMetrics,
   /** Warum das Gespräch endete — freier String, siehe `endedReason` im Request-Schema. */
   endedReason?: string,
+  /**
+   * Endezeit (0.20.5). Ein nachgeholter Schreibvorgang (db/callEnd.ts) reicht die Zeit des
+   * ersten Versuchs herein, damit Dauer und Ereignis nicht um die Wartezeit verrutschen.
+   */
+  endedAt: Date = new Date(),
 ): Promise<void> {
-  const endedAt = new Date();
   // Anruflänge aus startedAt ableiten (immer, auch ohne Aufnahme — für Abrechnung/Statistik).
   const doc = await RequestModel.findById(id, { startedAt: 1, answeredAt: 1, direction: 1 }).lean();
   const set: Record<string, unknown> = { status, endedAt };

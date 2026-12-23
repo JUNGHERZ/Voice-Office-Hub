@@ -10,6 +10,7 @@ import { rm } from "node:fs/promises";
 
 import type { AriChannel, AriClient } from "ari-client";
 
+import { writeCallEnd } from "../db/callEnd.js";
 import { uploadRecording } from "../db/gridfs.js";
 // Gekapseltes Repo: identische API, zusätzlich die Ereignis-Zustellung (0.9.0). Ohne
 // WEBHOOK_URL ist es dasselbe Modul — durchgestellte Anrufe sollen aber nicht der eine
@@ -52,7 +53,7 @@ export async function handlePassthrough(
 
   if (!target) {
     log.error("Passthrough ohne Zielnummer (PASSTHROUGH_TARGET) — Abbruch");
-    await repo.finalizeRequest(requestId, "failed");
+    await writeCallEnd(repo, requestId, "failed", { log });
     try { await channel.hangup(); } catch { /* ignore */ }
     return;
   }
@@ -106,7 +107,9 @@ export async function handlePassthrough(
       }
     }
 
-    await repo.finalizeRequest(requestId, status);
+    // Scheitert das Schreiben, holt writeCallEnd es nach (0.20.5) — statt das Gespräch bis
+    // zum Neustart als laufend stehen zu lassen.
+    await writeCallEnd(repo, requestId, status, { log });
   };
 
   try {
