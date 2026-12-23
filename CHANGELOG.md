@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.1] – 2026-12-23
+
+### Added
+
+- **Auftrag über seinen Schlüssel finden: `GET /api/calls?idempotencyKey=…`.** Ging die Antwort auf `POST /api/calls` verloren, konnte ein Auftraggeber bisher nur mit einem zweiten `POST` nachfragen, und der konnte selbst einen Anruf auslösen. Die neue Abfrage liefert den Auftrag wie `GET /api/calls/:id` oder 404 und legt nie etwas an.
+- **Grenzen vorab abfragen: `GET /api/calls/limits`.** Ob ausgehende Anrufe eingeschaltet sind, welche Vorwahlen freigegeben sind, wie viele Anrufe gleichzeitig laufen dürfen, die Spanne der Klingeldauer und die Frist für `notAfter`. Bisher erfuhr ein Auftraggeber das erst aus einer Ablehnung, also zur Uhrzeit des Anrufs.
+
 ## [0.21.0] – 2026-12-23
 
 ### Added

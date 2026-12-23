@@ -95,3 +95,46 @@ test("POST /api/calls: leerer Body mit content-type JSON erreicht die Prüfung",
     assert.deepEqual(body.fields, [{ field: "body", reason: "type" }]);
   });
 });
+
+// ── Nachfragen (0.21.1) ─────────────────────────────────────────────────────────────
+
+test("GET /api/calls/limits: Grenzen aus der Konfiguration, nicht als Auftrags-ID gelesen", async () => {
+  const prev = { ...config.outbound };
+  config.outbound.allowedPrefixes = ["+49"];
+  config.outbound.maxConcurrent = 3;
+  config.outbound.ringTimeoutSec = 25;
+  try {
+    await withServer(true, async (app) => {
+      assert.equal((await app.inject({ method: "GET", url: "/api/calls/limits" })).statusCode, 401);
+      const res = await app.inject({ method: "GET", url: "/api/calls/limits", headers: auth });
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json(), {
+        enabled: true,
+        allowedPrefixes: ["+49"],
+        maxConcurrent: 3,
+        minRingTimeoutSec: 5,
+        maxRingTimeoutSec: 25,
+        defaultNotAfterSec: 900,
+        maxNotAfterSec: 86_400,
+      });
+    });
+    await withServer(false, async (app) => {
+      const res = await app.inject({ method: "GET", url: "/api/calls/limits", headers: auth });
+      assert.equal(res.json().enabled, false, "auch ausgeschaltet lesbar");
+    });
+  } finally {
+    Object.assign(config.outbound, prev);
+  }
+});
+
+test("GET /api/calls ohne idempotencyKey: 400 in der Fehlerform der Aufträge, ohne Anmeldung 401", async () => {
+  await withServer(true, async (app) => {
+    assert.equal((await app.inject({ method: "GET", url: "/api/calls?idempotencyKey=x" })).statusCode, 401);
+    for (const url of ["/api/calls", "/api/calls?idempotencyKey=", "/api/calls?idempotencyKey=%20%20"]) {
+      const res = await app.inject({ method: "GET", url, headers: auth });
+      assert.equal(res.statusCode, 400, url);
+      assert.equal(res.json().error, "invalid_query", url);
+      assert.deepEqual(res.json().fields, [{ field: "idempotencyKey", reason: "required" }]);
+    }
+  });
+});

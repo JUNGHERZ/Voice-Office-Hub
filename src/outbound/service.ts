@@ -1,12 +1,21 @@
 /**
- * Ausgehende Anrufe als Dienst (0.20.0): anlegen, lesen, abbrechen.
+ * Ausgehende Anrufe als Dienst (0.20.0): anlegen, lesen, abbrechen. Seit 0.21.1 dazu: einen
+ * Auftrag über seinen `idempotencyKey` finden und die Grenzen vorab abfragen.
  *
  * Die REST-Route ist nur eine dünne Hülle darum — ein späterer Zugang (etwa MCP) nutzt
  * dieselben Funktionen und damit dieselben Schranken.
  */
 import { config } from "../config.js";
 import { logger } from "../util/logger.js";
-import { checkOrder, describeErrors, type FieldError, type OrderCheckDeps } from "./order.js";
+import {
+  checkOrder,
+  DEFAULT_NOT_AFTER_MS,
+  describeErrors,
+  MAX_NOT_AFTER_MS,
+  MIN_RING_TIMEOUT_SEC,
+  type FieldError,
+  type OrderCheckDeps,
+} from "./order.js";
 import {
   DuplicateKeyError,
   findOrder,
@@ -148,6 +157,46 @@ export async function getCallOrder(id: string, deps: ServiceDeps = defaultServic
   const order = await deps.findOrder(id);
   if (!order) return { status: 404, body: { error: "not_found", message: "Kein ausgehender Auftrag mit dieser ID." } };
   return { status: 200, body: publicOrder(order) };
+}
+
+/**
+ * Auftrag über seinen Schlüssel (0.21.1). Wer die Antwort auf `POST /api/calls` verloren hat,
+ * fragt hier nach — anders als ein zweiter `POST` legt das nie etwas an. Gesucht wird der
+ * Schlüssel genau so, wie er beim Anlegen kam.
+ */
+export async function findCallOrderByKey(key: unknown, deps: ServiceDeps = defaultServiceDeps()): Promise<ServiceResult> {
+  if (typeof key !== "string" || !key.trim()) {
+    return {
+      status: 400,
+      body: {
+        error: "invalid_query",
+        message: "idempotencyKey fehlt.",
+        fields: [{ field: "idempotencyKey", reason: "required" }],
+      },
+    };
+  }
+  const order = await deps.findOrderByKey(key);
+  if (!order) {
+    return { status: 404, body: { error: "not_found", message: "Kein ausgehender Auftrag mit diesem idempotencyKey." } };
+  }
+  return { status: 200, body: publicOrder(order) };
+}
+
+/**
+ * Grenzen für Aufträge (0.21.1), damit ein Auftraggeber sie schon beim Anlegen nennen kann
+ * und nicht erst aus einer Ablehnung zur Uhrzeit des Anrufs erfährt. Dieselben Werte, gegen
+ * die `checkOrder` prüft.
+ */
+export function callLimits(cfg: Pick<typeof config.outbound, "enabled" | "allowedPrefixes" | "maxConcurrent" | "ringTimeoutSec"> = config.outbound): Record<string, unknown> {
+  return {
+    enabled: cfg.enabled,
+    allowedPrefixes: [...cfg.allowedPrefixes],
+    maxConcurrent: cfg.maxConcurrent,
+    minRingTimeoutSec: MIN_RING_TIMEOUT_SEC,
+    maxRingTimeoutSec: cfg.ringTimeoutSec,
+    defaultNotAfterSec: DEFAULT_NOT_AFTER_MS / 1000,
+    maxNotAfterSec: MAX_NOT_AFTER_MS / 1000,
+  };
 }
 
 export async function cancelCallOrder(id: string, deps: ServiceDeps = defaultServiceDeps()): Promise<ServiceResult> {

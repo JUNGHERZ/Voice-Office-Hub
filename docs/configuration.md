@@ -472,6 +472,21 @@ Content-Type: application/json
 
 **Status und Abbruch:** `GET /api/calls/:id` liefert Status, Zeitpunkte (`createdAt`, `startedAt`, `ringingAt`, `answeredAt`, `endedAt`), `durationSec`, `ringSec` und `endedReason`. `POST /api/calls/:id/cancel` bricht ab: Wartend wird nicht gewählt, klingelnd endet das Klingeln, im Gespräch legt die Engine auf (`endedReason: "cancelled"`). Ein beendeter Auftrag liefert `409 already_ended`, eine unbekannte ID `404 not_found`. Der Abbruch braucht keinen Body. Seit 0.20.1 ist auch ein leerer Body mit `Content-Type: application/json` erlaubt, das gilt für die ganze API.
 
+**Nachfragen ohne Nebenwirkung** *(seit 0.21.1)*:
+
+- `GET /api/calls?idempotencyKey=<Schlüssel>` liefert den Auftrag wie `GET /api/calls/:id` oder `404 not_found`. Ging die Antwort auf `POST /api/calls` verloren, ist das der sichere Weg nachzufragen: Ein zweiter `POST` mit anderem Inhalt könnte selbst einen Anruf auslösen, diese Abfrage legt nie etwas an. Gesucht wird der Schlüssel genau so, wie er beim Anlegen kam. Ohne Schlüssel `400 invalid_query`.
+- `GET /api/calls/limits` nennt die Grenzen, gegen die ein Auftrag geprüft wird, damit ein Auftraggeber sie schon beim Anlegen kennt und nicht erst aus einer Ablehnung zur Uhrzeit des Anrufs:
+
+```json
+{ "enabled": true,
+  "allowedPrefixes": ["+49"],
+  "maxConcurrent": 2,
+  "minRingTimeoutSec": 5, "maxRingTimeoutSec": 30,
+  "defaultNotAfterSec": 900, "maxNotAfterSec": 86400 }
+```
+
+`enabled` ist `OUTBOUND_ENABLED`, `maxConcurrent` ist `OUTBOUND_MAX_CONCURRENT`, die Spanne für `ringTimeoutSec` endet bei `OUTBOUND_RING_TIMEOUT` (ohne Angabe gilt das Maximum). Die Frist für `notAfter` zählt ab dem Anlegen. Beide Abfragen funktionieren auch bei ausgeschalteten ausgehenden Anrufen.
+
 **Ablauf:** `queued` → `preparing` → `in_progress` → `completed` oder `failed`.
 
 1. Die Engine schaut im Takt (`OUTBOUND_POLL_MS`) nach Aufträgen und nimmt höchstens `OUTBOUND_MAX_CONCURRENT` gleichzeitig. Verfallene Aufträge enden mit `expired`, abgebrochene mit `cancelled` — ohne zu wählen.

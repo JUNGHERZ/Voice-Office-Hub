@@ -12,7 +12,14 @@ import {
   type OrderCheckDeps,
 } from "../src/outbound/order.js";
 import { DuplicateKeyError, type StoredOrder } from "../src/outbound/orderStore.js";
-import { cancelCallOrder, createCallOrder, getCallOrder, type ServiceDeps } from "../src/outbound/service.js";
+import {
+  callLimits,
+  cancelCallOrder,
+  createCallOrder,
+  findCallOrderByKey,
+  getCallOrder,
+  type ServiceDeps,
+} from "../src/outbound/service.js";
 
 const AGENT_ID = "65a000000000000000000001";
 const NOW = new Date("2026-12-23T10:00:00Z");
@@ -366,4 +373,48 @@ test("API: lesen und abbrechen", async () => {
   const ok = await cancelCallOrder(queued.id, s2);
   assert.equal(ok.status, 202);
   assert.equal(ok.body.cancelRequested, true);
+});
+
+// ── Nachfragen ohne Nebenwirkung (0.21.1) ─────────────────────────────────────────────
+
+test("API: Auftrag über den idempotencyKey finden — gefunden, 404 oder 400, nie angelegt", async () => {
+  const order = stored({ idempotencyKey: "termin-4711", status: "in_progress", overlay: { greeting: "x" } });
+  const keys: string[] = [];
+  const { s, inserted } = service({
+    findOrderByKey: async (k) => {
+      keys.push(k);
+      return k === "termin-4711" ? order : null;
+    },
+  });
+  const found = await findCallOrderByKey("termin-4711", s);
+  assert.equal(found.status, 200);
+  assert.equal(found.body.id, order.id);
+  assert.equal(found.body.idempotencyKey, "termin-4711");
+  assert.equal(found.body.status, "in_progress");
+  assert.equal("overlay" in found.body, false, "das Overlay bleibt intern");
+
+  const missing = await findCallOrderByKey("termin-0815", s);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error, "not_found");
+
+  for (const bad of [undefined, "", "   ", ["a", "b"], { $ne: "x" }]) {
+    const res = await findCallOrderByKey(bad, s);
+    assert.equal(res.status, 400, JSON.stringify(bad));
+    assert.equal(res.body.error, "invalid_query");
+  }
+  assert.deepEqual(keys, ["termin-4711", "termin-0815"], "ungültige Schlüssel erreichen die Datenbank nicht");
+  assert.equal(inserted.length, 0, "nichts angelegt");
+});
+
+test("API: Grenzen entsprechen der Prüfung — auch ausgeschaltet lesbar", () => {
+  const limits = callLimits({ enabled: false, allowedPrefixes: ["+49", "+43"], maxConcurrent: 2, ringTimeoutSec: 30 });
+  assert.deepEqual(limits, {
+    enabled: false,
+    allowedPrefixes: ["+49", "+43"],
+    maxConcurrent: 2,
+    minRingTimeoutSec: 5,
+    maxRingTimeoutSec: 30,
+    defaultNotAfterSec: 900,
+    maxNotAfterSec: 86_400,
+  });
 });
