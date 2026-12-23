@@ -2277,3 +2277,39 @@ test("Kollisionsbremse: ein Abbruch, bevor ein Ton lief, zählt nicht", async ()
   assert.equal(s.timers.length, 0, "keine Pause");
   s.session.close();
 });
+
+// Im Betrieb startet fast jede Antwort auf das vorläufige Turn-Ende (Eager-EOT) und setzt die
+// Sprechuhr schon dort zurück. Nachgestellt nach dem gezielten Dev-Test vom 23.12.2026.
+test("Kollisionsbremse: zählt auch spekulativ vorbereitete Antworten", () =>
+  withEagerEot(async () => {
+    let unplayed = 0;
+    const s = makeSession(
+      [reply("Ja, hallo."), reply("Hallo! Ja, ich bin Fred."), reply("Ich bin Fred.")],
+      "Hallo!",
+      { pendingPlayoutMs: () => unplayed, random: () => 0 },
+    );
+    await s.session.start();
+    s.stt.speech();
+    s.stt.eager("Hallo, also das ist noch neu");
+    await waitFor(() => s.llmCalls.length === 1);
+    s.stt.turn("Hallo, also das ist noch neu.");
+    await waitFor(() => s.tts.texts.length === 2);
+    emitMs(s.tts, 300);
+    unplayed = 100;
+    s.stt.speech(); // Kollision 1: 200 ms erklungen
+    unplayed = 0;
+    s.stt.eager("Hallo");
+    await waitFor(() => s.llmCalls.length === 2);
+    s.stt.turn("Hallo?");
+    await waitFor(() => s.tts.texts.length === 3);
+    emitMs(s.tts, 900);
+    s.stt.speech(); // Kollision 2: 900 ms erklungen
+    s.stt.eager("Wer ist denn da");
+    await settle();
+    assert.equal(s.llmCalls.length, 2, "keine Spekulation mehr");
+    s.stt.turn("Wer ist denn da?");
+    await settle();
+    assert.equal(s.llmCalls.length, 2, "die Antwort wartet die Pause ab");
+    assert.equal(s.timers.at(-1)!.ms, COLLISION_PAUSE_MIN_MS);
+    s.session.close();
+  }));
