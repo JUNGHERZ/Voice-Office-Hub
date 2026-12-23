@@ -264,9 +264,9 @@ Fällt der Anrufer ins Wort, hält die Sprechuhr (`src/native/speechClock.ts`) f
 |---|---|---|
 | **ElevenLabs** | `alignment.chars` je Wire-Nachricht → `segment(text, "")` | eine Nachricht (~0,5–1 s), darin proportional |
 | **Azure · Mistral · Speechify** | `segment(text)` je Auftrag aus `ttsHttp.ts` | ein Satz, darin proportional |
-| **Deepgram Aura** | keine Meldung → Schätzung über die Sprechrate | Wort ± 1 |
+| **Deepgram Aura** | keine Meldung → Schätzung über die Sprechrate; `Flushed` bestätigt den erzeugten Stand *(0.19.9)* | Wort ± 1 |
 | **Deepgram Flux TTS** | `text_spoken` aus `SpeechInterrupted` | exakt (serverseitig) |
-| **KugelAudio** | keine Meldung — `generation_started` trägt den normalisierten Text und überholt das Audio → Schätzung über die Sprechrate, kalibriert am `final` | Wort ± 1 |
+| **KugelAudio** | keine Meldung — `generation_started` trägt den normalisierten Text und überholt das Audio → Schätzung über die Sprechrate, kalibriert am `final`, das zugleich den erzeugten Stand bestätigt *(0.19.9)* | Wort ± 1 |
 
 Zwei Punkte, die beim Nachbauen zählen:
 
@@ -280,7 +280,9 @@ Zwei Punkte, die beim Nachbauen zählen:
 
 Ohne diese Spur wäre überhaupt nicht bestimmbar, welches Audio zu welchem Text gehört. Verwendet wird `alignment`, **nicht** `normalizedAlignment` — Letzteres beschreibt den normalisierten Text (ausgeschriebene Zahlen, führendes Leerzeichen), in die Historie gehört aber der Wortlaut des Modells.
 
-**Aura hat keinen Grenzmarker.** Der Binärstrom trägt keine Satzgrenzen, und ausser `Flushed` (einmal je Turn) meldet das Protokoll nichts. Deshalb zählt die Uhr dort über die Sprechrate — anfangs 14 Zeichen/s, skaliert mit `speak.speed`, nach dem ersten Turn ohne Barge-in an der eigenen Stimme gemessen. In der Praxis kalibriert bereits das Greeting. Die gelernte Rate steht einmal je Anruf im Log (`Sprechrate gemessen`).
+**Aura hat keinen Grenzmarker.** Der Binärstrom trägt keine Satzgrenzen, und ausser `Flushed` (einmal je Turn) meldet das Protokoll nichts. Deshalb zählt die Uhr dort über die Sprechrate — anfangs 14 Zeichen/s, skaliert mit `speak.speed`, nach dem ersten Turn ohne Barge-in an der eigenen Stimme gemessen. In der Praxis kalibriert bereits das Greeting (erst seit 0.19.9 — davor hing die Messung am Ende eines LLM-Turns, und die Begrüßung hat keins). Die gelernte Rate steht einmal je Anruf im Log (`Sprechrate gemessen`).
+
+**Flush-Quittungen bestätigen den erzeugten Stand** *(0.19.9)*. Quittiert der Anbieter einen Flush (`flushed`: Aura `Flushed`, KugelAudio `final`, die HTTP-Basisklasse nach dem letzten Auftrag), steht fest, welcher Text bis dahin erzeugt ist und wie viel Audio dazu gehört. Ist dieses Audio abgespielt und kam kein Text mehr dazu, gilt die Einheit als vollständig gehört, gleich wie gut die Sprechrate geschätzt ist. Vorher hielt die Uhr eine schnell gesprochene Einheit für unterbrochen, sobald der Anrufer danach sprach — am 23.12.2026 auf Dev eine Begrüßung von KugelAudio mit 17,7 Zeichen/s gegen den Startwert 14. Die Session merkt sich je Flush mit Text die Zahl der eingereihten Zeichen, jede Quittung bestätigt die älteste offene Marke. Fasst ein Anbieter mehrere Flushes zu einer Quittung zusammen, bestätigt das zu wenig, nie zu viel. Eine Quittung, die mehr Text behauptet, als das Audio sprechen kann (über 30 Zeichen/s), stammt aus einem abgebrochenen Turn und wird verworfen.
 
 Ein `Flush` nach **jedem** Satz würde die Grenze exakt machen (`Flushed` trägt eine `sequence_id`). Das ist bewusst nicht gebaut: Es wäre die einzige Änderung am Sprechfluss im ganzen Entwurf, und der Gewinn gegenüber der kalibrierten Schätzung liegt bei etwa einem Wort — nach dem Abrunden auf die Wortgrenze oft bei null. Vor einer Umsetzung gehört das an echten Anrufen gemessen.
 

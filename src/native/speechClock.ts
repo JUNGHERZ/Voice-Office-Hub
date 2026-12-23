@@ -73,6 +73,12 @@ export class SpeechClock {
   private charsPerSecond: number;
   /** Anzahl bisheriger Messungen — gewichtet den gleitenden Mittelwert. */
   private measurements = 0;
+  /**
+   * Bestätigt erzeugt (0.19.9): So viele Zeichen standen in der Synthese, als die
+   * Sprachausgabe einen Flush quittierte, und so viel Audio lag da vor. Bis hierher ist
+   * die Zuordnung keine Schätzung mehr — dieses Audio gehört zu genau diesem Text.
+   */
+  private synthesized?: { chars: number; ms: number };
 
   constructor(speed = 1) {
     const factor = Number.isFinite(speed) && speed > 0 ? speed : 1;
@@ -88,11 +94,36 @@ export class SpeechClock {
     this.queuedParts = [];
     this.totalMs = 0;
     this.segmented = false;
+    this.synthesized = undefined;
   }
 
   /** Text ging in die Synthese (aus speak() — der einen Stelle, an der das passiert). */
   queued(text: string): void {
     if (text) this.queuedParts.push(text);
+  }
+
+  /** Länge des eingereihten Texts — der Stand, den ein Flush später bestätigt. */
+  announcedChars(): number {
+    return this.queuedParts.join(" ").length;
+  }
+
+  /**
+   * Die Sprachausgabe hat allen Text bis `chars` erzeugt und sein Audio ausgegeben
+   * (Flush quittiert, 0.19.9). Damit steht fest, was „alles gehört" heisst: Ist dieses
+   * Audio abgespielt und kam kein Text mehr dazu, ist nichts abgeschnitten — gleich, wie
+   * gut die Sprechrate geschätzt ist. Ohne das hielt die Uhr im flachen Modus jede Einheit
+   * für unterbrochen, die schneller klang als angenommen: vor der ersten Messung
+   * (14 Zeichen/s) etwa jede Begrüßung von KugelAudio (17,7 Zeichen/s).
+   *
+   * Ein Stand, der mehr Text behauptet, als das Audio sprechen kann, stammt aus einer
+   * verspäteten Quittung (etwa eines abgebrochenen Turns) und wird verworfen — lieber
+   * keine Gewissheit als eine falsche. Zurück geht der Stand nie.
+   */
+  markSynthesized(chars: number): void {
+    if (!(chars > 0) || this.totalMs <= 0) return;
+    if (chars / (this.totalMs / 1000) > MAX_CHARS_PER_SECOND) return;
+    if (this.synthesized && chars < this.synthesized.chars) return;
+    this.synthesized = { chars, ms: this.totalMs };
   }
 
   /**
@@ -157,6 +188,11 @@ export class SpeechClock {
     const played = Math.max(0, Math.min(playedMs, this.totalMs));
     if (this.totalMs <= 0 || played <= 0) {
       return { text: "", complete: this.queuedParts.length === 0 };
+    }
+    // Alles bestätigt erzeugt und alles erklungen → nichts abgeschnitten (0.19.9).
+    const confirmed = this.synthesized;
+    if (confirmed && played >= confirmed.ms && confirmed.chars >= this.announcedChars()) {
+      return { text: this.queuedParts.join(" ").trim(), complete: true };
     }
     return this.segmented ? this.sliceSegments(played) : this.sliceFlat(played);
   }

@@ -188,3 +188,79 @@ test("glue: feine Segmente schneiden genauer als ein ganzer Satz", () => {
   assert.ok(slice.text.length < "Der Kontostand betraegt zwoelftausend Euro.".length);
   assert.ok("Der Kontostand betraegt zwoelftausend Euro.".startsWith(slice.text));
 });
+
+// ── Bestätigt erzeugt (0.19.9) ──────────────────────────────────────────────
+// Am 23.12.2026 auf Dev gefunden: Die vollständig gehörte Begrüßung einer KugelAudio-
+// Stimme (17,7 Zeichen/s) stand als „… Wie kann ich…" im Transkript. Ohne Segmente
+// rechnete die Uhr mit dem Startwert 14 Zeichen/s und hielt sie für unterbrochen.
+
+const GREETING = "Hey du, ich bin der Weiterleitungs-Fred. Wie kann ich helfen?";
+/** Audiodauer einer Stimme mit 17,7 Zeichen/s — schneller als der Startwert. */
+const FAST_MS = Math.round((GREETING.length / 17.7) * 1000);
+
+test("bestätigt erzeugt und ganz abgespielt → vollständig, auch bei unterschätzter Sprechrate", () => {
+  const clock = new SpeechClock();
+  clock.queued(GREETING);
+  clock.audio(FAST_MS);
+
+  // Ohne Bestätigung bleibt es beim Schätzwert — und der kürzt die gehörte Begrüßung.
+  const guessed = clock.spokenAt(FAST_MS);
+  assert.equal(guessed.complete, false, "Ausgangslage: der Startwert unterschätzt die Stimme");
+
+  clock.markSynthesized(clock.announcedChars());
+  const slice = clock.spokenAt(FAST_MS);
+  assert.equal(slice.complete, true);
+  assert.equal(slice.text, GREETING);
+});
+
+test("bestätigt erzeugt, aber noch nicht ganz abgespielt → weiter geschätzt", () => {
+  const clock = new SpeechClock();
+  clock.queued(GREETING);
+  clock.audio(FAST_MS);
+  clock.markSynthesized(clock.announcedChars());
+
+  const slice = clock.spokenAt(FAST_MS - 800);
+  assert.equal(slice.complete, false, "was noch in der Queue steht, hat niemand gehört");
+  assert.ok(GREETING.startsWith(slice.text), `muss ein Präfix sein, war: "${slice.text}"`);
+});
+
+test("Text nach der Bestätigung gilt erst mit der nächsten als erzeugt", () => {
+  const clock = new SpeechClock();
+  clock.queued(S1);
+  clock.audio(2000);
+  clock.markSynthesized(clock.announcedChars());
+  clock.queued(S2); // Folgetext, noch ohne Quittung
+  clock.audio(500);
+
+  assert.equal(clock.spokenAt(2500).complete, false, "S2 ist nicht bestätigt erzeugt");
+
+  clock.audio(1500);
+  clock.markSynthesized(clock.announcedChars());
+  assert.equal(clock.spokenAt(4000).complete, true);
+});
+
+test("unplausibel schnelle Bestätigung wird verworfen — lieber keine Gewissheit als eine falsche", () => {
+  // Verspätete Quittung: Der Stand behauptet drei Sätze, das Audio reicht für ein paar Wörter.
+  const clock = new SpeechClock();
+  clock.queued(S1);
+  clock.queued(S2);
+  clock.queued(S3);
+  clock.audio(300);
+  clock.markSynthesized(clock.announcedChars());
+
+  assert.equal(clock.spokenAt(300).complete, false);
+});
+
+test("reset verwirft die Bestätigung, und ein Stand geht nie zurück", () => {
+  const clock = new SpeechClock();
+  clock.queued(S1);
+  clock.audio(2000);
+  clock.markSynthesized(clock.announcedChars());
+  clock.markSynthesized(5); // ältere Quittung, kommt zu spät
+  assert.equal(clock.spokenAt(2000).complete, true, "der kleinere Stand ersetzt den größeren nicht");
+
+  clock.reset();
+  clock.queued(S2);
+  clock.audio(1000);
+  assert.equal(clock.spokenAt(1000).complete, false, "neue Einheit ohne Quittung");
+});

@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.9] – 2026-12-23
+
+### Fixed
+
+- **Eine vollständig gehörte Ansage galt als unterbrochen, wenn die Stimme schneller sprach als geschätzt.** Bei Stimmen ohne Satzmeldungen (KugelAudio, Deepgram Aura) rechnet die Sprechuhr über die Sprechrate. Sprach der Anrufer erst, als die Ansage längst verklungen war, schnitt sie den Text trotzdem ab, sobald die Stimme schneller war als die angenommene Rate. Transkript und Gesprächsverlauf des Modells zeigten dann etwa eine Begrüßung, die mit „Wie kann ich…“ abbricht, und das Modell konnte sie wiederholen. Jetzt bestätigt jede Flush-Quittung des Anbieters den bis dahin erzeugten Stand: Ist dieses Audio abgespielt und kam kein Text mehr dazu, bleibt die Ansage ungekürzt, gleich wie genau die Rate geschätzt ist. Eine verspätete Quittung, die mehr Text behauptet, als das Audio sprechen kann, wird verworfen.
+- **Die Begrüßung misst die Sprechrate.** Bisher kalibrierte erst die erste Antwort, obwohl die Dokumentation die Begrüßung nannte: Die Messung hing am Ende eines LLM-Turns, und Begrüßung wie eingespielte Ansagen haben keins. Ein Barge-in in der ersten Antwort wird damit über die Rate der eigenen Stimme geschätzt statt über den Startwert von 14 Zeichen pro Sekunde.
+
 ## [0.19.8] – 2026-12-23
 
 ### Changed

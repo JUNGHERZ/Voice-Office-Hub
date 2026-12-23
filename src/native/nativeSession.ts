@@ -159,6 +159,20 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    * zehn. Ein Barge-in fällt fast immer in genau dieses Fenster.
    */
   private assistantTurnRecorded = false;
+  /**
+   * Text seit dem letzten Flush eingereiht? Nur dann bekommt der nächste Flush eine Marke —
+   * einen leeren Flush quittieren manche Anbieter gar nicht (KugelAudio), die Zuordnung
+   * käme sonst aus dem Tritt (0.19.9).
+   */
+  private textSinceFlush = false;
+  /**
+   * Eingereihte Zeichen je offenem Flush, in Reihenfolge. Jede Quittung (`flushed`) nimmt
+   * die älteste und bestätigt der Sprechuhr diesen Stand (0.19.9). Fasst ein Anbieter
+   * mehrere Flushes zu einer Quittung zusammen, bestätigt sie zu wenig — nie zu viel.
+   */
+  private flushMarks: number[] = [];
+  /** Steht der Text der laufenden Einheit vorab fest (Greeting, injectMessage)? (0.19.9) */
+  private scriptedUnit = false;
 
   // Gesprächsführung (0.13.0) — nur wirksam, wenn ein turnGate injiziert wurde.
   /** Konfidenz des letzten Flux-Update MIT Text; beim EndOfTurn liefert Flux keine. */
@@ -278,11 +292,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     if (this.agent.greeting) {
       // Transkript-Parität zum Deepgram-Agent: das Greeting erscheint als Assistant-Turn.
       this.startSpeechUnit();
+      this.scriptedUnit = true;
       this.history.addAssistant(this.agent.greeting);
       this.assistantTurnRecorded = true;
       this.emit("conversationText", { role: "assistant", content: this.agent.greeting });
       this.speak(this.agent.greeting, this.generation);
-      this.tts.flush();
+      this.flushTts();
     }
   }
 
@@ -310,11 +325,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     // automatische LLM-Fortsetzung, kein Doppel-Sprechen.
     this.cancelActiveTurn();
     this.startSpeechUnit();
+    this.scriptedUnit = true;
     this.history.addAssistant(message);
     this.assistantTurnRecorded = true;
     this.emit("conversationText", { role: "assistant", content: message });
     this.speak(message, this.generation);
-    this.tts.flush();
+    this.flushTts();
   }
 
   close(): void {
@@ -679,8 +695,14 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       if (this.ttsGen === this.generation) this.clock.segment(text, glue);
     });
     this.tts.on("flushed", () => {
-      if (!this.closed && this.llmDone && this.ttsGen === this.generation) {
-        // Turn ohne Barge-in zu Ende gebracht → die Sprechrate dieser Stimme messen.
+      if (this.closed || this.ttsGen !== this.generation) return;
+      // Quittung zur ältesten offenen Marke: Bis dorthin ist alles erzeugt (0.19.9).
+      const confirmed = this.flushMarks.shift();
+      if (confirmed !== undefined) this.clock.markSynthesized(confirmed);
+      // Einheit ohne Barge-in zu Ende gebracht → die Sprechrate dieser Stimme messen.
+      // Greeting und eingespielte Ansagen zählen mit (0.19.9): Ihr Text steht vorab fest,
+      // ein LLM-Ende gibt es für sie nicht — bisher kalibrierte deshalb erst die erste Antwort.
+      if (this.llmDone || this.scriptedUnit) {
         // Einmal je Anruf melden: Ohne Segmentgrenzen (Aura) IST diese Zahl die
         // Genauigkeit der Sprechuhr — sie gehört sichtbar ins Log, nicht ins Raten.
         if (this.clock.calibrate() && !this.rateLogged) {
@@ -693,8 +715,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
             provider: this.tts.usage?.()?.provider ?? this.agent.speak.provider,
           });
         }
-        this.emit("agentAudioDone");
       }
+      if (this.llmDone) this.emit("agentAudioDone");
     });
     /**
      * Barge-in vom Anbieter bestätigt (nur Flux TTS): `text_spoken` ist das, was
@@ -748,7 +770,18 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     if (!this.firstSentenceAt) this.firstSentenceAt = Date.now();
     this.ttsGen = gen;
     this.clock.queued(spoken);
+    this.textSinceFlush = true;
     this.tts.sendText(spoken);
+  }
+
+  /**
+   * Turn-Ende an die Sprachausgabe — die eine Stelle dafür (0.19.9): Hier bekommt jeder
+   * Flush seine Marke, damit die Quittung weiss, welchen Stand sie bestätigt.
+   */
+  private flushTts(): void {
+    if (this.textSinceFlush) this.flushMarks.push(this.clock.announcedChars());
+    this.textSinceFlush = false;
+    this.tts.flush();
   }
 
   // ── Timer-Filler (Tool-Wartezeiten) ─────────────────────────────────────────
@@ -823,8 +856,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.fillerSpokenThisTurn = true;
     const spoken = this.agent.speak.sanitize ? sanitizeForSpeech(text) : text;
     this.clock.queued(spoken);
+    this.textSinceFlush = true;
     this.tts.sendText(spoken);
-    this.tts.flush();
+    this.flushTts();
     this.emit("conversationText", { role: "assistant", content: text });
   }
 
@@ -850,6 +884,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     const unplayed = unplayedMs ?? this.pendingPlayoutMs?.() ?? 0;
     this.recordSpokenSoFar(unplayed); // erst lesen — clear() verwirft den Zustand
     this.tts.clear(unplayed);
+    // Mit dem Verwerfen sind auch offene Flushes erledigt — ihre Quittungen kommen nicht mehr.
+    this.flushMarks = [];
+    this.textSinceFlush = false;
   }
 
   /**
@@ -863,6 +900,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private startSpeechUnit(): void {
     this.clock.reset();
+    this.flushMarks = [];
+    this.textSinceFlush = false;
+    this.scriptedUnit = false;
   }
 
   /**
@@ -1009,7 +1049,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         const rest = chunker.flush();
         if (rest) this.speak(rest, gen);
         // Auch vor einer Tool-Wartezeit flushen: „Einen Moment, ich schaue nach" soll raus.
-        this.tts.flush();
+        this.flushTts();
 
         if (result.toolCalls.length) {
           this.history.addAssistantToolCalls(result.content, result.toolCalls);

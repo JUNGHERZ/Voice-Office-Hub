@@ -1432,6 +1432,135 @@ test("Sprechuhr: Abspielposition wird vor dem Media-Flush gelesen", async () => 
   s.session.close();
 });
 
+// 0.19.9 — am 23.12.2026 auf Dev gefunden: Die vollständig gehörte Begrüßung einer
+// KugelAudio-Stimme stand als „… Wie kann ich…" im Transkript. Ohne Segmente rechnete die
+// Uhr mit dem Startwert 14 Zeichen/s, und die Begrüßung maß die Sprechrate nie.
+const FAST_GREETING = "Hey du, ich bin der Weiterleitungs-Fred. Wie kann ich helfen?";
+/** Audio für FAST_GREETING bei ~17,7 Zeichen/s (KugelAudio) — schneller als der Startwert. */
+const FAST_GREETING_MS = 3440;
+
+const hasCorrection = (events: Array<[string, unknown?]>) =>
+  events.some(
+    ([e, arg]) => e === "conversationText" && (arg as { replacesPrevious?: boolean }).replacesPrevious,
+  );
+
+test("Sprechuhr: ganz erzeugte und gehörte Begrüßung bleibt stehen, auch bei schneller Stimme", async () => {
+  const s = makeSession(
+    [
+      async (_req, onDelta) => {
+        onDelta("Alles klar.");
+        return { content: "Alles klar.", toolCalls: [] };
+      },
+    ],
+    FAST_GREETING,
+    { pendingPlayoutMs: () => 0 },
+  );
+  await s.session.start();
+  emitMs(s.tts, FAST_GREETING_MS); // flacher Modus: Audio ohne Segmentmeldung
+  s.tts.emitFlushed(); // der Anbieter quittiert: alles erzeugt
+
+  // Der Anrufer spricht erst, als die Begrüßung verklungen ist (Queue leer).
+  s.stt.speech();
+  await settle();
+  s.stt.turn("Hallo, ich teste nur die Verbindung.");
+  await waitFor(() => s.llmCalls.length === 1);
+
+  assert.deepEqual(assistantHistory(s.llmCalls[0]), [FAST_GREETING]);
+  assert.ok(!hasCorrection(s.events), "die gehörte Begrüßung darf nicht nachträglich gekürzt werden");
+  s.session.close();
+});
+
+test("Sprechuhr: die Begrüßung misst die Sprechrate", async () => {
+  const s = makeSession(
+    [
+      async (req, onDelta) => {
+        onDelta("Erster Satz ist hier. Zweiter Satz kommt jetzt auch noch.");
+        return new Promise((_, reject) => {
+          req.signal.addEventListener("abort", () =>
+            reject(new DOMException("abgebrochen", "AbortError")),
+          );
+        });
+      },
+      async (_req, onDelta) => {
+        onDelta("Alles klar.");
+        return { content: "Alles klar.", toolCalls: [] };
+      },
+    ],
+    FAST_GREETING,
+    { pendingPlayoutMs: () => 0 },
+  );
+  await s.session.start();
+  emitMs(s.tts, FAST_GREETING_MS);
+  s.tts.emitFlushed(); // gemessen: 61 Zeichen in 3,44 s ≈ 17,7 Zeichen/s
+
+  s.stt.turn("Erste Frage");
+  await waitFor(() => s.tts.texts.length === 3, 1000); // Greeting + zwei Sätze
+
+  // Barge-in nach 2 s Antwort, noch ohne Quittung → Schätzung über die gemessene Rate:
+  // 2 s × 17,7 ≈ 35 Zeichen. Mit dem Startwert (14 Zeichen/s) wären es nur 28.
+  emitMs(s.tts, 2000);
+  s.stt.speech();
+  await settle();
+
+  s.stt.turn("Zweite Frage");
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(assistantHistory(s.llmCalls[1]), [
+    FAST_GREETING,
+    "Erster Satz ist hier. Zweiter Satz…",
+  ]);
+  s.session.close();
+});
+
+test("Sprechuhr: ganz gehörte Antwort bleibt stehen, auch wenn sie schneller klang als der Mittelwert", async () => {
+  const first = "Ein vollständiger Satz zum Einstieg.";
+  const second = "Erster Satz ist hier. Zweiter Satz kommt jetzt auch noch.";
+  const s = makeSession(
+    [
+      async (_req, onDelta) => {
+        onDelta(first);
+        return { content: first, toolCalls: [] };
+      },
+      async (_req, onDelta) => {
+        onDelta(second);
+        return { content: second, toolCalls: [] };
+      },
+      async (_req, onDelta) => {
+        onDelta("Alles klar.");
+        return { content: "Alles klar.", toolCalls: [] };
+      },
+    ],
+    "Hallo!",
+    { pendingPlayoutMs: () => 0 },
+  );
+  await s.session.start();
+  s.tts.emitFlushed();
+
+  // Erste Antwort langsam: 36 Zeichen in 3 s = 12 Zeichen/s (erste Messung).
+  s.stt.turn("Erste Frage");
+  await waitFor(() => s.llmCalls.length === 1);
+  await settle();
+  emitMs(s.tts, 3000);
+  s.tts.emitFlushed();
+  s.stt.speech();
+  await settle();
+
+  // Zweite Antwort schneller: 57 Zeichen in 3,2 s ≈ 17,8 Zeichen/s. Der Mittelwert liegt
+  // danach bei ~14,9 — über ihn geschätzt hätte der Anrufer nur 47 Zeichen gehört.
+  s.stt.turn("Zweite Frage");
+  await waitFor(() => s.llmCalls.length === 2);
+  await settle();
+  emitMs(s.tts, 3200);
+  s.tts.emitFlushed();
+  s.stt.speech();
+  await settle();
+
+  s.stt.turn("Dritte Frage");
+  await waitFor(() => s.llmCalls.length === 3);
+  assert.deepEqual(assistantHistory(s.llmCalls[2]), ["Hallo!", first, second]);
+  assert.ok(!hasCorrection(s.events), "keine der gehörten Antworten darf gekürzt werden");
+  s.session.close();
+});
+
 // ── Gesprächsführung / holdOff (0.13.0) ─────────────────────────────────────
 // Nur `voiceProvider: "duplex"` bekommt eine — der Nachweis, dass die bestehenden
 // Pfade unberührt bleiben, steht als eigener Test darunter.
