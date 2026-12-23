@@ -4,6 +4,12 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.20.4] – 2026-12-23
+
+### Added
+
+- **`managedBy`: Ein anbindendes System kann am Agenten vermerken, dass es ihn verwaltet.** Pflegt ein System einen Agenten selbst und schreibt ihn bei jedem Abgleich neu, gingen Änderungen in der Verwaltung bisher ohne Hinweis verloren. Jetzt setzt das System seinen Namen über `POST /api/agents` oder `PATCH /api/agents/:id`, höchstens 64 Zeichen; `null` oder ein leerer Text entfernt ihn. Die Agentenliste zeigt „Verwaltet von …“, das Formular einen Hinweis, dass der nächste Abgleich dort gespeicherte Änderungen überschreibt. Einen Schreibschutz gibt es bewusst nicht, im Notfall lässt sich der Agent weiter bearbeiten. Speichern in der Verwaltung lässt die Angabe stehen. Ein Overlay kann sie nicht setzen: `agent.resolve` meldet das Feld als ignoriert, ein Anrufauftrag mit `overlay.managedBy` wird abgelehnt.
+
 ## [0.20.3] – 2026-12-23
 
 ### Fixed

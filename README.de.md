@@ -30,7 +30,7 @@
 - ☎️ **Passthrough-Modus** — reine Durchleitung + Mitschnitt + Batch-Transkription
 - 🎯 **Multi-Agent / DDI-Routing** — pro Rufnummer ein eigener Agent
 - 🕘 **Begrüßung aus einem Prompt** — für Eröffnungen, die nicht konstant sind (Tageszeit, wechselnde Angaben): Der Agent formuliert den ersten Satz je Anruf, in der Sprache des Anrufers und noch während es klingelt — mit dem hinterlegten Text als Sicherheitsnetz
-- 🔗 **Anbindung externer Systeme** — optional pro Anruf einen Teil der Agent-Konfiguration überlagern (und den Anruf freigeben, auf eine Ansage umleiten oder ablehnen) sowie Gesprächsereignisse zustellen lassen statt zu pollen; beides standardmäßig aus; Overlay-Werte werden je Feld wie ein gespeicherter Agent geprüft, und weder ein ungültiger Wert noch ein ausgefallener Endpunkt legt einen Anschluss lahm
+- 🔗 **Anbindung externer Systeme** — optional pro Anruf einen Teil der Agent-Konfiguration überlagern (und den Anruf freigeben, auf eine Ansage umleiten oder ablehnen) sowie Gesprächsereignisse zustellen lassen statt zu pollen; beides standardmäßig aus; Overlay-Werte werden je Feld wie ein gespeicherter Agent geprüft, und weder ein ungültiger Wert noch ein ausgefallener Endpunkt legt einen Anschluss lahm; pflegt ein anderes System einen Agenten selbst, trägt er dessen Namen (`managedBy`), und die Verwaltung weist darauf hin, dass dessen nächster Abgleich hier gespeicherte Änderungen überschreibt
 - 🖥️ **Admin-UI + API** — Glas-Look-Oberfläche + JSON-API (OpenAPI) zur Verwaltung & Integration
 - 📦 **Single-Container-Appliance** — Asterisk + Engine + DB + UI; ein Image, lokal wie Produktion
 - 🔒 **Self-hosted & DSGVO** — Anrufe, Aufnahmen, Transkripte bleiben in deiner Infrastruktur

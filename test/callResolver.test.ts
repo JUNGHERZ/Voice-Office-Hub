@@ -247,6 +247,13 @@ test("applyOverlay: flache Ersetzung, verworfene Schlüssel werden gemeldet", ()
   assert.deepEqual(ignored.sort(), ["_id", "name"]);
 });
 
+// 9b ─ Wer den Agenten verwaltet, ändert kein Anruf (0.20.4): `managedBy` ist kein Overlay-Feld.
+test("applyOverlay: managedBy bleibt beim gespeicherten Agenten", () => {
+  const { doc, ignored } = applyOverlay({ ...stubDoc(), managedBy: "Partner-CRM" }, { managedBy: "Fremd" });
+  assert.equal(doc.managedBy, "Partner-CRM");
+  assert.deepEqual(ignored, ["managedBy"]);
+});
+
 // 10 ─ Teil-Overlay auf `speak`: flach ersetzt heißt, das Modell bleibt das alte. Der Fall
 // ist ein Konfigurationsfehler des Aufrufers — er wird gemeldet, nicht repariert, und er
 // bricht den Anruf nicht ab.

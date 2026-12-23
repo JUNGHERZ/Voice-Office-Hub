@@ -72,6 +72,8 @@ function card(host, a) {
         ${off && html`<span class="glass-badge">Inaktiv</span>`}
         ${a.externalRef &&
         html`<span class="glass-badge" title="${`Kennung des anlegenden Systems: ${a.externalRef}`}">${a.externalRef}</span>`}
+        ${a.managedBy &&
+        html`<span class="glass-badge" title="${`Der nächste Abgleich von ${a.managedBy} überschreibt Änderungen, die hier gespeichert werden`}">Verwaltet von ${a.managedBy}</span>`}
       </div>
       <div class="vo-acard__figs">
         <div class="glass-figure-line">

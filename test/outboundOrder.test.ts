@@ -126,6 +126,15 @@ test("Auftrag: unbekannte Felder werden abgelehnt — oben und im Overlay, mit N
   assert.match(describeErrors(res.errors), /overlay\.greating \(unknown\)/);
 });
 
+test("Auftrag: managedBy lässt sich nicht über das Overlay setzen (0.20.4)", async () => {
+  const res = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", overlay: { managedBy: "Fremd" } }, deps());
+  assert.ok(!res.ok);
+  assert.deepEqual(
+    res.errors.map((e) => `${e.field}:${e.reason}`),
+    ["overlay.managedBy:unknown"],
+  );
+});
+
 test("Auftrag: alle Fehler auf einmal, ohne Werte im Grund", async () => {
   const res = await checkOrder(
     {

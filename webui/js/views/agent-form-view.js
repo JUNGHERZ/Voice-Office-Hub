@@ -470,7 +470,7 @@ async function load(host) {
     const form = agent ? toForm(agent) : emptyForm();
     host.form = form;
     host.saved = snapshot(form);
-    host.meta = agent ? { externalRef: agent.externalRef || "", updatedAt: agent.updatedAt } : undefined;
+    host.meta = agent ? metaOf(agent) : undefined;
   } catch (e) {
     if (seq !== host._seq) return;
     if (e instanceof UnauthorizedError) unauthorized(host);
@@ -1084,7 +1084,7 @@ async function save(host) {
     if (agent) {
       host.form = toForm(agent);
       host.saved = snapshot(host.form);
-      host.meta = { externalRef: agent.externalRef || "", updatedAt: agent.updatedAt };
+      host.meta = metaOf(agent);
     }
     // Der Server erneuert geänderte Übersetzungen im Hintergrund — kurz danach erneut lesen.
     loadTranslations(host);
@@ -1933,6 +1933,22 @@ function menu(host) {
   `;
 }
 
+/** Was das Formular neben den Feldern vom Agenten braucht; nicht Teil des Formulars. */
+function metaOf(agent) {
+  return { externalRef: agent.externalRef || "", managedBy: agent.managedBy || "", updatedAt: agent.updatedAt };
+}
+
+/**
+ * Hinweis für einen Agenten, den ein anderes System verwaltet (0.20.4). Kein Schreibschutz,
+ * damit im Notfall hier eingegriffen werden kann — nur der Hinweis, was beim Speichern passiert.
+ */
+function managedNote(meta) {
+  return html`<div class="glass-status glass-status--info glass-status--sm vo-managed" role="note">
+    ${icon(ICON.link)}
+    <p>Diesen Agenten verwaltet ${meta.managedBy}. Der nächste Abgleich überschreibt Änderungen, die hier gespeichert werden.</p>
+  </div>`;
+}
+
 function overviewOpen(host) {
   return host.layout.asideColumn ? host.asideOpen : host.ovSheet;
 }
@@ -2371,6 +2387,7 @@ function body(host, f, v) {
   const desk = host.layout.desk;
   const sums = summaries(host, f, v);
   return html`
+    ${host.meta && host.meta.managedBy && managedNote(host.meta)}
     <div class="vo-form ${desk ? "vo-form--sec" : "vo-form--acc"}">
       ${desk && secnav(host, sums)}
       <div class="vo-blocks glass-accordion">${BLOCKS.map((def) => block(host, def, sums[def[0]], f, v))}</div>

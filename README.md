@@ -30,7 +30,7 @@
 - ☎️ **Passthrough mode** — pure forwarding + recording + batch transcription
 - 🎯 **Multi-agent / DDI routing** — a dedicated agent per phone number
 - 🕘 **Greeting from a prompt** — for openings that are not constant (time of day, changing details): the agent generates its first sentence per call, in the caller's language, while the phone is still ringing — with the stored greeting as the safety net
-- 🔗 **Hooks for external systems** — optionally overlay part of an agent's configuration per call (and allow, announce, or reject it), and have call events delivered instead of polling; both off by default; overlay values are checked field by field like a saved agent, and neither an invalid value nor a hook that is down ever silences a line
+- 🔗 **Hooks for external systems** — optionally overlay part of an agent's configuration per call (and allow, announce, or reject it), and have call events delivered instead of polling; both off by default; overlay values are checked field by field like a saved agent, and neither an invalid value nor a hook that is down ever silences a line; an agent that another system maintains carries that system's name (`managedBy`), and the admin UI warns that its next sync overwrites changes saved there
 - 🖥️ **Admin UI + API** — glass-look interface + JSON API (OpenAPI) for management & integration
 - 📦 **Single-container appliance** — Asterisk + engine + DB + UI; one image, local as in production
 - 🔒 **Self-hosted & GDPR** — calls, recordings, transcripts stay in your infrastructure

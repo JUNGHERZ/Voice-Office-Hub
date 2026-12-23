@@ -48,6 +48,29 @@ export function fillContentLanguage(
   body.contentLanguage = detectContentLanguage(greeting, prompt) ?? config.defaultAgent.contentLanguage;
 }
 
+/**
+ * `managedBy` leeren heißt entfernen (0.20.4): `null` oder ein Text nur aus Leerraum löschen die
+ * Angabe, statt `null` oder "" zu speichern. Nimmt den Schlüssel dann aus dem Body und meldet,
+ * ob die Angabe am gespeicherten Agenten zu löschen ist.
+ */
+export function takeManagedByRemoval(body: Record<string, unknown>): boolean {
+  if (!("managedBy" in body)) return false;
+  const value = body.managedBy;
+  if (value !== null && !(typeof value === "string" && value.trim() === "")) return false;
+  delete body.managedBy;
+  return true;
+}
+
+/**
+ * Update-Dokument für PATCH. Ohne den Schlüssel bleibt `managedBy` stehen (die Oberfläche
+ * schickt es nie mit), leer oder `null` entfernt es. Kein leeres `$set`, wenn nur das kam.
+ */
+export function patchUpdate(body: Record<string, unknown>): Record<string, unknown> {
+  if (!takeManagedByRemoval(body)) return body;
+  const $unset = { managedBy: 1 };
+  return Object.keys(body).length ? { $set: body, $unset } : { $unset };
+}
+
 const idParam = {
   type: "object",
   properties: { id: { type: "string", description: "Agent-ObjectId" } },
@@ -86,6 +109,7 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
         ensureWidgetExten(body, undefined, collectUsedExtens(all));
       }
     }
+    takeManagedByRemoval(body); // ein neuer Agent hat dann einfach keins
     fillContentLanguage(body);
     const agent = await Agent.create(body);
     return reply.code(201).send({ agent: agent.toObject() });
@@ -127,7 +151,7 @@ export async function agentRoutes(app: FastifyInstance): Promise<void> {
         }
       }
       fillContentLanguage(body, current);
-      const agent = await Agent.findByIdAndUpdate(id, body, {
+      const agent = await Agent.findByIdAndUpdate(id, patchUpdate(body), {
         new: true,
         runValidators: true,
         // Update-Validatoren mit Query-Kontext (Widget-Validator liest targetNumbers aus dem Update).

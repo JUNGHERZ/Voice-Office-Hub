@@ -283,6 +283,12 @@ const AgentSchema = new Schema(
     // Agenten. Abgrenzung zu `agentRef` am Request: das stammt aus einer Resolver-Antwort und
     // existiert nur, wenn ein Anruf über den Hook lief — `externalRef` gilt immer.
     externalRef: { type: String, index: { sparse: true } },
+    // Verwaltendes System (0.20.4). Ein anbindendes System setzt es per API, wenn es den
+    // Agenten selbst pflegt und bei jedem Abgleich neu schreibt. Die Oberfläche zeigt es als
+    // Hinweis, ohne Schreibschutz: Im Notfall muss man dort eingreifen können. Ein künftiger
+    // MCP-Zugang je Agent bleibt einem verwalteten Agenten verschlossen, auch nach Zustimmung.
+    // Kein Overlay-Feld (OVERLAY_FIELDS): Ein Anruf ändert nicht, wer den Agenten verwaltet.
+    managedBy: { type: String, trim: true, maxlength: 64 },
     enabled: { type: Boolean, default: true },
     targetNumbers: { type: [String], default: [], index: true },
     mode: { type: String, enum: ["agent", "passthrough"], default: "agent" },
