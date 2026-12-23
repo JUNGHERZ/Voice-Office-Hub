@@ -4,6 +4,12 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.20.2] – 2026-12-23
+
+### Fixed
+
+- **Ausgehend: Kam die Begrüßung nicht an, stellte sich das Modell mit dem Namen der Gegenseite vor.** Im Testanruf nahm ein KI-Assistent ab und fiel der Begrüßung zweimal ins Wort, auch ihrer Wiederholung. Der Name des Agenten stand nur in seiner Begrüßung, im Verlauf blieb davon „Hey…“. Der Lagehinweis verlangt zu sagen, wer anruft, und das Modell nahm die einzige Identität, die im Gespräch vorkam: Namen und Auftraggeber des Assistenten. Der Lagehinweis nennt jetzt die Begrüßung, die tatsächlich gesprochen wird, als eigene Vorstellung. Er erklärt die Auslassung „…“, mit der die Engine unterbrochene Beiträge kürzt, und zieht zwei Grenzen: keine fremde Identität und kein Anlass, den die Anweisungen nicht nennen. Gemessen am Verlauf dieses Anrufs gegen DeepSeek V4.1 Flash, DeepSeek V4 Flash und Claude Haiku 4.5: vorher bis zu 9 von 10 Antworten mit der fremden Identität, nachher keine von 30. Ein Auftrag mit eigenem Anlass nennt ihn unverändert.
+
 ## [0.20.1] – 2026-12-23
 
 ### Fixed

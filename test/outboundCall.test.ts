@@ -9,7 +9,7 @@ import {
   type CallHandlerDeps,
   type OutboundRun,
 } from "../src/ari/callHandler.js";
-import { OUTBOUND_PROMPT_HINT } from "../src/outbound/promptHint.js";
+import { OUTBOUND_BOUNDARIES, outboundPromptHint } from "../src/outbound/promptHint.js";
 import type { ToolContext } from "../src/tools/index.js";
 import type { ResolvedAgent } from "../src/types.js";
 import {
@@ -189,9 +189,24 @@ test("Gespräch: Prompt mit Lagehinweis, Session weiß, dass es ausgehend ist", 
   await s.start();
   const prompt = s.sessionAgents[0]!.prompt;
   assert.ok(prompt.startsWith("Du bist Fred.\n\n"), "der eigene Prompt bleibt vorn");
-  assert.ok(prompt.endsWith(OUTBOUND_PROMPT_HINT));
+  assert.ok(prompt.endsWith(outboundPromptHint("Hallo")));
+  assert.ok(prompt.includes("Du stellst dich so vor: „Hallo“."), "die eigene Begrüßung als Vorstellung");
   assert.equal(agent.prompt, "Du bist Fred.", "der Agent selbst bleibt unverändert");
   assert.equal(s.sessionOpts[0]?.outbound, true);
+});
+
+// 0.20.2: Im Dev-Test nahm eine KI-Assistentin ab, die Begrüßung kam nie an, und das Modell
+// stellte sich mit dem Namen der Assistentin vor. Der Hinweis nennt deshalb die Begrüßung, die
+// tatsächlich gesprochen wird: eine erzeugte oder per Overlay gesetzte, nicht die gespeicherte.
+test("Gespräch: Lagehinweis nennt die tatsächlich gesprochene Begrüßung", async () => {
+  const agent = testAgent({ voiceProvider: "native", greeting: "Danke für Ihren Anruf" });
+  const spoken = { ...agent, greeting: "Guten Tag, hier ist die Praxis Muster." };
+  const s = outboundCall({ agent, run: { greeting: { agent: spoken, text: spoken.greeting } } });
+  await s.start();
+  const prompt = s.sessionAgents[0]!.prompt;
+  assert.ok(prompt.includes("Du stellst dich so vor: „Guten Tag, hier ist die Praxis Muster.“ "));
+  assert.ok(!prompt.includes("Danke für Ihren Anruf"), "nicht die gespeicherte Begrüßung");
+  assert.ok(prompt.endsWith(OUTBOUND_BOUNDARIES));
 });
 
 test("Gespräch: erst zuhören und Aufnahme, wenn der Auftrag es sagt", async () => {
