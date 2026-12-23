@@ -2,7 +2,7 @@
 
 **🇬🇧 English** · [🇩🇪 Deutsch](README.de.md)
 
-[![Version](https://img.shields.io/badge/version-0.19.7-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.8-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Part of the **"*-Office-Hub"** product family
 > (sister project: Message-Office-Hub for chat/email/WhatsApp/SMS).
@@ -29,7 +29,7 @@
 - ☎️ **Passthrough mode** — pure forwarding + recording + batch transcription
 - 🎯 **Multi-agent / DDI routing** — a dedicated agent per phone number
 - 🕘 **Greeting from a prompt** — for openings that are not constant (time of day, changing details): the agent generates its first sentence per call, in the caller's language, while the phone is still ringing — with the stored greeting as the safety net
-- 🔗 **Hooks for external systems** — optionally overlay part of an agent's configuration per call (and allow, announce, or reject it), and have call events delivered instead of polling; both off by default, and a hook that is down never silences a line
+- 🔗 **Hooks for external systems** — optionally overlay part of an agent's configuration per call (and allow, announce, or reject it), and have call events delivered instead of polling; both off by default; overlay values are checked field by field like a saved agent, and neither an invalid value nor a hook that is down ever silences a line
 - 🖥️ **Admin UI + API** — glass-look interface + JSON API (OpenAPI) for management & integration
 - 📦 **Single-container appliance** — Asterisk + engine + DB + UI; one image, local as in production
 - 🔒 **Self-hosted & GDPR** — calls, recordings, transcripts stay in your infrastructure

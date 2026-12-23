@@ -339,3 +339,102 @@ test("Overlay: ungültige Einträge in transferTargets entfallen, die gültigen 
     "ohne Angabe im Overlay bleibt die gespeicherte Liste",
   );
 });
+
+// 14 ─ Feldprüfung (0.19.8): Jeder Overlay-Wert wird gegen das Agent-Schema geprüft. Ein
+// ungültiger Wert verwirft nur sein Feld, es gilt der gespeicherte Wert, der Anruf läuft.
+test("Feldprüfung: ungültige Werte verwerfen ihr Feld, gültige bleiben", () => {
+  const { doc, invalid, reasons, accepted } = applyOverlay(stubDoc(), {
+    prompt: "Neuer Prompt",
+    speak: { provider: "gibtsnicht", model: "x" },
+    maxDurationSec: 2,
+    listen: "kein Objekt",
+    think: { reasoning_mode: "ultra" },
+    greeting: ["Liste statt Text"],
+  });
+  assert.equal(doc.prompt, "Neuer Prompt", "gültiges Feld wird übernommen");
+  assert.deepEqual(doc.speak, stubDoc().speak, "speak verworfen — es gilt das gespeicherte");
+  assert.equal(doc.greeting, "Guten Tag");
+  assert.equal(doc.maxDurationSec, undefined);
+  assert.equal(doc.listen, undefined);
+  assert.equal(doc.think, undefined);
+  assert.deepEqual(invalid.sort(), ["greeting", "listen", "maxDurationSec", "speak.provider", "think.reasoning_mode"]);
+  assert.deepEqual(reasons, {
+    "speak.provider": "enum",
+    maxDurationSec: "min",
+    listen: "type",
+    "think.reasoning_mode": "enum",
+    greeting: "type",
+  });
+  assert.deepEqual(Object.keys(accepted), ["prompt"], "nur Übernommenes steht in accepted");
+});
+
+test("Feldprüfung: Gründe nennen nie den Wert", () => {
+  const secret = "geheim-12345";
+  const { reasons, invalid } = applyOverlay(stubDoc(), { maxDurationSec: secret, speak: { provider: secret } });
+  assert.deepEqual(invalid.sort(), ["maxDurationSec", "speak.provider"]);
+  assert.ok(!JSON.stringify({ reasons, invalid }).includes(secret));
+});
+
+test("Feldprüfung: Werte kommen umgewandelt an, wie geprüft", () => {
+  const { doc, invalid } = applyOverlay(stubDoc(), {
+    prompt: 5,
+    maxDurationSec: "20",
+    tools: "end_call",
+    speak: { provider: "deepgram", stability: "0.5", sanitize: "false" },
+    listen: { keyterms: "Jungherz", language: "de" },
+  });
+  assert.deepEqual(invalid, []);
+  assert.equal(doc.prompt, "5");
+  assert.equal(doc.maxDurationSec, 20);
+  assert.deepEqual(doc.tools, ["end_call"]);
+  assert.deepEqual(
+    doc.speak,
+    { provider: "deepgram", stability: 0.5, sanitize: false },
+    "nur die gesetzten Schlüssel, umgewandelt — keine Mongoose-Vorgaben wie speak.model",
+  );
+  assert.deepEqual(
+    doc.listen,
+    { keyterms: ["Jungherz"], language: "de" },
+    "Schlüssel außerhalb des Schemas (listen.language) bleiben roh erhalten",
+  );
+});
+
+test("Feldprüfung: Array-Einträge werden mit Index gemeldet", () => {
+  const { doc, invalid, reasons } = applyOverlay(stubDoc(), { tools: ["end_call", { name: "x" }] });
+  assert.deepEqual(doc.tools, stubDoc().tools, "tools verworfen — es gelten die gespeicherten");
+  assert.deepEqual(invalid, ["tools[1]"]);
+  assert.deepEqual(reasons, { "tools[1]": "type" });
+});
+
+test("Feldprüfung: null bleibt erlaubt und setzt auf den Standard zurück", () => {
+  const { doc, invalid } = applyOverlay(stubDoc(), { maxDurationSec: null, speak: null, prompt: null });
+  assert.deepEqual(invalid, []);
+  assert.equal(doc.maxDurationSec, null);
+  assert.equal(doc.speak, null);
+  assert.equal(doc.prompt, null);
+});
+
+test("Feldprüfung im Anruf: ungültiges Feld verworfen, Rest wirkt, kein Abbruch", async () => {
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({
+      verdict: "allow",
+      overlay: { greeting: "Hallo vom Overlay", speak: { provider: "gibtsnicht" }, tools: [42, { a: 1 }] },
+    }),
+  });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts());
+  assert.equal(res.kind, "run");
+  if (res.kind !== "run") return;
+  assert.equal(res.agent.greeting, "Hallo vom Overlay");
+  assert.equal(res.agent.speak.provider, "deepgram", "gespeicherter Anbieter");
+  assert.equal(res.agent.speak.model, "aura-2-thalia-de", "gespeichertes Modell");
+  assert.deepEqual(res.agent.tools, ["transfer_call", "end_call"], "verworfenes tools wirkt auch nicht über den Sonderweg");
+});
+
+test("Feldprüfung im Anruf: leere Tool-Liste bleibt leer", async () => {
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: { tools: [] } }) });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts());
+  assert.equal(res.kind, "run");
+  if (res.kind !== "run") return;
+  assert.deepEqual(res.agent.tools, []);
+});

@@ -4,6 +4,18 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.19.8] – 2026-12-23
+
+### Changed
+
+- **Overlay-Werte werden je Feld gegen das Agent-Schema geprüft.** Es gelten dieselben Regeln wie beim Speichern eines Agenten: Typ, erlaubte Werte, Grenzen. Ein ungültiger Wert verwirft nur sein Feld, es gilt der gespeicherte Wert, die übrigen Overlay-Felder wirken und der Anruf läuft. Die Warnung im Protokoll nennt die Felder, etwa `speak.provider` oder `tools[1]`, und je Feld einen Grund, nie den Wert. Bisher kam jeder Wert ungeprüft im Anruf an.
+- **Geprüfte Werte kommen umgewandelt an.** `"20"` als `maxDurationSec` wird die Zahl 20, `speak.stability: "0.5"` die Zahl 0.5. Bei `speak`, `listen` und `think` gilt das nur für die gesetzten Schlüssel, Vorgaben des Schemas kommen nicht hinzu.
+
+### Fixed
+
+- **`tools` als einzelner Text im Overlay gab dem Agenten die Standard-Werkzeuge.** `"end_call"` statt `["end_call"]` ergab bisher `transfer_call` und `end_call`. Jetzt wird daraus die Liste `["end_call"]`.
+- **`maxDurationSec` aus einem Overlay kannte keine Untergrenze.** Ein Wert wie 2 legte nach zwei Sekunden auf, meist noch während der Begrüßung. Es gilt jetzt dieselbe Untergrenze von 5 Sekunden wie am Agenten, ein kleinerer Wert wird verworfen.
+
 ## [0.19.7] – 2026-12-23
 
 ### Added

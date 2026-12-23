@@ -138,24 +138,32 @@ export const OVERLAY_FIELDS = [
  *     Sprachhinweise und `smart_format`),
  *   - `id` entsteht ausschließlich aus `doc._id` und ist damit strukturell unantastbar.
  * Ersetzt wird flach je Top-Level-Feld: das Overlay-Feld gilt vollständig, nicht gemischt.
- * Liefert das bereinigte Dokument, die Namen der verworfenen Schlüssel und die der ungültigen
- * Werte (der Aufrufer loggt beides einmal pro Anruf — ein Overlay bricht nie einen Anruf ab).
  *
- * `transferTargets` (0.19.7) wird hier schon geprüft, und zwar strenger als jedes andere Feld:
- * Ist der Wert kein Array (auch `null`), gilt eine LEERE Liste, also keine Weiterleitung.
- * Einzelne ungültige Einträge entfallen (gemeldet als `transferTargets[i]`), die gültigen
- * bleiben. „Feld verwerfen“ hieße hier, die gespeicherte Liste oder gar keine gelten zu lassen
- * — genau die offene Tür, die die Liste schließen soll.
+ * Jeder Wert wird gegen das Agent-Schema geprüft (0.19.8). Ein ungültiger Wert verwirft sein
+ * Feld, es gilt der gespeicherte Wert — der Anruf läuft. Abbrechen werden später nur
+ * Testsitzungen und ausgehende Anrufe, mit dem Namen des Feldes aus `invalid`.
+ *
+ * `transferTargets` (0.19.7) wird strenger behandelt als jedes andere Feld: Ist der Wert kein
+ * Array (auch `null`), gilt eine LEERE Liste, also keine Weiterleitung. Einzelne ungültige
+ * Einträge entfallen (gemeldet als `transferTargets[i]`), die gültigen bleiben. „Feld
+ * verwerfen“ hieße hier, die gespeicherte Liste oder gar keine gelten zu lassen — genau die
+ * offene Tür, die die Liste schließen soll.
  */
 export function applyOverlay(
   doc: Record<string, any>,
   overlay: Record<string, unknown> | undefined,
-): { doc: Record<string, any>; ignored: string[]; invalid: string[] } {
-  if (!overlay || typeof overlay !== "object") return { doc, ignored: [], invalid: [] };
+): OverlayResult {
+  if (!overlay || typeof overlay !== "object") return { doc, ignored: [], invalid: [], reasons: {}, accepted: {} };
   const allowed = new Set<string>(OVERLAY_FIELDS);
   const merged = { ...doc };
   const ignored: string[] = [];
   const invalid: string[] = [];
+  const reasons: Record<string, string> = {};
+  const accepted: Record<string, unknown> = {};
+  const reject = (path: string, reason: string) => {
+    invalid.push(path);
+    reasons[path] = reason;
+  };
   for (const [key, value] of Object.entries(overlay)) {
     if (!allowed.has(key) || value === undefined) {
       ignored.push(key);
@@ -163,18 +171,89 @@ export function applyOverlay(
     }
     if (key === "transferTargets") {
       if (!Array.isArray(value)) {
-        merged[key] = [];
-        invalid.push(key);
+        reject(key, "type");
+        merged[key] = accepted[key] = [];
         continue;
       }
       const { targets, dropped } = sanitizeTransferTargets(value);
-      merged[key] = targets;
-      for (const i of dropped) invalid.push(`${key}[${i}]`);
+      for (const i of dropped) reject(`${key}[${i}]`, "entry");
+      merged[key] = accepted[key] = targets;
       continue;
     }
-    merged[key] = value;
+    const checked = checkOverlayValue(key, value);
+    if (!checked.ok) {
+      for (const [path, reason] of checked.errors) reject(path, reason);
+      continue;
+    }
+    merged[key] = accepted[key] = checked.value;
   }
-  return { doc: merged, ignored, invalid };
+  return { doc: merged, ignored, invalid, reasons, accepted };
+}
+
+export interface OverlayResult {
+  /** Gespeichertes Dokument mit den übernommenen Overlay-Werten. */
+  doc: Record<string, any>;
+  /** Schlüssel, die ein Overlay nicht setzen darf. */
+  ignored: string[];
+  /** Ungültige Werte als Feldnamen (`speak.provider`, `tools[0]`, `transferTargets[2]`). */
+  invalid: string[];
+  /** Grund je Eintrag in `invalid`, ohne den Wert selbst: `type`, `enum`, `min`, `entry` … */
+  reasons: Record<string, string>;
+  /** Die tatsächlich übernommenen Overlay-Werte (ohne verworfene Felder). */
+  accepted: Record<string, unknown>;
+}
+
+/**
+ * Prüft EINEN Overlay-Wert gegen das Agent-Schema (0.19.8) und liefert den zu übernehmenden
+ * Wert — immer den umgewandelten, damit weiterläuft, was geprüft wurde: Aus `5` als Prompt
+ * wird `"5"`, aus `"20"` als Gesprächsdauer `20`, aus `speak.stability: "0.5"` die Zahl 0.5.
+ * Vorher kam alles roh an.
+ *
+ * Bei `speak`, `listen` und `think` nur für die Schlüssel, die das Overlay selbst setzt: Die
+ * Unterschemas tragen eigene Mongoose-Vorgaben (etwa `speak.model`), die sonst die
+ * Config-Vorgaben in fromDoc verdrängten, und das strenge Schema striche Schlüssel wie
+ * `listen.language`, die fromDoc liest — die bleiben roh.
+ */
+function checkOverlayValue(
+  key: string,
+  value: unknown,
+): { ok: true; value: unknown } | { ok: false; errors: Array<[path: string, reason: string]> } {
+  try {
+    const probe = new Agent({ [key]: value });
+    const err = probe.validateSync([key]);
+    if (err) {
+      return {
+        ok: false,
+        errors: Object.entries(err.errors).map(([path, e]) => [
+          overlayPath(path),
+          e.name === "CastError" ? "type" : (e as { kind?: string }).kind || "invalid",
+        ]),
+      };
+    }
+    const cast = (probe.toObject() as Record<string, unknown>)[key];
+    const nested = (Agent.schema.path(key) as { $isSingleNested?: boolean } | undefined)?.$isSingleNested;
+    return { ok: true, value: nested ? castGivenKeys(value, cast) : cast };
+  } catch {
+    // Ein Overlay darf nie einen Anruf abbrechen — auch nicht über einen Wurf beim Prüfen.
+    return { ok: false, errors: [[key, "invalid"]] };
+  }
+}
+
+/** Umgewandelte Werte nur für die gesetzten Schlüssel eines Unterdokuments, Rest roh. */
+function castGivenKeys(raw: unknown, cast: unknown): unknown {
+  if (!isPlainObject(raw) || !isPlainObject(cast)) return raw;
+  return Object.fromEntries(
+    Object.entries(raw).map(([k, v]) => [k, v !== undefined && k in cast ? cast[k] : v]),
+  );
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Mongoose-Pfad → Feldname, wie ihn ein API-Nutzer liest: `tools.0` → `tools[0]`. */
+function overlayPath(path: string): string {
+  return path.replace(/\.(\d+)(?=\.|$)/g, "[$1]");
 }
 
 /** `{ transferTargets }` nur, wenn eine Liste gesetzt ist — sonst kein Schlüssel (0.19.7). */

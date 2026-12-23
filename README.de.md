@@ -2,7 +2,7 @@
 
 [🇬🇧 English](README.md) · **🇩🇪 Deutsch**
 
-[![Version](https://img.shields.io/badge/version-0.19.7-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.19.8-f5a623)](CHANGELOG.md) ![Node](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=node.js&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-single--container-2496ED?logo=docker&logoColor=white) ![Status](https://img.shields.io/badge/status-active-success) [![License](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](LICENSE) [![Changelog](https://img.shields.io/badge/changelog-0.19.7-blue)](CHANGELOG.md)
 
 > **VOH-Appliance** — Voice-Office-Hub. Teil der **„*-Office-Hub"**-Produktfamilie
 > (Schwesterprojekt: Message-Office-Hub für Chat/E-Mail/WhatsApp/SMS).
@@ -29,7 +29,7 @@
 - ☎️ **Passthrough-Modus** — reine Durchleitung + Mitschnitt + Batch-Transkription
 - 🎯 **Multi-Agent / DDI-Routing** — pro Rufnummer ein eigener Agent
 - 🕘 **Begrüßung aus einem Prompt** — für Eröffnungen, die nicht konstant sind (Tageszeit, wechselnde Angaben): Der Agent formuliert den ersten Satz je Anruf, in der Sprache des Anrufers und noch während es klingelt — mit dem hinterlegten Text als Sicherheitsnetz
-- 🔗 **Anbindung externer Systeme** — optional pro Anruf einen Teil der Agent-Konfiguration überlagern (und den Anruf freigeben, auf eine Ansage umleiten oder ablehnen) sowie Gesprächsereignisse zustellen lassen statt zu pollen; beides standardmäßig aus, und ein ausgefallener Endpunkt legt nie einen Anschluss lahm
+- 🔗 **Anbindung externer Systeme** — optional pro Anruf einen Teil der Agent-Konfiguration überlagern (und den Anruf freigeben, auf eine Ansage umleiten oder ablehnen) sowie Gesprächsereignisse zustellen lassen statt zu pollen; beides standardmäßig aus; Overlay-Werte werden je Feld wie ein gespeicherter Agent geprüft, und weder ein ungültiger Wert noch ein ausgefallener Endpunkt legt einen Anschluss lahm
 - 🖥️ **Admin-UI + API** — Glas-Look-Oberfläche + JSON-API (OpenAPI) zur Verwaltung & Integration
 - 📦 **Single-Container-Appliance** — Asterisk + Engine + DB + UI; ein Image, lokal wie Produktion
 - 🔒 **Self-hosted & DSGVO** — Anrufe, Aufnahmen, Transkripte bleiben in deiner Infrastruktur
