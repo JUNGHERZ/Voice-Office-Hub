@@ -3,6 +3,11 @@
  * System-Prompt fix und trimmt alte Turns nach Zeichenbudget — dabei bleiben
  * `tool_calls`-Nachrichten immer mit ihren `tool`-Antworten zusammen (eine
  * verwaiste tool-Message quittiert die API mit 400).
+ *
+ * Ein Ergebnis steht immer direkt hinter seinem Aufruf (0.21.3), auch wenn es erst kommt,
+ * nachdem der Anrufer etwas gesagt hat. Claude-Modelle lehnen jede Anfrage ab, in der
+ * zwischen Aufruf und Ergebnis etwas anderes steht, und weil der Verlauf so bliebe, auch
+ * jede weitere des Gesprächs.
  */
 import type { ChatMessage, LlmToolCall } from "./types.js";
 
@@ -52,13 +57,54 @@ export class ConversationHistory {
     this.trim();
   }
 
-  addToolResult(id: string, name: string, result: unknown): void {
-    this.turns.push({
-      role: "tool",
-      tool_call_id: id,
-      content: JSON.stringify({ name, result }),
-    });
-    this.trim();
+  /**
+   * Ergebnis direkt hinter seinen Aufruf stellen (0.21.3), nicht ans Ende: Was seit dem
+   * Aufruf dazukam (die Worte des Anrufers, eine Ansage), steht danach. Mehrere Ergebnisse
+   * eines Aufrufs stehen in der Reihenfolge der Aufrufe.
+   *
+   * Gesucht wird der jüngste Aufruf mit dieser Kennung. Manche Anbieter vergeben Kennungen
+   * wie `call_0` in jeder Antwort neu, und offen sein kann nur die letzte Runde.
+   *
+   * @returns false, wenn der Aufruf nicht mehr im Verlauf steht (weggekürzt) oder sein
+   *   Ergebnis schon hat. Das Ergebnis entfällt dann: Eine tool-Nachricht ohne ihren Aufruf
+   *   lehnt jede API ab.
+   */
+  addToolResult(id: string, name: string, result: unknown): boolean {
+    for (let i = this.turns.length - 1; i >= 0; i--) {
+      const calls = this.turns[i]?.tool_calls;
+      const order = calls?.findIndex((c) => c.id === id) ?? -1;
+      if (!calls || order < 0) continue;
+      let end = i + 1;
+      while (this.turns[end]?.role === "tool") end++;
+      const answers = this.turns.slice(i + 1, end);
+      if (answers.some((m) => m.tool_call_id === id)) return false;
+      // Vor das erste Ergebnis eines späteren Aufrufs, sonst ans Ende der Ergebnisse.
+      const later = answers.findIndex((m) => calls.findIndex((c) => c.id === m.tool_call_id) > order);
+      this.turns.splice(later < 0 ? end : i + 1 + later, 0, {
+        role: "tool",
+        tool_call_id: id,
+        content: JSON.stringify({ name, result }),
+      });
+      this.trim();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Aufrufe, deren Ergebnis noch fehlt (0.21.3). Solange einer offen ist, darf keine Anfrage
+   * an das Modell gehen. `end_call` bleibt immer offen: Danach wird aufgelegt.
+   */
+  pendingToolCalls(): Array<{ id: string; name: string }> {
+    const open: Array<{ id: string; name: string }> = [];
+    for (let i = 0; i < this.turns.length; i++) {
+      const calls = this.turns[i]?.tool_calls;
+      if (!calls?.length) continue;
+      const answered = new Set<string | undefined>();
+      for (let j = i + 1; this.turns[j]?.role === "tool"; j++) answered.add(this.turns[j]?.tool_call_id);
+      for (const c of calls) if (!answered.has(c.id)) open.push({ id: c.id, name: c.function.name });
+    }
+    return open;
   }
 
   messages(): ChatMessage[] {
@@ -84,5 +130,7 @@ export class ConversationHistory {
         while (this.turns[0]?.role === "tool") this.turns.shift();
       }
     }
+    // Nie mit einem Ergebnis ohne seinen Aufruf beginnen: Das lehnt jede API ab.
+    while (this.turns[0]?.role === "tool") this.turns.shift();
   }
 }

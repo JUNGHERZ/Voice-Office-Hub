@@ -2609,3 +2609,252 @@ test("Mensch fällt der Begrüßung ins Wort: Wiederholung wie bisher, keine Mai
   assert.equal(s.llmCalls.length, 0);
   s.session.close();
 });
+
+// ── Werkzeug-Wartezeit (0.21.3) ──────────────────────────────────────────────
+// Spricht der Anrufer, während ein Werkzeug läuft, geht keine Anfrage hinaus, bis jedes
+// Ergebnis direkt hinter seinem Aufruf steht. Claude-Modelle lehnen sonst jede Anfrage ab,
+// in der zwischen Aufruf und Ergebnis etwas anderes steht, und damit das restliche Gespräch.
+
+/** Rollen der letzten n Nachrichten einer Anfrage; ein Aufruf erscheint als "assistant+calls". */
+function tailRoles(req: ChatStreamRequest | undefined, n: number): string[] {
+  return (req?.messages ?? [])
+    .slice(-n)
+    .map((m) => (m.role === "assistant" && m.tool_calls?.length ? "assistant+calls" : m.role));
+}
+
+/** Erste Runde: Ankündigung und Aufruf(e). Danach eine Antwort. */
+function toolScript(calls: Array<ReturnType<typeof toolCall>>, announce = "Einen Moment, ich schaue nach. "): LlmHandler[] {
+  return [
+    async (_req, onDelta) => {
+      if (announce) onDelta(announce);
+      return { content: announce, toolCalls: calls };
+    },
+    async (_req, onDelta) => {
+      onDelta("Der Termin ist eingetragen.");
+      return { content: "Der Termin ist eingetragen.", toolCalls: [] };
+    },
+  ];
+}
+
+async function startToolRound(s: ReturnType<typeof makeSession>, transcript = "Bitte tragen Sie mich für Dienstag ein."): Promise<void> {
+  await s.session.start();
+  s.stt.turn(transcript);
+  await waitFor(() => s.events.some(([e]) => e === "functionCallRequest"));
+  await settle();
+}
+
+test("Werkzeug-Wartezeit: Einwurf lässt die Ansage verstummen, bis zum Ergebnis geht keine Anfrage hinaus, auch keine spekulative", () =>
+  withEagerEot(async () => {
+    const s = makeSession(toolScript([toolCall("t1", "termin_eintragen", '{"tag":"Dienstag"}')]));
+    await startToolRound(s);
+    const clears = s.tts.clears;
+
+    s.stt.speech();
+    await settle();
+    assert.equal(s.tts.clears, clears + 1, "die Ansage verstummt wie bei jedem Einwurf");
+    s.stt.eager("Ja, gern.");
+    s.stt.turn("Ja, gern.");
+    await settle(6);
+    assert.equal(s.llmCalls.length, 1, "keine Anfrage, solange das Ergebnis fehlt, auch keine spekulative");
+    assert.ok(
+      s.events.some(([e, v]) => e === "conversationText" && (v as { content: string }).content === "Ja, gern."),
+      "die Worte des Anrufers stehen sofort im Transkript",
+    );
+
+    s.session.sendFunctionResponse("t1", "termin_eintragen", { status: "eingetragen" });
+    await waitFor(() => s.llmCalls.length === 2);
+    await settle();
+    assert.deepEqual(tailRoles(s.llmCalls[1], 3), ["assistant+calls", "tool", "user"]);
+    const [, result, said] = s.llmCalls[1]!.messages.slice(-3);
+    assert.equal(result?.tool_call_id, "t1", "das Ergebnis steht direkt hinter seinem Aufruf");
+    assert.equal(said?.content, "Ja, gern.", "danach die Worte des Anrufers");
+    assert.ok(s.tts.texts.includes("Der Termin ist eingetragen."), "der Agent antwortet auf beides in einem Turn");
+    await settle(4);
+    assert.equal(s.llmCalls.length, 2, "genau eine Anfrage nach dem Ergebnis");
+    s.session.close();
+  }));
+
+test("Werkzeug-Wartezeit: zwei Aufrufe, einer beantwortet — die Anfrage wartet auf das zweite Ergebnis", async () => {
+  const s = makeSession(toolScript([toolCall("t1", "kunde_suchen", "{}"), toolCall("t2", "termin_suchen", "{}")]));
+  await startToolRound(s, "Wann ist mein nächster Termin?");
+  s.session.sendFunctionResponse("t1", "kunde_suchen", { kunde: 4711 });
+  await settle();
+
+  s.stt.speech();
+  s.stt.turn("Hallo?");
+  await settle(6);
+  assert.equal(s.llmCalls.length, 1, "ein Ergebnis fehlt noch");
+
+  s.session.sendFunctionResponse("t2", "termin_suchen", { termin: "Dienstag" });
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(s.llmCalls[1], 4), ["assistant+calls", "tool", "tool", "user"]);
+  assert.deepEqual(
+    s.llmCalls[1]!.messages.slice(-3, -1).map((m) => m.tool_call_id),
+    ["t1", "t2"],
+    "je Aufruf ein Ergebnis, in der Reihenfolge der Aufrufe",
+  );
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: überschreitet das Werkzeug seine Zeit, steht der Fehler an der Stelle des Ergebnisses", async () => {
+  const s = makeSession(toolScript([toolCall("t1", "termin_eintragen", "{}")]));
+  await startToolRound(s);
+  s.stt.speech();
+  s.stt.turn("Dauert das noch lange?");
+  await settle(4);
+
+  // So meldet der Dispatcher eine abgelaufene Frist: als Ergebnis, nie als Ausnahme.
+  s.session.sendFunctionResponse("t1", "termin_eintragen", {
+    error: 'Tool "termin_eintragen" fehlgeschlagen: The operation was aborted due to timeout',
+  });
+  await waitFor(() => s.llmCalls.length === 2);
+  await settle();
+  assert.deepEqual(tailRoles(s.llmCalls[1], 3), ["assistant+calls", "tool", "user"]);
+  assert.match(String(s.llmCalls[1]!.messages.at(-2)?.content), /timeout/);
+  assert.ok(s.tts.texts.includes("Der Termin ist eingetragen."), "der Agent antwortet");
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: spricht der Anrufer noch, wenn das Ergebnis kommt, beginnt die Antwort erst nach seinem Turn-Ende", async () => {
+  const s = makeSession(toolScript([toolCall("t1", "termin_eintragen", "{}")]));
+  await startToolRound(s);
+  s.stt.speech();
+  s.session.sendFunctionResponse("t1", "termin_eintragen", { status: "eingetragen" });
+  await settle(6);
+  assert.equal(s.llmCalls.length, 1, "nicht in seine Worte hinein");
+
+  s.stt.turn("Und schicken Sie mir eine Bestätigung?");
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(s.llmCalls[1], 3), ["assistant+calls", "tool", "user"]);
+  assert.equal(s.llmCalls[1]!.messages.at(-1)?.content, "Und schicken Sie mir eine Bestätigung?");
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: ein Einwurf ohne Text lässt die Antwort auf das Ergebnis nicht ausfallen", async () => {
+  // Erst das Turn-Ende (Rauschen), dann das Ergebnis …
+  const a = makeSession(toolScript([toolCall("t1", "termin_eintragen", "{}")]));
+  await startToolRound(a);
+  a.stt.speech();
+  a.stt.turn("");
+  await settle(4);
+  assert.equal(a.llmCalls.length, 1);
+  a.session.sendFunctionResponse("t1", "termin_eintragen", { status: "eingetragen" });
+  await waitFor(() => a.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(a.llmCalls[1], 2), ["assistant+calls", "tool"]);
+  a.session.close();
+
+  // … oder erst das Ergebnis, während er noch spricht.
+  const b = makeSession(toolScript([toolCall("t1", "termin_eintragen", "{}")]));
+  await startToolRound(b);
+  b.stt.speech();
+  b.session.sendFunctionResponse("t1", "termin_eintragen", { status: "eingetragen" });
+  await settle(4);
+  b.stt.turn("");
+  await waitFor(() => b.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(b.llmCalls[1], 2), ["assistant+calls", "tool"]);
+  b.session.close();
+});
+
+test("Werkzeug-Wartezeit: nach den Worten des Anrufers kommt die Warteansage wie sonst, aber nie in seine Worte hinein", async () => {
+  const s = makeSession(
+    [
+      async () => ({ content: "", toolCalls: [toolCall("t1", "crm_lookup", "{}")] }),
+      async () => ({ content: "Gefunden.", toolCalls: [] }),
+    ],
+    "Hallo!",
+    { agent: fillerAgent() },
+  );
+  await driveToolRound(s);
+  assert.equal(s.timers.length, 1, "die Warteansage der Runde ist gestellt");
+  s.stt.speech();
+  assert.equal(s.timers[0]!.cancelled, true, "der Einwurf hebt sie auf");
+
+  s.stt.turn("Ja, gern.");
+  await settle();
+  assert.equal(s.timers.length, 2, "nach seinem Turn-Ende wird sie neu gestellt");
+  assert.equal(s.timers[1]!.ms, 2000, "mit der Wartezeit wie sonst");
+
+  // Spricht er wieder, bevor sie fällig ist, kommt sie nicht.
+  s.stt.speech();
+  fireTimer(s.timers, 1);
+  assert.ok(!s.tts.texts.includes("Einen Moment bitte."), "nicht in seine Worte hinein");
+
+  s.stt.turn("Hallo?");
+  await settle();
+  fireTimer(s.timers);
+  assert.ok(s.tts.texts.includes("Einen Moment bitte."), "die Warteansage kommt, solange das Werkzeug läuft");
+  assert.equal(s.llmCalls.length, 1);
+
+  s.session.sendFunctionResponse("t1", "crm_lookup", { ok: true });
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(s.llmCalls[1], 4), ["assistant+calls", "tool", "user", "user"]);
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: eine unterbrochene Warteansage landet nicht zwischen Aufruf und Ergebnis", async () => {
+  let unplayed = 0;
+  const s = makeSession(
+    [
+      async () => ({ content: "", toolCalls: [toolCall("t1", "crm_lookup", "{}")] }),
+      async () => ({ content: "Gefunden.", toolCalls: [] }),
+    ],
+    "Hallo!",
+    { agent: fillerAgent(), pendingPlayoutMs: () => unplayed },
+  );
+  await driveToolRound(s);
+  fireTimer(s.timers); // Warteansage der Runde, ohne eigene Ankündigung des Modells
+  assert.ok(s.tts.texts.includes("Einen Moment bitte."));
+  s.tts.emitSegment("Einen Moment bitte.");
+  emitMs(s.tts, 400);
+  unplayed = 200; // die Hälfte ist erklungen
+  s.stt.speech();
+  s.stt.turn("Ja?");
+  await settle();
+
+  s.session.sendFunctionResponse("t1", "crm_lookup", { ok: true });
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(s.llmCalls[1], 3), ["assistant+calls", "tool", "user"]);
+  assert.deepEqual(assistantHistory(s.llmCalls[1]!), ["Hallo!", ""], "keine Warteansage im Verlauf");
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: in den Abschied nach end_call hinein geht keine Anfrage hinaus", async () => {
+  const s = makeSession([
+    async (_req, onDelta) => {
+      onDelta("Auf Wiederhören! ");
+      return { content: "Auf Wiederhören! ", toolCalls: [toolCall("e1", "end_call", "{}")] };
+    },
+  ]);
+  await startToolRound(s, "Danke, das war alles.");
+  s.stt.speech();
+  s.stt.turn("Ach, noch eine Frage!");
+  await settle(6);
+  assert.equal(s.llmCalls.length, 1, "end_call bleibt unbeantwortet, aufgelegt wird wie bisher");
+  assert.ok(!s.events.some(([e]) => e === "error"), "kein gescheiterter Turn");
+  s.session.close();
+});
+
+test("Werkzeug-Wartezeit: erfolglose Weiterleitung — Ergebnis vor der Ansage, sonst unverändert", async () => {
+  const s = makeSession([
+    async (_req, onDelta) => {
+      onDelta("Einen Moment, ich verbinde Sie. ");
+      return {
+        content: "Einen Moment, ich verbinde Sie. ",
+        toolCalls: [toolCall("t1", "transfer_call", '{"target":"101"}')],
+      };
+    },
+    async () => ({ content: "Gern, worum geht es?", toolCalls: [] }),
+  ]);
+  await startToolRound(s, "Bitte verbinden Sie mich.");
+  // Reihenfolge wie im callHandler: erst die Ansage, dann das Ergebnis.
+  s.session.injectMessage("Ich konnte leider niemanden erreichen.");
+  s.session.sendFunctionResponse("t1", "transfer_call", { connected: false });
+  await settle(6);
+  assert.equal(s.llmCalls.length, 1, "keine Fortsetzung nach der Ansage");
+
+  s.stt.turn("Dann helfen Sie mir bitte.");
+  await waitFor(() => s.llmCalls.length === 2);
+  assert.deepEqual(tailRoles(s.llmCalls[1], 4), ["assistant+calls", "tool", "assistant", "user"]);
+  assert.equal(s.llmCalls[1]!.messages.at(-2)?.content, "Ich konnte leider niemanden erreichen.");
+  s.session.close();
+});

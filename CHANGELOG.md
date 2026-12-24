@@ -4,6 +4,17 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.3] – 2026-12-24
+
+### Fixed
+
+- **Sprach der Anrufer, während ein Werkzeug lief, lehnten Claude-Modelle den Rest des Gesprächs ab.** Der Einwurf brach die Werkzeugrunde ab, und seine Worte gingen sofort ans Modell, obwohl der Aufruf noch kein Ergebnis hatte. Das Ergebnis kam danach ans Ende des Verlaufs, hinter die Worte des Anrufers, und so blieb es bis zum Auflegen. Claude-Modelle verlangen das Ergebnis direkt nach dem Aufruf und antworteten auf jede weitere Anfrage mit HTTP 400. Andere Modelle antworteten, ohne das Ergebnis zu kennen, und meldeten etwa einen Termin als eingetragen, bevor das Werkzeug geantwortet hatte. Jetzt geht keine Anfrage an das Modell, solange ein Aufruf offen ist, auch keine spekulative. Das Ergebnis steht immer direkt hinter seinem Aufruf, die Worte des Anrufers danach, und der Agent antwortet auf beides in einem Turn, sobald jedes Ergebnis da ist und der Anrufer ausgeredet hat. Länger als die Frist des Werkzeugs dauert das nicht, eine abgelaufene Frist steht als Fehler an der Stelle des Ergebnisses. Dauert es nach seinen Worten noch, kommt die Warteansage wie sonst, aber nie in seine Worte hinein. Betrifft die native Kaskade und `duplex`.
+- **Ein Einwurf ohne Text ließ die Antwort auf ein Werkzeugergebnis ausfallen.** Ergab die Unterbrechung keinen Text (Rauschen, „ähm“), beantwortete niemand das Ergebnis, und der Agent schwieg, bis der Anrufer wieder sprach. Jetzt antwortet er, sobald das Ergebnis da ist.
+- **In den Abschied nach `end_call` hinein ging noch eine Anfrage hinaus.** Sie enthielt den unbeantworteten Aufruf und scheiterte bei Claude-Modellen. Jetzt geht keine mehr hinaus, aufgelegt wird wie bisher.
+- **Eine unterbrochene Warteansage landete im Verlauf, zwischen Aufruf und Ergebnis**, wenn das Modell selbst nichts angekündigt hatte. Sie gehört nicht hinein und bleibt jetzt draußen.
+- Nach einer erfolglosen Weiterleitung steht das Ergebnis jetzt vor der Ansage „niemand erreichbar“ statt dahinter. Der Anrufer hört dasselbe wie bisher.
+- Vergibt ein Anbieter die Kennungen der Aufrufe in jeder Antwort neu (etwa `call_0`), trifft ein Ergebnis den jüngsten Aufruf. Ein Ergebnis, dessen Aufruf schon aus dem Verlauf gekürzt ist, entfällt, statt allein stehen zu bleiben.
+
 ## [0.21.2] – 2026-12-23
 
 ### Added

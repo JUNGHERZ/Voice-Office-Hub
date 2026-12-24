@@ -101,6 +101,8 @@ Header-Werte und die URL dürfen `${ENV:NAME}`-Platzhalter enthalten. Sie werden
 
 Während des Tool-Aufrufs herrscht Stille im Gespräch. **Halte Endpoints < 2 s** (Timeout großzügiger, aber die Ziel-Antwortzeit klein). Bei absehbar langsamen Operationen: sofort antworten (`{"status":"wird_bearbeitet"}`) und das Ergebnis im nächsten Turn nachreichen, oder den Agenten im Prompt anweisen, den Aufruf anzukündigen („Einen Moment, ich schaue nach …" — Ansage läuft, dann erst das Tool aufrufen).
 
+**Spricht der Anrufer in die Wartezeit** *(seit 0.21.3, native Kaskade und `duplex`)*, verstummt die Ansage wie bei jeder Unterbrechung, das Werkzeug läuft aber weiter. Das Modell wird erst gefragt, wenn jedes Ergebnis da ist: Es steht direkt hinter seinem Aufruf, die Worte des Anrufers danach, und der Agent antwortet auf beides in einem Turn. Länger als `timeoutMs` des Werkzeugs dauert das nicht, eine abgelaufene Frist steht als Fehler an der Stelle des Ergebnisses. Spricht der Anrufer noch, wenn das Ergebnis kommt, beginnt die Antwort nach seinem Turn-Ende. Dauert es nach seinen Worten noch, kommt die Warteansage (`fillers`) wie sonst, aber nie in seine Worte hinein. Vorher ging seine Äußerung sofort ans Modell, obwohl der Aufruf noch kein Ergebnis hatte: Claude-Modelle lehnten das ab, samt jeder weiteren Anfrage des Gesprächs, andere Modelle antworteten, ohne das Ergebnis zu kennen.
+
 ## MCP-Server als Tool-Quelle
 
 Statt einzelne Endpoints zu pflegen, kann ein Agent komplette **MCP-Server** einbinden (Transport: **Streamable HTTP**; SDK `@modelcontextprotocol/sdk`, Version gepinnt).

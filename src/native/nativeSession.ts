@@ -8,6 +8,9 @@
  *   Flux-EndOfTurn → LLM-Stream (Requesty) → Sätze sofort in die Aura-TTS (Overlap).
  *   Tool-Calls laufen als functionCallRequest zum callHandler und per
  *   sendFunctionResponse zurück in dieselbe LLM-Runde (Loop bis ohne Tools).
+ *   Spricht der Anrufer, während ein Werkzeug läuft (0.21.3), geht keine Anfrage an das
+ *   Modell, bis jedes Ergebnis da ist: Es steht direkt hinter seinem Aufruf, die Worte des
+ *   Anrufers danach, und der Agent antwortet auf beides in einem Turn.
  *
  * Barge-in (Flux-StartOfTurn während der Agent antwortet):
  *   Schicht 1: tts.clear() — der Server verwirft, Frames sind bis "Cleared" gesperrt.
@@ -302,6 +305,16 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    * (Rauschen), wird die Antwort trotzdem nachgeholt — sonst bliebe die Leitung stumm.
    */
   private answerOwed = false;
+
+  // Werkzeug-Wartezeit (0.21.3).
+  /**
+   * Der Anrufer hat in eine laufende Werkzeugrunde gesprochen. Die Runde ist damit verworfen,
+   * die Antwort auf ihr Ergebnis aber geschuldet: Sie beginnt, sobald jedes Ergebnis hinter
+   * seinem Aufruf steht und der Anrufer ausgeredet hat, auch wenn er nichts Verständliches sagte.
+   */
+  private toolAnswerOwed = false;
+  /** Zwischen Turn-Anfang und Turn-Ende des Anrufers: In seine Worte hinein beginnt keine Antwort. */
+  private callerTurnOpen = false;
 
   // Gesprächsführung (0.13.0) — nur wirksam, wenn ein turnGate injiziert wurde.
   /** Konfidenz des letzten Flux-Update MIT Text; beim EndOfTurn liefert Flux keine. */
@@ -616,17 +629,23 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.stt.sendAudio(chunk);
   }
 
-  sendFunctionResponse(id: string, _name: string, result: unknown): void {
-    // Historie IMMER pflegen (auch nach Barge-in während der Tool-Ausführung) —
-    // fortgesetzt wird die LLM-Runde nur, wenn ihre Generation noch aktuell ist.
-    this.history.addToolResult(id, _name, result);
-    const round = this.toolRound;
-    if (!round || round.gen !== this.generation) return;
-    round.pending.delete(id);
-    if (round.pending.size === 0) {
-      this.toolRound = undefined;
-      round.resolve();
+  sendFunctionResponse(id: string, name: string, result: unknown): void {
+    // Historie IMMER pflegen (auch nach Barge-in während der Tool-Ausführung), und zwar direkt
+    // hinter dem Aufruf (0.21.3). Fortgesetzt wird die LLM-Runde nur, wenn ihre Generation noch
+    // aktuell ist. Sonst beginnt die geschuldete Antwort, sobald sie fällig ist.
+    if (!this.history.addToolResult(id, name, result)) {
+      this.log.warn("Werkzeugergebnis ohne offenen Aufruf verworfen", { name });
     }
+    const round = this.toolRound;
+    if (round && round.gen === this.generation) {
+      round.pending.delete(id);
+      if (round.pending.size === 0) {
+        this.toolRound = undefined;
+        round.resolve();
+      }
+      return;
+    }
+    this.answerToolResultsIfDue();
   }
 
   injectMessage(message: string): void {
@@ -646,6 +665,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.greetingRepeatPending = false;
     // Und eine Antwort, die die Kollisionsbremse zurückhält (0.20.3): Die Ansage ersetzt sie.
     this.dropBrakeAnswer();
+    // Ebenso die Antwort auf ein Werkzeugergebnis (0.21.3): Nach einer erfolglosen Weiterleitung
+    // ersetzt die Ansage sie, ein Modell-Turn danach spräche doppelt.
+    this.toolAnswerOwed = false;
     // Kanned-Ansage (z. B. Transfer-Fehlschlag): laufenden Turn verwerfen, Zeile sprechen.
     // Die danach eintreffende (stale) Tool-Response landet nur in der Historie — keine
     // automatische LLM-Fortsetzung, kein Doppel-Sprechen.
@@ -753,6 +775,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     });
     this.stt.on("speechStarted", () => {
       if (this.closed) return;
+      this.callerTurnOpen = true;
       // Mailbox (0.21.2): Läuft die Nachricht, gibt es kein Barge-in. Eine Mailbox fällt nicht
       // ins Wort, und ein Abbruch ließe nur einen halben Satz auf dem Band.
       if (this.vm?.phase === "delivering") return;
@@ -789,6 +812,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Barge-in-Kette: callHandler flusht die Media-Queue; wir verwerfen LLM/TTS.
       this.emit("userStartedSpeaking");
       this.cancelActiveTurn(unplayed);
+      // Lief ein Werkzeug (0.21.3), ist die Runde verworfen, die Antwort auf ihr Ergebnis aber
+      // geschuldet. Gefragt wird das Modell erst, wenn das Ergebnis da ist.
+      if (this.toolsPending()) this.toolAnswerOwed = true;
       if (greetingCut) this.greetingRepeatPending = true;
       // Die Gegenseite meldet sich (0.20.0): auf ihr Turn-Ende warten, aber nicht endlos. Wird
       // auf eine Mailbox geachtet (0.21.2), ist die Grenze länger; läuft schon das Warten auf
@@ -803,6 +829,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     });
     this.stt.on("turnEnded", (transcript: string) => {
       if (this.closed) return;
+      this.callerTurnOpen = false;
       if (this.vm) {
         this.voicemailTurn(transcript);
         return;
@@ -860,13 +887,20 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         }
         ready = gated;
       }
+      if (this.toolsPending()) {
+        // Ein Werkzeug läuft (0.21.3): Eine Anfrage jetzt enthielte einen Aufruf ohne Ergebnis.
+        // Das lehnen Claude-Modelle ab, samt jeder weiteren Anfrage dieses Gesprächs.
+        if (spec) this.abortSpeculation(spec);
+        this.holdForTools(ready);
+        return;
+      }
       if (this.braking) {
         // Kollisionsbremse (0.20.3): Was die Gegenseite sagte, steht sofort im Verlauf, die
         // Antwort beginnt erst nach einer Zufallspause. Spricht die Gegenseite hinein, hat
         // sie den Vortritt. Eine Spekulation gibt es dabei nicht (eagerTurnEnded).
         if (spec) this.abortSpeculation(spec);
         if (ready) this.recordUserTurn(ready);
-        if (ready || this.answerOwed) this.holdBrakeAnswer();
+        if (ready || this.answerOwed || this.toolAnswerOwed) this.holdBrakeAnswer();
         return;
       }
       if (spec && spec.gen === this.generation && ready && sameUtterance(spec.transcript, ready)) {
@@ -883,13 +917,20 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         return;
       }
       if (spec) this.abortSpeculation(spec); // Final-Transkript weicht ab → sauber neu
-      if (!ready) return; // "ähm"/Leerlauf: kein LLM-Turn
+      if (!ready) {
+        // "ähm"/Leerlauf: kein LLM-Turn, außer ein Werkzeugergebnis wartet auf seine Antwort
+        // (0.21.3). Es kam, während der Anrufer sprach, und sonst bliebe die Leitung stumm.
+        if (this.toolAnswerOwed) this.answerToolResults();
+        return;
+      }
       this.beginUserTurn(ready);
     });
     this.stt.on("eagerTurnEnded", (transcript: string) => {
       // Vor der Begrüßung gibt es nichts zu spekulieren (0.20.0) — auch nicht vor ihrer
       // Wiederholung (0.20.1): Auf das Turn-Ende folgt die Begrüßung, keine Antwort. Ebenso
-      // wenig, solange die Kollisionsbremse greift (0.20.3): Die Antwort wartet ohnehin.
+      // wenig, solange die Kollisionsbremse greift (0.20.3): Die Antwort wartet ohnehin. Und
+      // nicht, solange ein Werkzeug läuft (0.21.3): Bis sein Ergebnis da ist, geht keine Anfrage
+      // hinaus, auch keine spekulative.
       if (
         this.closed ||
         !this.eagerEnabled ||
@@ -897,7 +938,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         this.vm !== undefined ||
         this.vmLate?.overGreeting === true ||
         this.greetingRepeatPending ||
-        this.braking
+        this.braking ||
+        this.toolsPending()
       ) {
         return;
       }
@@ -942,6 +984,10 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Der Anrufer verliert währenddessen nur die eigene Sprache; die Session lebt.
       if (!this.sttReconnected) {
         this.sttReconnected = true;
+        // Ein angefangener Turn endet mit der Verbindung. Wartet eine Werkzeugantwort nur auf
+        // sein Ende (0.21.3), beginnt sie jetzt.
+        this.callerTurnOpen = false;
+        this.answerToolResultsIfDue();
         this.log.warn("STT-Verbindung verloren — versuche einmaligen Reconnect", { code });
         void this.stt.start().catch((err) => {
           if (!this.closed) this.emit("error", `STT-Reconnect fehlgeschlagen: ${String(err)}`);
@@ -1026,8 +1072,49 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   /** Nutzerturn übernehmen und den Assistententurn starten. */
   private beginUserTurn(text: string): void {
+    // Auch die Wartefrist der Gesprächsführung endet hier. Läuft ein Werkzeug, wartet der Turn.
+    if (this.toolsPending()) {
+      this.holdForTools(text);
+      return;
+    }
     this.recordUserTurn(text);
     this.answerOwed = false;
+    void this.runAssistantTurn(this.generation);
+  }
+
+  // ── Werkzeug-Wartezeit (0.21.3) ─────────────────────────────────────────────
+
+  /** Steht im Verlauf ein Aufruf ohne Ergebnis? Dann geht keine Anfrage an das Modell. */
+  private toolsPending(): boolean {
+    return this.history.pendingToolCalls().length > 0;
+  }
+
+  /**
+   * Der Anrufer hat ausgeredet, ein Werkzeug läuft noch. Was er sagte, steht sofort in Verlauf
+   * und Transkript. Gefragt wird das Modell erst, wenn jedes Ergebnis da ist: Es steht dann
+   * direkt hinter seinem Aufruf, die Worte des Anrufers danach. Dauert es, kommt die
+   * Warteansage wie sonst.
+   */
+  private holdForTools(text: string): void {
+    if (text) this.recordUserTurn(text);
+    this.toolAnswerOwed = true;
+    this.armWaitFiller();
+  }
+
+  /** Antwort auf die Werkzeugergebnisse beginnen, wenn sie fällig ist. */
+  private answerToolResultsIfDue(): void {
+    if (!this.toolAnswerOwed || this.closed) return;
+    // Der Anrufer spricht noch (oder die Gesprächsführung hält seinen Turn): Sein Turn-Ende
+    // startet die Antwort, mit seinen Worten.
+    if (this.callerTurnOpen || this.heldText !== undefined) return;
+    if (this.toolsPending()) return;
+    this.answerToolResults();
+  }
+
+  private answerToolResults(): void {
+    this.toolAnswerOwed = false;
+    this.clearFiller();
+    this.dropBrakeAnswer();
     void this.runAssistantTurn(this.generation);
   }
 
@@ -1295,15 +1382,34 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     const extraMs = Math.ceil(((announceText?.length ?? 0) / 14) * 1000);
     const names = calls.map((c) => c.function.name);
     this.cancelFillerTimer = this.deps.setTimer(
-      () => this.fireFiller(gen, round, names, 1),
+      () => this.fireFiller(gen, () => this.toolRound === round, names, 1),
       this.agent.fillers.delayMs + extraMs,
     );
   }
 
-  private fireFiller(gen: number, round: ToolRound, names: string[], repeatsLeft: number): void {
+  /**
+   * Warteansage nach den Worten des Anrufers (0.21.3): Sein Einwurf hat die laufende Runde
+   * samt Warteansage verworfen, das Werkzeug läuft aber weiter. Gewartet wird ab seinem
+   * Turn-Ende, wie sonst ab der Ankündigung, und nie in seine Worte hinein.
+   */
+  private armWaitFiller(): void {
+    this.clearFiller();
+    if (!this.agent.fillers.enabled || this.closed) return;
+    const pending = this.history.pendingToolCalls();
+    if (!pending.length || !this.isFillableRound(pending.map((c) => ({ function: { name: c.name } })))) return;
+    const gen = this.generation;
+    const names = pending.map((c) => c.name);
+    this.toolWaitSpoken = false;
+    this.cancelFillerTimer = this.deps.setTimer(
+      () => this.fireFiller(gen, () => this.toolsPending() && !this.callerTurnOpen, names, 1),
+      this.agent.fillers.delayMs,
+    );
+  }
+
+  private fireFiller(gen: number, waiting: () => boolean, names: string[], repeatsLeft: number): void {
     this.cancelFillerTimer = undefined;
     if (this.closed || gen !== this.generation) return; // Barge-in/close
-    if (this.toolRound !== round) return; // Runde schon aufgelöst — Antwort ist unterwegs
+    if (!waiting()) return; // Ergebnis da (Antwort ist unterwegs) oder der Anrufer spricht
     if (this.toolWaitSpoken) return; // Folgerunde sprach bereits
     const phrase = this.resolveFillerPhrase(names);
     if (!phrase.trim()) return;
@@ -1313,7 +1419,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.speakFiller(phrase, gen);
     if (repeatsLeft > 0) {
       this.cancelFillerTimer = this.deps.setTimer(
-        () => this.fireFiller(gen, round, names, repeatsLeft - 1),
+        () => this.fireFiller(gen, waiting, names, repeatsLeft - 1),
         6000,
       );
     }
@@ -1446,6 +1552,9 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private recordSpokenSoFar(unplayedMs: number): void {
     if (this.closed) return;
+    // Ein Werkzeug läuft (0.21.3): Die Ankündigung steht schon im Aufruf, und eine Warteansage
+    // gehört nicht in den Verlauf. Zwischen Aufruf und Ergebnis darf nichts stehen.
+    if (this.toolsPending()) return;
     // Anbieter mit serverseitigem Truncate melden es selbst (Flux via SpeechInterrupted).
     if (this.tts.reportsSpokenText) return;
     const playedMs = this.clock.emittedMs() - unplayedMs;
@@ -1478,6 +1587,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
   /** Bestätigtes EndOfTurn: Gate öffnen, gepufferte Sätze sprechen, Latenz ab JETZT messen. */
   private confirmSpeculation(spec: Speculation): void {
     spec.open = true;
+    this.toolAnswerOwed = false; // dieser Turn beantwortet auch ein Werkzeugergebnis (0.21.3)
     this.eotAt = Date.now();
     // Token kamen ggf. schon vor dem bestätigten Turn-Ende → ttt nicht negativ ausweisen.
     if (this.firstTokenAt && this.firstTokenAt < this.eotAt) this.firstTokenAt = this.eotAt;
@@ -1495,6 +1605,14 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   private async runAssistantTurn(gen: number, spec?: Speculation): Promise<void> {
     if (gen !== this.generation || this.closed) return;
+    // Nie eine Anfrage mit einem Aufruf ohne Ergebnis (0.21.3), gleich auf welchem Weg der Turn
+    // hierher kam. Die Antwort bleibt geschuldet und beginnt mit dem Ergebnis.
+    if (this.toolsPending()) {
+      if (!spec) this.toolAnswerOwed = true;
+      this.log.warn("Antwort zurückgestellt — ein Werkzeugergebnis fehlt noch");
+      return;
+    }
+    if (!spec) this.toolAnswerOwed = false;
     this.responding = true;
     // Spekulativ: Latenz erst ab dem BESTÄTIGTEN Turn-Ende messen (confirmSpeculation).
     this.eotAt = spec ? 0 : Date.now();

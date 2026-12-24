@@ -167,3 +167,71 @@ test("ConversationHistory: Budget-Trim hält tool_calls-Gruppen zusammen", () =>
     "assistant+tool_calls wurde mitsamt Antworten entfernt",
   );
 });
+
+// ── Werkzeugergebnisse am Aufruf (0.21.3) ────────────────────────────────────
+
+const callOf = (id: string, name: string) => ({ id, type: "function" as const, function: { name, arguments: "{}" } });
+const rolesOf = (h: ConversationHistory) =>
+  h.messages().map((m) => (m.role === "assistant" && m.tool_calls?.length ? "assistant+calls" : m.role));
+
+test("ConversationHistory: ein spätes Ergebnis steht direkt hinter seinem Aufruf, in der Reihenfolge der Aufrufe", () => {
+  const h = new ConversationHistory("SYS");
+  h.addUser("Trag mich ein.");
+  h.addAssistantToolCalls("Einen Moment.", [callOf("t1", "a"), callOf("t2", "b")]);
+  h.addUser("Ja, gern.");
+  assert.deepEqual(h.pendingToolCalls(), [
+    { id: "t1", name: "a" },
+    { id: "t2", name: "b" },
+  ]);
+
+  assert.equal(h.addToolResult("t2", "b", { n: 2 }), true);
+  assert.deepEqual(h.pendingToolCalls(), [{ id: "t1", name: "a" }]);
+  assert.equal(h.addToolResult("t1", "a", { n: 1 }), true);
+  assert.deepEqual(rolesOf(h), ["system", "user", "assistant+calls", "tool", "tool", "user"]);
+  assert.deepEqual(
+    h.messages().slice(3, 5).map((m) => m.tool_call_id),
+    ["t1", "t2"],
+  );
+  assert.deepEqual(h.pendingToolCalls(), []);
+  assert.equal(h.addToolResult("t1", "a", {}), false, "ein zweites Ergebnis entfällt");
+  assert.equal(h.addToolResult("tx", "a", {}), false, "ein Ergebnis ohne Aufruf entfällt");
+  assert.equal(h.messages().filter((m) => m.role === "tool").length, 2);
+});
+
+test("ConversationHistory: eine neu vergebene Kennung trifft den jüngsten Aufruf", () => {
+  const h = new ConversationHistory("SYS");
+  h.addUser("Erste Frage");
+  h.addAssistantToolCalls("", [callOf("call_0", "a")]);
+  h.addToolResult("call_0", "a", { n: 1 });
+  h.addAssistant("Antwort eins.");
+  h.addUser("Zweite Frage");
+  h.addAssistantToolCalls("", [callOf("call_0", "a")]);
+  h.addUser("Hallo?");
+  assert.deepEqual(h.pendingToolCalls(), [{ id: "call_0", name: "a" }]);
+
+  assert.equal(h.addToolResult("call_0", "a", { n: 2 }), true);
+  assert.deepEqual(rolesOf(h), [
+    "system",
+    "user",
+    "assistant+calls",
+    "tool",
+    "assistant",
+    "user",
+    "assistant+calls",
+    "tool",
+    "user",
+  ]);
+  assert.match(String(h.messages()[7]?.content), /"n":2/);
+  assert.deepEqual(h.pendingToolCalls(), []);
+});
+
+test("ConversationHistory: das Ergebnis eines weggekürzten Aufrufs entfällt", () => {
+  const h = new ConversationHistory("SYS", 40);
+  h.addUser("Frage");
+  h.addAssistantToolCalls("", [callOf("t1", "a")]);
+  h.addUser("Eine sehr lange Nachricht, die das ganze Budget sprengt und alles davor verdrängt.");
+  assert.ok(!h.messages().some((m) => m.tool_calls?.length), "der Aufruf ist weggekürzt");
+  assert.deepEqual(h.pendingToolCalls(), []);
+  assert.equal(h.addToolResult("t1", "a", {}), false);
+  assert.ok(!h.messages().some((m) => m.role === "tool"), "kein Ergebnis ohne Aufruf");
+});
