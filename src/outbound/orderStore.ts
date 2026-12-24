@@ -40,6 +40,8 @@ export interface StoredOrder {
   ringSec?: number;
   endedReason?: string;
   cancelRequestedAt?: Date;
+  /** Aufbewahrungsfrist abgelaufen (0.21.6): Ziel und Absender sind dann gelöscht. */
+  contentExpiredAt?: Date;
 }
 
 function toStored(doc: Record<string, any>): StoredOrder {
@@ -48,6 +50,7 @@ function toStored(doc: Record<string, any>): StoredOrder {
     id: String(doc._id),
     status: doc.status,
     agentId: doc.agentId ? String(doc.agentId) : "",
+    // Nach der Aufbewahrungsfrist (0.21.6) fehlen beide, `contentExpiredAt` sagt warum.
     to: doc.targetNumber,
     callerId: doc.callerNumber,
     ...(doc.agentRef ? { agentRef: doc.agentRef } : {}),
@@ -70,6 +73,7 @@ function toStored(doc: Record<string, any>): StoredOrder {
     ...(doc.ringSec !== undefined ? { ringSec: doc.ringSec } : {}),
     ...(doc.endedReason ? { endedReason: doc.endedReason } : {}),
     ...(o.cancelRequestedAt ? { cancelRequestedAt: new Date(o.cancelRequestedAt) } : {}),
+    ...(doc.contentExpiredAt ? { contentExpiredAt: new Date(doc.contentExpiredAt) } : {}),
   };
 }
 

@@ -9,6 +9,7 @@ import {
 } from "./deepgram/endpoints.js";
 import { connectMongo, disconnectMongo } from "./db/mongo.js";
 import { startRecordingRetention } from "./db/recordingRetention.js";
+import { startRequestRetention } from "./db/requestRetention.js";
 import { callRepo } from "./db/callRepo.js";
 import { startAri } from "./ari/ariClient.js";
 import { audioSocketServer } from "./ari/audiosocketServer.js";
@@ -96,6 +97,9 @@ async function main(): Promise<void> {
   // Aufbewahrungsgrenze für Aufnahmen (0.10.0): ein Lauf beim Start, danach stündlich.
   // Ohne RECORDING_TTL_DAYS wird nicht einmal ein Timer gestellt.
   startRecordingRetention();
+  // Aufbewahrungsfrist für Gesprächsinhalte (0.21.6), derselbe Takt. Nach dem Schließen der
+  // verwaisten Anrufe: Deren Abschluss-Ereignisse stehen dann schon in der Zustellung.
+  startRequestRetention();
 
   registerAllTools();
   if (config.audio.transport === "audiosocket") {

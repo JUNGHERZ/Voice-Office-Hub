@@ -26,7 +26,7 @@
 - 👋 **Greeting in the caller's language** — the agent remembers which language a number spoke and greets it that way next time, before a single word is said; phone numbers are stored pseudonymised and expire on their own (opt-in per agent)
 - 🧩 **Tools / function calling** — per-agent HTTP endpoints for your business logic **plus MCP servers** as tool sources, both managed in the admin UI (`${ENV:}` secrets stay server-side); every call carries its context (conversation, agent version, direction, channel, test session), opt-in per MCP server
 - 📡 **Live view & metrics** — running calls with live transcript; per-call time-to-first-answer, barge-ins, and tool stats, plus usage quantities for your own cost accounting (LLM tokens, TTS characters, and for providers that bill by time the audio duration they report)
-- 🗂️ **Transcript & recording** — full text + audio (MongoDB/GridFS) + post-call summary
+- 🗂️ **Transcript & recording** — full text + audio (MongoDB/GridFS) + post-call summary; optional retention periods delete recordings and call contents (transcript, summary, phone numbers, tool data) after a set number of days, while times, duration and usage stay for billing — tool data can get a shorter period of its own
 - ☎️ **Passthrough mode** — pure forwarding + recording + batch transcription
 - 🎯 **Multi-agent / DDI routing** — a dedicated agent per phone number
 - 🕘 **Greeting from a prompt** — for openings that are not constant (time of day, changing details): the agent generates its first sentence per call, in the caller's language, while the phone is still ringing — with the stored greeting as the safety net

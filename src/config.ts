@@ -316,6 +316,18 @@ export interface Config {
    */
   recordingTtlDays: number;
   /**
+   * Aufbewahrungsfrist für Gesprächsinhalte in Tagen (0.21.6, 0/leer = aus, unbefristet).
+   * Danach werden Transkript, Zusammenfassung, Begrüßungstext, Rufnummern, Werkzeugdaten und
+   * eine noch vorhandene Aufnahme gelöscht; Kennungen, Zeiten, Dauer, Endgrund und Verbrauch
+   * bleiben (db/requestRetention.ts).
+   */
+  requestTtlDays: number;
+  /**
+   * Eigene, kürzere Frist nur für Argumente und Ergebnisse der Werkzeugaufrufe (0.21.6,
+   * 0/leer = aus). Wirkt nur, wenn sie kürzer ist als `requestTtlDays` oder diese aus ist.
+   */
+  functionCallTtlDays: number;
+  /**
    * Zeitfenster (ms), in dem ein zweiter eingehender Anruf mit gleicher
    * Anrufer-/Zielnummer als Duplikat verworfen wird. SIP-Trunks (z. B. sipgate)
    * stellen denselben Anruf teils als zwei parallele INVITEs zu — ohne Dedup
@@ -577,6 +589,8 @@ export const config: Config = {
   },
   recordingPath: opt("RECORDING_PATH", "/data/recordings"),
   recordingTtlDays: int("RECORDING_TTL_DAYS", 0),
+  requestTtlDays: int("REQUEST_TTL_DAYS", 0),
+  functionCallTtlDays: int("FUNCTION_CALL_TTL_DAYS", 0),
   callDedupWindowMs: int("CALL_DEDUP_WINDOW_MS", 4000),
   admin: {
     password: opt("ADMIN_PASSWORD"),

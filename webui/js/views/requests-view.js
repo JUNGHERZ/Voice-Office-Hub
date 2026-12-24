@@ -14,6 +14,7 @@ import {
   addDays,
   callDurationSec,
   callerLabel,
+  isExpired,
   isOutbound,
   copyText,
   dayKey,
@@ -342,7 +343,7 @@ function tableRow(host, r) {
       <td><span class="vo-nowrap">${hhmm(d)}</span><span class="vo-cell-sub">${dayLabel(d)}</span></td>
       <td>
         <button class="vo-tbtn" type="button" aria-label="${`Details: ${who}, ${whenLabel(r.startedAt)}`}" onclick="${(h) => open(h, r)}">${who}</button>
-        <span class="vo-cell-sub">${out ? `von ${r.callerNumber || "–"}` : `→ ${r.targetNumber || "–"}`}</span>
+        <span class="vo-cell-sub">${isExpired(r) ? "Frist abgelaufen" : out ? `von ${r.callerNumber || "–"}` : `→ ${r.targetNumber || "–"}`}</span>
       </td>
       <td>${agentName(r)}</td>
       <td class="vo-opt"><span class="glass-badge ${modeCls}">${out ? "Ausgehend" : modeLabel}</span>${r.test && html` <span class="glass-badge glass-badge--warning" title="Testsitzung: zählt in keiner Statistik">Test</span>`}</td>
@@ -445,8 +446,12 @@ function parseArgs(a) {
   }
 }
 
-/** Funktionsaufruf wie im Mockup: Argumente als JSON, darunter „→ Ergebnis". */
-function fnBody(c) {
+/**
+ * Funktionsaufruf wie im Mockup: Argumente als JSON, darunter „→ Ergebnis". Nach der
+ * Aufbewahrungsfrist (0.21.6) stehen nur noch Name und Status da, das sagt der Text.
+ */
+function fnBody(c, expiredAt) {
+  if (expiredAt) return `Argumente und Ergebnis gelöscht am ${whenLong(expiredAt)}, Aufbewahrungsfrist abgelaufen.`;
   const args = parseArgs(c.arguments);
   const argText = args == null ? "{}" : typeof args === "string" ? args : JSON.stringify(args, null, 2);
   let res = c.result == null ? "" : typeof c.result === "string" ? c.result : JSON.stringify(c.result);
@@ -474,13 +479,16 @@ function transcriptLines(r) {
   const unanswered = isOutbound(r) && !r.answeredAt;
   if (turns.length === 0) {
     if (r.status === "abandoned") turns.push(sys("Nicht angenommen – kein Gespräch."));
-    else if (r.mode === "passthrough") {
+    // Aufbewahrungsfrist (0.21.6): Ein Gespräch, das nie stattfand, hatte auch kein Transkript.
+    else if (isExpired(r)) {
+      if (!unanswered) turns.push(sys("Transkript gelöscht – Aufbewahrungsfrist abgelaufen."));
+    } else if (r.mode === "passthrough") {
       if (r.transcriptionStatus === "pending") turns.push(sys("Das Transkript wird erstellt …"));
       else turns.push(sys(`Durchgestellt${transfer.target ? ` an ${transfer.target}` : ""} – kein Transkript (Passthrough).`));
     } else if (r.status !== "in_progress" && !unanswered) turns.push(sys("Kein Transkript vorhanden."));
   }
   if (r.status === "in_progress") turns.push(sys(unanswered ? "Klingelt …" : "Gespräch läuft …"));
-  else if (r.mode !== "passthrough" && transfer.attempted && transfer.connected) turns.push(sys(`Weitergeleitet an ${transfer.target || "–"}.`));
+  else if (r.mode !== "passthrough" && transfer.attempted && transfer.connected) turns.push(sys(transfer.target ? `Weitergeleitet an ${transfer.target}.` : "Weitergeleitet."));
   else if (r.test && Object.hasOwn(TEST_END_NOTES, r.endedReason || "")) turns.push(sys(testEndNote(r)));
   else if (Object.hasOwn(END_NOTES, r.endedReason || "")) turns.push(sys(END_NOTES[r.endedReason]));
   return turns;
@@ -551,6 +559,11 @@ function recordingText(r) {
   }
   const agentRecords = !(r.agentId && r.agentId.recording && r.agentId.recording.enabled === false);
   if (!agentRecords) return "Keine Aufnahme – für diesen Agenten aus.";
+  if (isExpired(r)) {
+    // Aufbewahrungsfrist (0.21.6): Der Hinweis nur, wo es eine Aufnahme gegeben haben kann.
+    const neverRecorded = r.status === "abandoned" || (isOutbound(r) && (!r.answeredAt || (r.outbound && r.outbound.recording === false)));
+    return neverRecorded ? "Keine Aufnahme vorhanden." : "Keine Aufnahme – Aufbewahrungsfrist abgelaufen.";
+  }
   if (r.status === "in_progress") return "Die Aufnahme steht nach dem Gespräch bereit.";
   return "Keine Aufnahme vorhanden.";
 }
@@ -604,6 +617,9 @@ function sheet(host) {
   const agentId = r.agentId && r.agentId._id;
   const hasRec = !!(r.recording && r.recording.gridFsId);
   const summary = r.summary || {};
+  // Aufbewahrungsfrist (0.21.6): Inhalte gelöscht, Werkzeugdaten auch mit eigener, kürzerer Frist.
+  const expired = isExpired(r);
+  const fnExpiredAt = r.functionCallsExpiredAt || r.contentExpiredAt;
   const copyAll = () =>
     copyText(lines.map((l) => `${l.who}: ${l.text}`).join("\n"), "Transkript kopiert");
 
@@ -614,12 +630,13 @@ function sheet(host) {
         <div class="glass-sheet__head">
           <div class="glass-sheet__heading">
             <span class="glass-sheet__eyebrow">Anruf · ${whenLong(r.startedAt)}</span>
-            <h2 class="glass-sheet__title" id="sh-title">${callerLabel(r)} → ${r.targetNumber || "–"}</h2>
+            <h2 class="glass-sheet__title" id="sh-title">${expired && !r.callerNumber && !r.targetNumber ? "Rufnummern gelöscht" : `${callerLabel(r)} → ${r.targetNumber || "–"}`}</h2>
             <div class="glass-sheet__subtitle">
               <span class="glass-badge ${stCls}">${stLabel}</span>
               <span class="glass-badge ${modeCls}">${modeLabel}</span>
               ${isOutbound(r) && html`<span class="glass-badge glass-badge--primary">Ausgehend</span>`}
               ${r.test && html`<span class="glass-badge glass-badge--warning" title="Testsitzung: zählt in keiner Statistik und wirkt nicht auf den Agenten zurück">Test</span>`}
+              ${expired && html`<span class="glass-badge glass-badge--warning" title="${`Aufbewahrungsfrist abgelaufen, Inhalte gelöscht am ${whenLong(r.contentExpiredAt)}`}">Frist abgelaufen</span>`}
               ${r.language &&
               html`<span class="glass-badge" title="${m.languageSource === "scorer" ? "Geschätzt aus dem Anrufertext" : "Im Gespräch erkannt"}">${m.languageSource === "scorer" ? "≈ " : ""}${langLabel(r.language)}</span>`}
               <span class="glass-badge">${live ? liveSince(r, now) : sec ? fmtDuration(sec) : "0:00"}</span>
@@ -630,6 +647,8 @@ function sheet(host) {
         <div class="glass-sheet__body">
           <div class="vo-sheet-body">
             <p class="vo-small vo-muted">${agentName(r) === "–" ? "Ohne Agent" : agentName(r)}${live ? ` · läuft seit ${liveSince(r, now)}` : ""}</p>
+            ${expired &&
+            html`<p class="vo-small">Die Aufbewahrungsfrist ist abgelaufen. Transkript, Zusammenfassung, Rufnummern, Werkzeugdaten und Aufnahme wurden, soweit vorhanden, am ${whenLong(r.contentExpiredAt)} gelöscht. Zeiten, Dauer, Endgrund und Verbrauch bleiben erhalten.</p>`}
             <div class="vo-row">
               ${metricBadges(r).map((b) => html`<span class="glass-badge ${b.cls || ""}" title="${b.title || ""}">${b.t}</span>`)}
               ${transfer.attempted &&
@@ -644,7 +663,7 @@ function sheet(host) {
               <h3 class="vo-h3">Zusammenfassung</h3>
               ${summary.text
                 ? html`<p class="vo-small">${summary.text}</p>`
-                : html`<p class="vo-small vo-muted">${summary.status === "pending" ? "Wird erstellt …" : "Zusammenfassung fehlgeschlagen."}</p>`}
+                : html`<p class="vo-small vo-muted">${expired ? "Gelöscht – Aufbewahrungsfrist abgelaufen." : summary.status === "pending" ? "Wird erstellt …" : "Zusammenfassung fehlgeschlagen."}</p>`}
             </section>`}
             <section>
               <h3 class="vo-h3">Transkript</h3>
@@ -661,7 +680,7 @@ function sheet(host) {
             html`<section class="vo-stack">
               <h3 class="vo-h3">Funktionsaufrufe</h3>
               ${fns.map((c) => {
-                const body = fnBody(c);
+                const body = fnBody(c, fnExpiredAt);
                 return html`<figure class="glass-code glass-code--wrap">
                   <figcaption class="glass-code__caption">${c.name}${c.status === "error" ? " · Fehler" : ""}</figcaption>
                   <button class="glass-code__copy" type="button" aria-label="${`Kopieren: ${c.name}`}" onclick="${() => copyText(body, `${c.name} kopiert`)}">${icon(ICON.copy)}</button>
@@ -683,7 +702,7 @@ function sheet(host) {
         </div>
         <div class="glass-sheet__actions">
           <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--auto" type="button" disabled="${!agentId}" onclick="${(h) => agentId && navigate(h, "agent", agentId)}">Zum Agenten</button>
-          <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${copyAll}">Transkript kopieren</button>
+          <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" disabled="${expired}" onclick="${copyAll}">Transkript kopieren</button>
         </div>
       </div>
     </section>

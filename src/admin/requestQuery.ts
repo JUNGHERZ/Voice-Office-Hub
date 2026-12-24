@@ -165,6 +165,8 @@ export function listProjection(withLast = false): Record<string, unknown> {
     forwardedTo: 1,
     endedReason: 1,
     test: 1,
+    // Aufbewahrungsfrist (0.21.6): Die Liste sagt „Nummer gelöscht" statt „unbekannt".
+    contentExpiredAt: 1,
     "metrics.timeToFirstAudioMs": 1,
     "metrics.turnLatencyMs": 1,
     ...(withLast ? { lastTurn: { $arrayElemAt: ["$transcript", -1] } } : {}),

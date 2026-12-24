@@ -321,8 +321,17 @@ export function modeOf(mode) {
 
 /** Anrufer für die Anzeige: Web-Widget-Kennungen als „Web". */
 export function callerLabel(r) {
+  if (isExpired(r) && !r.callerNumber) return "Nummer gelöscht";
   const raw = (r && r.callerNumber) || "unbekannt";
   return /^web-/.test(raw) ? "Web" : raw;
+}
+
+/**
+ * Aufbewahrungsfrist abgelaufen (0.21.6)? Dann sind Transkript, Zusammenfassung, Rufnummern,
+ * Werkzeugdaten und Aufnahme gelöscht — die Ansichten sagen das, statt leere Felder zu zeigen.
+ */
+export function isExpired(r) {
+  return !!(r && r.contentExpiredAt);
 }
 
 /** Ausgehender Anruf (0.20.0)? Ältere Anrufe kennen das Feld nicht — sie sind eingehend. */
@@ -335,7 +344,7 @@ export function isOutbound(r) {
  * Pfeil (0.20.0). Wer anruft, steht ausgehend in `callerNumber` — das ist die eigene Nummer.
  */
 export function partyLabel(r) {
-  if (isOutbound(r)) return `↗ ${r.remoteNumber || r.targetNumber || "unbekannt"}`;
+  if (isOutbound(r)) return `↗ ${r.remoteNumber || r.targetNumber || (isExpired(r) ? "Nummer gelöscht" : "unbekannt")}`;
   return callerLabel(r);
 }
 

@@ -103,6 +103,58 @@ test("Warteschlangen-Limit verwirft statt zu stauen", async () => {
   respond = () => ({ status: 200 });
 });
 
+// 7 ─ Offene Zustellungen je Gespräch (0.21.6): Die Aufbewahrungsfrist wartet auf sie.
+test("Offene Zustellung je Gespräch: vom Einreihen über die Wiederholung bis zur Zustellung", async () => {
+  const n = notifier({ backoffMs: () => 150 });
+  respond = (i) => ({ status: i === 1 ? 500 : 200 });
+  n.emit("call.ended", { seq: 1, call: { id: "65c000000000000000000001" } });
+  assert.deepEqual(n.pendingCallIds(), ["65c000000000000000000001"], "eingereiht");
+  while (seen.length < 1) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(n.pendingCallIds(), ["65c000000000000000000001"], "wartet auf die Wiederholung");
+  await n.flush(2000);
+  assert.equal(seen.length, 2);
+  assert.deepEqual(n.pendingCallIds(), [], "zugestellt");
+  respond = () => ({ status: 200 });
+});
+
+test("Offene Zustellung endet auch mit Ablehnung, Aufgeben und Verwerfen", async () => {
+  const rejected = notifier();
+  respond = () => ({ status: 400 });
+  rejected.emit("call.ended", { seq: 1, call: { id: "abgelehnt" } });
+  await rejected.flush(1000);
+  assert.deepEqual(rejected.pendingCallIds(), []);
+
+  const givenUp = notifier({ maxRetries: 1 });
+  respond = () => ({ status: 503 });
+  givenUp.emit("call.ended", { seq: 1, call: { id: "aufgegeben" } });
+  await givenUp.flush(1000);
+  assert.equal(seen.length, 2, "erster Versuch und eine Wiederholung");
+  assert.deepEqual(givenUp.pendingCallIds(), []);
+
+  // 4 Arbeiter hängen, eines wartet: Das fünfte Ereignis wird vom sechsten verdrängt.
+  const dropped = notifier({ queueLimit: 1, maxRetries: 0, timeoutMs: 60 });
+  respond = () => "hang";
+  for (let i = 0; i < 6; i++) dropped.emit("call.ended", { seq: 1, call: { id: `c-${i}` } });
+  assert.deepEqual(dropped.pendingCallIds().sort(), ["c-0", "c-1", "c-2", "c-3", "c-5"]);
+  await dropped.flush(2000);
+  assert.deepEqual(dropped.pendingCallIds(), [], "nach dem letzten Versuch frei");
+  respond = () => ({ status: 200 });
+});
+
+test("Zwei Ereignisse eines Gesprächs: offen, bis beide durch sind", async () => {
+  const n = notifier();
+  respond = (i) => (i === 1 ? { status: 200 } : "hang");
+  n.emit("call.answered", { seq: 1, call: { id: "zwei" } });
+  n.emit("call.ended", { seq: 2, call: { id: "zwei" } });
+  while (seen.length < 2) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(n.pendingCallIds(), ["zwei"], "eines ist zugestellt, das andere hängt noch");
+  respond = () => ({ status: 200 }); // die Wiederholung nach dem Timeout kommt durch
+  await n.flush(2000);
+  assert.deepEqual(n.pendingCallIds(), []);
+});
+
 // ── Repo-Dekorator ────────────────────────────────────────────────────────────
 
 interface Recorded {
@@ -118,6 +170,7 @@ function fakeSink(): { sink: Notifier; events: Recorded[] } {
       emit: (event, payload) => events.push({ event, payload }),
       flush: async () => {},
       pending: () => 0,
+      pendingCallIds: () => [],
     },
   };
 }

@@ -78,7 +78,9 @@ Die gesamte Komponente wird über **ENV-Variablen** gesteuert (siehe [.env.examp
 | `PASSTHROUGH_TARGET` | — | Standard-Durchwahl für `transfer_call` (ohne `target`) bzw. Passthrough-Ziel. |
 | `TRANSFER_TIMEOUT` | `30` | Sekunden bis zur Auto-Rückkehr bei Weiterleitung. |
 | `CALL_DEDUP_WINDOW_MS` | `4000` | Zeitfenster gegen Doppel-INVITEs mancher Trunks (z. B. sipgate stellt einen Anruf als zwei parallele Dialoge zu). Zweiter Anruf gleicher Anrufer→Ziel-Kombination innerhalb des Fensters wird verworfen. `0` = aus. |
-| `RECORDING_TTL_DAYS` *(0.10.0)* | `0` | Aufbewahrungs- **und Abholfrist** für Aufnahmen in Tagen; `0` = aus (unbefristet, Verhalten bis 0.9.x). Siehe [Aufbewahrung von Aufnahmen](#aufbewahrung-von-aufnahmen). |
+| `RECORDING_TTL_DAYS` *(0.10.0)* | `0` | Aufbewahrungs- **und Abholfrist** für Aufnahmen in Tagen; `0` = aus (unbefristet, Verhalten bis 0.9.x). Siehe [Aufbewahrung von Aufnahmen](#aufbewahrung-von-aufnahmen-0100). |
+| `REQUEST_TTL_DAYS` *(0.21.6)* | `0` | Aufbewahrungsfrist für Gesprächsinhalte in Tagen; `0` = aus (unbefristet, Verhalten bis 0.21.5). Danach gehen Transkript, Zusammenfassung, Begrüßungstext, Rufnummern, Werkzeugdaten und eine noch vorhandene Aufnahme; Kennungen, Zeiten, Dauer, Endgrund und Verbrauch bleiben. Siehe [Aufbewahrung von Gesprächsinhalten](#aufbewahrung-von-gesprächsinhalten-0216). |
+| `FUNCTION_CALL_TTL_DAYS` *(0.21.6)* | `0` | Eigene, kürzere Frist nur für Argumente und Ergebnisse der Werkzeugaufrufe; `0` = aus. Wirkt nur, wenn sie kürzer ist als `REQUEST_TTL_DAYS` oder diese aus ist. |
 | `RECORDING_PATH` | `/data/recordings` | (Reserviert) Staging-Pfad; ARI schreibt Aufnahmen aktuell nach `/var/spool/asterisk/recording`. |
 | `SUMMARY_ENABLED` | `false` | Post-Call-Summary aktiv. |
 | `SUMMARY_MODEL` *(Default geändert 0.10.0)* | `bedrock/claude-haiku-4-5@eu-central-1` | Eigenes Summary-Modell (Requesty), unabhängig vom Konversations-LLM. Regionsgebundener Default aus demselben Grund wie bei `LOCALIZE_MODEL`: Die Zusammenfassung sieht das **ganze Transkript**. Kommagetrennte [Modellkette](#modellkette-ausweichstufen-bei-anbieterausfall) erlaubt (0.18.0) — hier ohne jeden Latenznachteil, der Aufruf läuft nach dem Gespräch. |
@@ -241,13 +243,40 @@ Modell: `LOCALIZE_MODEL` (günstiger One-Shot, `temperature 0`). Siehe dort zur 
 
 ### Aufbewahrung von Aufnahmen (0.10.0)
 
-`RECORDING_TTL_DAYS` (Default `0` = aus) lässt Aufnahmen nach der Frist verfallen — **samt GridFS-Chunks**. Ein Aufräumjob läuft beim Start und danach stündlich; er schneidet über das Upload-Datum, räumt damit zugleich Waisen ab und leert anschließend den `recording`-Block am Gespräch. **Transkript und Gesprächsdatensatz bleiben vollständig erhalten**, nur `GET /api/requests/:id/recording` liefert danach 404.
+`RECORDING_TTL_DAYS` (Default `0` = aus) lässt Aufnahmen nach der Frist verfallen — **samt GridFS-Chunks**. Ein Aufräumjob läuft beim Start und danach stündlich; er schneidet über das Upload-Datum, räumt damit zugleich Waisen ab und leert anschließend den `recording`-Block am Gespräch. **Transkript und Gesprächsdatensatz bleiben erhalten** (eine Frist dafür setzt `REQUEST_TTL_DAYS`, siehe [unten](#aufbewahrung-von-gesprächsinhalten-0216)), nur `GET /api/requests/:id/recording` liefert danach 404.
 
 Bewusst **kein** TTL-Index: Ein Mongo-TTL-Index löscht nur Dokumente der indizierten Collection — auf `recordings.files` angewandt bliebe für jede Aufnahme der Chunk-Eintrag liegen, also praktisch das gesamte Datenvolumen.
 
 > **Die Frist ist zugleich eine Abholfrist.** Ein Empfänger holt die Aufnahme typischerweise sofort nach `call.ended` — dieser erste Versuch kann aber scheitern (Netz, falscher Auth-Header, Fehlkonfiguration), und der nächste kommt oft erst, wenn jemand das Gespräch anhören will. Eine sehr kurze Frist verliert deshalb nicht nur alte Aufnahmen, sondern auch die, deren erster Abholversuch fehlschlug — und zwar ohne Fehlermeldung, weil danach nur noch ein 404 zurückkommt.
 
-Einen Löschendpunkt für Gespräche gibt es bewusst **nicht**: Mit einem globalen API-Key ohne Rollenmodell wäre das eine Angriffsfläche ohne Anwendungsfall.
+Einen Löschendpunkt für Gespräche gibt es bewusst **nicht**: Mit einem globalen API-Key ohne Rollenmodell wäre das eine Angriffsfläche ohne Anwendungsfall. Für eine befristete Aufbewahrung gibt es seit 0.21.6 `REQUEST_TTL_DAYS`.
+
+### Aufbewahrung von Gesprächsinhalten (0.21.6)
+
+`REQUEST_TTL_DAYS` (Default `0` = aus) befristet den Datensatz des Gesprächs, so wie `RECORDING_TTL_DAYS` die Aufnahmen. Gedacht für Installationen, bei denen ein anderes System die Gespräche per Ereignis abholt und dort nach eigener Frist löscht: Ohne Frist bliebe die Kopie hier unbefristet liegen.
+
+Nach Ablauf wird das Gespräch **geleert, nicht gelöscht**:
+
+| Geht | Bleibt |
+|---|---|
+| Transkript (leere Liste), Zusammenfassung (`summary.text`), Begrüßungstext (`greetingText`) | Kennungen: `_id`, `agentId`, `agentRef`, `externalRef`, `outbound.idempotencyKey`, `dgRequestId` |
+| Rufnummern: `callerNumber`, `targetNumber`, `remoteNumber`, `forwardedTo`, `transfer.target` | Zeiten, `durationSec`, `ringSec`, `status`, `endedReason`, `direction`, `mode`, `language`, `test` |
+| Argumente und Ergebnisse der Werkzeugaufrufe (`functionCalls[].arguments`, `functionCalls[].result`) | je Werkzeugaufruf Name, Status und Zeiten, der Verbrauch in `metrics` |
+| eine noch vorhandene Aufnahme samt GridFS-Chunks, Overlay und Mailbox-Nachricht eines Auftrags | Modell und Status der Zusammenfassung, `transfer.attempted` und `transfer.connected`, `fieldErrors` |
+
+So stimmen Abrechnung und Auswertung weiter. `contentExpiredAt` sagt, seit wann der Inhalt gelöscht ist. `GET /api/requests/:id` liefert den Rest wie gewohnt, `GET /api/calls/:id` ohne `to` und `callerId`, dafür mit `contentExpiredAt`. Ein neuer Auftrag mit dem `idempotencyKey` eines geleerten Auftrags bekommt weiter `409 idempotency_conflict`: Das Ziel ist nicht mehr vergleichbar, ein zweiter Anruf unter dem Schlüssel bleibt ausgeschlossen. Die Verwaltung zeigt bei einem geleerten Gespräch „Frist abgelaufen“ und „Nummer gelöscht“ statt leerer Felder.
+
+**Werkzeugdaten kürzer:** `FUNCTION_CALL_TTL_DAYS` löscht nur Argumente und Ergebnisse der Werkzeugaufrufe früher, etwa wenn dort Angaben aus fremden Programmen stehen, das Transkript aber länger gebraucht wird. Gesetzt wird dann `functionCallsExpiredAt`, auch beim Leeren des ganzen Inhalts, wenn es Werkzeugaufrufe gab. Die eigene Frist wirkt nur, wenn sie kürzer ist als `REQUEST_TTL_DAYS` oder diese aus ist; sonst gehen die Werkzeugdaten mit dem Inhalt, und die Engine sagt das beim Start im Log.
+
+**Was wartet:**
+
+- Bezugszeit ist das Ende des Gesprächs (`endedAt`), ohne Ende die Anlage des Dokuments, etwa bei einem Gespräch, das ein Neustart abgebrochen hat.
+- Geleert werden nur beendete Gespräche (`completed`, `failed`, `abandoned`). Ein laufendes Gespräch und ein geplanter Auftrag (`queued`, `preparing`) bleiben unberührt.
+- Ein Gespräch, dessen Ereignis noch zugestellt wird (Warteschlange, laufender Versuch, Wartezeit bis zur Wiederholung), wartet bis danach, denn der Empfänger liest nach `call.ended` oft noch nach. Die Warteschlange liegt im Speicher ([Ereignis-Zustellung](#ereignis-zustellung)): Gibt die Zustellung auf oder startet die Anlage neu, wartet nichts mehr.
+- Testsitzungen zählen mit.
+- Lässt sich die Aufnahme nicht löschen, bleibt das ganze Gespräch bis zum nächsten Lauf stehen. Ein geleertes Gespräch neben einer Aufnahme gibt es nicht.
+
+Der Lauf ist derselbe Takt wie bei den Aufnahmen: beim Start und danach stündlich, im Engine-Prozess, höchstens 2000 Gespräche je Lauf und Art. Ein Rückstand, etwa beim ersten Einschalten, folgt in den nächsten Stunden. Zwei Indexe auf `requests` halten ihn schnell, sie entstehen beim ersten Start mit 0.21.6. Ein schon zugestelltes Ereignis ändert die Frist nicht: Es ist eine Momentaufnahme beim Auflegen, und für seine Kopie ist der Empfänger zuständig. Anrufer-Profile (nur ein HMAC der Nummer und die Sprache) haben ihre eigene Frist, `CALLER_PROFILE_TTL_DAYS`.
 
 ### Unbekannte Rufnummer (kein Agent)
 
@@ -398,7 +427,7 @@ Mit 0.21.2 kam `endedReason: "voicemail"` dazu: Ein ausgehender Auftrag mit `voi
 - Wiederholung bei Timeout, 5xx und 429 mit exponentiellem Backoff bis `WEBHOOK_MAX_RETRIES`; `X-VOH-Delivery` bleibt dabei konstant. Bei 4xx außer 429 wird **nicht** wiederholt — das ist ein Vertragsfehler und wird einmal als `error` protokolliert.
 - Die Warteschlange liegt **im Speicher** und ist auf `WEBHOOK_QUEUE_LIMIT` begrenzt; darüber wird das älteste Ereignis verworfen und laut protokolliert. Ein Redeploy mitten in einem Backoff verliert offene Zustellungen (beim Shutdown werden sie bis zu 5 s ausgeliefert). Wer Lückenlosigkeit braucht, gleicht periodisch gegen `/api/requests` ab.
 
-**Datenschutz:** Die Ereignisse enthalten Rufnummern und das vollständige Transkript. Der Empfänger ist damit Teil der Verarbeitung — Endpunkt und Aufbewahrung entsprechend wählen.
+**Datenschutz:** Die Ereignisse enthalten Rufnummern und das vollständige Transkript. Der Empfänger ist damit Teil der Verarbeitung — Endpunkt und Aufbewahrung entsprechend wählen. Die Kopie in der Anlage befristet `REQUEST_TTL_DAYS` ([Aufbewahrung von Gesprächsinhalten](#aufbewahrung-von-gesprächsinhalten-0216)).
 
 ## SIP-Trunk (Appliance)
 

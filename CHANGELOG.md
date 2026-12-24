@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.6] – 2026-12-24
+
+### Added
+
+- **Aufbewahrungsfrist für Gesprächsinhalte: `REQUEST_TTL_DAYS`.** Für Aufnahmen gab es seit 0.10.0 eine Frist, der Datensatz des Gesprächs blieb unbefristet. Holt ein anderes System die Gespräche per Ereignis ab und löscht sie dort nach eigener Frist, blieb die Kopie hier trotzdem liegen. Jetzt leert ein stündlicher Lauf jedes Gespräch, dessen Ende länger als die Frist zurückliegt: Transkript, Zusammenfassung, Begrüßungstext, Rufnummern, Argumente und Ergebnisse der Werkzeugaufrufe und eine noch vorhandene Aufnahme gehen. Kennungen, Zeiten, Dauer, Endgrund, Verbrauch und je Werkzeugaufruf Name, Status und Zeiten bleiben, so stimmen Abrechnung und Auswertung weiter. `contentExpiredAt` sagt, seit wann. Geleert werden nur beendete Gespräche: Ein laufendes Gespräch und ein geplanter Auftrag bleiben unberührt, und ein Gespräch, dessen Ereignis noch zugestellt wird, wartet bis danach. Testsitzungen zählen mit. `GET /api/requests/:id` liefert den Rest wie bisher, `GET /api/calls/:id` ohne Ziel und Absender, dafür mit `contentExpiredAt`. Ein Auftrag mit dem Schlüssel eines geleerten Auftrags bekommt weiter `409`, nie einen zweiten Anruf. Die Verwaltung zeigt bei einem geleerten Gespräch „Frist abgelaufen“ und „Nummer gelöscht“ statt leerer Felder. Beim ersten Start legt die Engine zwei Indexe auf `requests` an. Standard `0` = aus, dann ändert sich nichts.
+- **Kürzere Frist nur für Werkzeugdaten: `FUNCTION_CALL_TTL_DAYS`.** Sie löscht Argumente und Ergebnisse der Werkzeugaufrufe früher als den Rest, etwa wenn dort Angaben aus fremden Programmen stehen und das Transkript länger gebraucht wird; gesetzt wird dann `functionCallsExpiredAt`. Sie wirkt nur, wenn sie kürzer ist als `REQUEST_TTL_DAYS` oder diese aus ist.
+
 ## [0.21.5] – 2026-12-24
 
 ### Fixed

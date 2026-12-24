@@ -85,6 +85,7 @@ export function publicOrder(o: StoredOrder): Record<string, unknown> {
     ...(o.ringSec !== undefined ? { ringSec: o.ringSec } : {}),
     ...(o.endedReason ? { endedReason: o.endedReason } : {}),
     ...(o.cancelRequestedAt ? { cancelRequestedAt: o.cancelRequestedAt.toISOString() } : {}),
+    ...(o.contentExpiredAt ? { contentExpiredAt: o.contentExpiredAt.toISOString() } : {}),
   };
 }
 
@@ -99,6 +100,18 @@ const DISABLED: ServiceResult = {
  * zweiter Anruf unter demselben Schlüssel wäre genau der Doppelstart, den er verhindern soll.
  */
 function replay(existing: StoredOrder, body: Record<string, unknown>): ServiceResult {
+  // Nach der Aufbewahrungsfrist (0.21.6) ist das Ziel gelöscht und nicht mehr vergleichbar.
+  // Der Schlüssel bleibt vergeben: Ein zweiter Anruf darunter wäre wieder der Doppelstart.
+  if (existing.contentExpiredAt) {
+    return {
+      status: 409,
+      body: {
+        error: "idempotency_conflict",
+        message: "Der idempotencyKey gehört zu einem Auftrag, dessen Aufbewahrungsfrist abgelaufen ist; das Ziel ist gelöscht und nicht mehr vergleichbar.",
+        id: existing.id,
+      },
+    };
+  }
   if (existing.agentId === body.agentId && existing.to === body.to) {
     return { status: 200, body: { id: existing.id, status: existing.status } };
   }

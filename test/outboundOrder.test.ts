@@ -443,6 +443,35 @@ test("API: lesen und abbrechen", async () => {
   assert.equal(ok.body.cancelRequested, true);
 });
 
+test("API: nach der Aufbewahrungsfrist — Sicht ohne Nummern mit contentExpiredAt, Schlüssel bleibt vergeben (0.21.6)", async () => {
+  const expiredAt = new Date("2027-12-24T03:00:00Z");
+  const order = stored({
+    idempotencyKey: "k-alt",
+    status: "completed",
+    endedReason: "callee",
+    durationSec: 42,
+    to: undefined as unknown as string,
+    callerId: undefined as unknown as string,
+    contentExpiredAt: expiredAt,
+  });
+  const { s, inserted } = service({
+    findOrder: async (id) => (id === order.id ? order : null),
+    findOrderByKey: async (k) => (k === "k-alt" ? order : null),
+  });
+  const got = await getCallOrder(order.id, s);
+  assert.equal(got.status, 200);
+  assert.equal(got.body.contentExpiredAt, expiredAt.toISOString());
+  assert.equal(got.body.durationSec, 42, "Dauer bleibt");
+  assert.equal(JSON.parse(JSON.stringify(got.body)).to, undefined, "kein Ziel mehr");
+
+  // Gleicher Schlüssel, gleiches Ziel: nicht mehr vergleichbar, aber auch kein zweiter Anruf.
+  const replay = await createCallOrder({ agentId: AGENT_ID, to: "+4915112345678", idempotencyKey: "k-alt" }, s);
+  assert.equal(replay.status, 409);
+  assert.equal(replay.body.error, "idempotency_conflict");
+  assert.match(String(replay.body.message), /Aufbewahrungsfrist/);
+  assert.equal(inserted.length, 0);
+});
+
 // ── Nachfragen ohne Nebenwirkung (0.21.1) ─────────────────────────────────────────────
 
 test("API: Auftrag über den idempotencyKey finden — gefunden, 404 oder 400, nie angelegt", async () => {

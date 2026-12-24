@@ -237,6 +237,13 @@ const RequestSchema = new Schema(
     functionCalls: { type: [FunctionCallSchema], default: [] },
     transfer: { type: TransferSchema },
     metrics: { type: MetricsSchema },
+    /**
+     * Aufbewahrungsfrist (0.21.6, db/requestRetention.ts): seit wann Transkript, Zusammenfassung,
+     * Begrüßungstext, Rufnummern, Werkzeugdaten und Aufnahme gelöscht sind.
+     */
+    contentExpiredAt: { type: Date },
+    /** Seit wann Argumente und Ergebnisse der Werkzeugaufrufe gelöscht sind (eigene oder volle Frist). */
+    functionCallsExpiredAt: { type: Date },
   },
   { timestamps: true, collection: "requests" },
 );
@@ -255,6 +262,15 @@ RequestSchema.index({ status: 1, createdAt: 1 }, { partialFilterExpression: { di
 RequestSchema.index(
   { "outbound.idempotencyKey": 1 },
   { unique: true, partialFilterExpression: { "outbound.idempotencyKey": { $type: "string" } } },
+);
+
+// Aufbewahrungsfrist (0.21.6): Der stündliche Lauf liest nur Gespräche, die noch nicht geleert
+// sind — geleerte fallen mit dem Zeitstempel aus dem gelesenen Bereich, der Lauf wird nicht
+// mit dem Bestand langsamer. Der zweite Index enthält nur Gespräche mit Werkzeugaufrufen.
+RequestSchema.index({ contentExpiredAt: 1, createdAt: 1 });
+RequestSchema.index(
+  { functionCallsExpiredAt: 1, createdAt: 1 },
+  { partialFilterExpression: { "functionCalls.name": { $exists: true } } },
 );
 
 export type RequestDoc = InferSchemaType<typeof RequestSchema>;

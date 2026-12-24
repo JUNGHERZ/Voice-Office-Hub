@@ -45,6 +45,12 @@ export interface Notifier {
   flush(deadlineMs?: number): Promise<void>;
   /** Offene Zustellungen (Warteschlange + laufende Versuche). */
   pending(): number;
+  /**
+   * Gespräche mit offener Zustellung (0.21.6): Ereignis in der Warteschlange, in Zustellung oder
+   * in der Wartezeit bis zur Wiederholung. Die Aufbewahrungsfrist leert ein Gespräch erst danach,
+   * denn der Empfänger liest nach `call.ended` oft noch nach.
+   */
+  pendingCallIds(): string[];
 }
 
 interface Job {
@@ -71,19 +77,38 @@ export function createNotifier(opts: NotifierOptions = {}): Notifier {
   const queue: Job[] = [];
   const timers = new Set<NodeJS.Timeout>();
   let active = 0;
+  /** Offene Zustellungen je Gespräch, vom Einreihen bis zum letzten Versuch. */
+  const openByCall = new Map<string, number>();
 
   const pending = () => queue.length + active + timers.size;
+
+  function hold(job: Job): void {
+    if (job.callId === undefined || job.callId === null) return;
+    const id = String(job.callId);
+    openByCall.set(id, (openByCall.get(id) ?? 0) + 1);
+  }
+
+  /** Zustellung abgeschlossen: zugestellt, abgelehnt, aufgegeben oder verworfen. */
+  function settle(job: Job): void {
+    if (job.callId === undefined || job.callId === null) return;
+    const id = String(job.callId);
+    const left = (openByCall.get(id) ?? 1) - 1;
+    if (left > 0) openByCall.set(id, left);
+    else openByCall.delete(id);
+  }
 
   function enqueue(job: Job): void {
     if (queue.length >= queueLimit) {
       // Ältestes verwerfen: das jüngste Ereignis ist das aussagekräftigere (z. B. call.ended).
       const dropped = queue.shift();
+      if (dropped) settle(dropped);
       log.error("Warteschlange voll — Ereignis verworfen", {
         event: dropped?.event,
         callId: dropped?.callId,
         queueLimit,
       });
     }
+    hold(job);
     queue.push(job);
     pump();
   }
@@ -125,7 +150,7 @@ export function createNotifier(opts: NotifierOptions = {}): Notifier {
         body: job.body,
         timeoutMs,
       });
-      if (res.ok) return;
+      if (res.ok) return settle(job);
       // 4xx außer 429: der Empfänger lehnt den Inhalt ab — Wiederholen ändert daran nichts.
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         log.error("Empfänger lehnt Ereignis ab — keine Wiederholung", {
@@ -133,7 +158,7 @@ export function createNotifier(opts: NotifierOptions = {}): Notifier {
           callId: job.callId,
           status: res.status,
         });
-        return;
+        return settle(job);
       }
       throw new Error(`HTTP ${res.status}`);
     } catch (err) {
@@ -144,7 +169,7 @@ export function createNotifier(opts: NotifierOptions = {}): Notifier {
           attempts: job.attempt,
           err: String(err),
         });
-        return;
+        return settle(job);
       }
       log.warn("Zustellung fehlgeschlagen — Wiederholung", {
         event: job.event,
@@ -182,6 +207,7 @@ export function createNotifier(opts: NotifierOptions = {}): Notifier {
       if (pending()) log.warn("Shutdown mit offenen Zustellungen", { pending: pending() });
     },
     pending,
+    pendingCallIds: () => [...openByCall.keys()],
   };
 }
 
