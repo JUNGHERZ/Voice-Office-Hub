@@ -6,12 +6,13 @@ import type { FastifyInstance } from "fastify";
 import type { PipelineStage, Types } from "mongoose";
 
 import { config } from "../../config.js";
-import { openRecordingDownload } from "../../db/gridfs.js";
+import { openRecordingDownload, recordingSize } from "../../db/gridfs.js";
 import { Agent } from "../../db/models/Agent.js";
 import { RequestModel } from "../../db/models/Request.js";
 import { requestCancel } from "../../outbound/orderStore.js";
 import { logger } from "../../util/logger.js";
 import { requireAuth } from "../auth.js";
+import { parseByteRange } from "../byteRange.js";
 import {
   buildListFilter,
   dayExpr,
@@ -191,17 +192,42 @@ export async function requestRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  // Aufnahme als WAV streamen
+  // Aufnahme als WAV streamen, auch in Teilabrufen (0.21.5): Ohne `206` auf `Range` spielt Safari
+  // auf iPhone und iPad nichts ab (siehe byteRange.ts).
   app.get(
     "/:id/recording",
-    { schema: { tags: ["requests"], summary: "Aufnahme (WAV) streamen", params: idParam, produces: ["audio/wav"] } },
+    {
+      schema: {
+        tags: ["requests"],
+        summary: "Aufnahme (WAV) streamen",
+        description:
+          "Beantwortet `Range` mit `206` und `Content-Range` (ein Bereich), einen Bereich hinter dem Dateiende mit `416`.",
+        params: idParam,
+        produces: ["audio/wav"],
+      },
+    },
     async (req, reply) => {
     const { id } = req.params as { id: string };
     const doc = await RequestModel.findById(id, { recording: 1 }).lean();
-    const gridFsId = doc?.recording?.gridFsId;
+    const gridFsId = doc?.recording?.gridFsId as unknown as Types.ObjectId | undefined;
     if (!gridFsId) return reply.code(404).send({ error: "no recording" });
+    const size = await recordingSize(gridFsId);
+    if (size === null) return reply.code(404).send({ error: "no recording" });
+
+    const range = parseByteRange(req.headers.range, size);
+    if (range === "unsatisfiable") {
+      return reply.code(416).header("Content-Range", `bytes */${size}`).send({ error: "range not satisfiable" });
+    }
     reply.header("Content-Type", "audio/wav");
     reply.header("Content-Disposition", `inline; filename="${id}.wav"`);
-    return reply.send(openRecordingDownload(gridFsId as unknown as Types.ObjectId));
+    reply.header("Accept-Ranges", "bytes");
+    if (!range) {
+      reply.header("Content-Length", size);
+      return reply.send(openRecordingDownload(gridFsId));
+    }
+    reply.code(206);
+    reply.header("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
+    reply.header("Content-Length", range.end - range.start + 1);
+    return reply.send(openRecordingDownload(gridFsId, range));
   });
 }

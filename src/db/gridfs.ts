@@ -47,9 +47,17 @@ export async function deleteRecording(id: ObjectId): Promise<void> {
   await bucket().delete(id);
 }
 
+/** Größe einer Aufnahme in Bytes, `null`, wenn die Datei fehlt (0.21.5, für Teilabrufe). */
+export async function recordingSize(id: ObjectId): Promise<number | null> {
+  const file = await bucket().find({ _id: id }).project({ length: 1 }).limit(1).next();
+  return file ? Number(file.length) : null;
+}
+
 /**
- * Liefert einen Lese-Stream für eine in GridFS abgelegte Aufnahme (für die Admin-UI).
+ * Liefert einen Lese-Stream für eine in GridFS abgelegte Aufnahme (für die Admin-UI), auf Wunsch nur
+ * einen Ausschnitt. `range.end` ist wie in `Content-Range` eingeschlossen, der Treiber zählt das Ende
+ * dagegen ausschließlich.
  */
-export function openRecordingDownload(id: ObjectId): NodeJS.ReadableStream {
-  return bucket().openDownloadStream(id);
+export function openRecordingDownload(id: ObjectId, range?: { start: number; end: number }): NodeJS.ReadableStream {
+  return bucket().openDownloadStream(id, range ? { start: range.start, end: range.end + 1 } : undefined);
 }

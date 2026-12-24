@@ -4,6 +4,12 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.5] – 2026-12-24
+
+### Fixed
+
+- **Auf iPhone und iPad spielte die Oberfläche keine Aufnahme ab, der Player meldete einen Fehler.** Safari spielt Audio nur, wenn der Server Teilabrufe beantwortet, und fragt zuerst zwei Bytes an. `GET /api/requests/:id/recording` schickte immer die ganze Datei, ohne Längenangabe. Jetzt beantwortet der Endpunkt `Range` mit `206` und `Content-Range`, nennt die Länge und meldet `Accept-Ranges: bytes`. Ein Bereich hinter dem Dateiende ergibt `416`. Auch auf anderen Geräten springt der Player damit direkt an eine Stelle, statt die Aufnahme von vorn zu laden. Ohne `Range` kommt die Datei wie bisher am Stück, jetzt mit Länge.
+
 ## [0.21.4] – 2026-12-24
 
 ### Added
