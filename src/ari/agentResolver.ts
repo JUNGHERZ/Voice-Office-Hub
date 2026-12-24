@@ -116,7 +116,9 @@ export function defaultAgent(): ResolvedAgent {
  * insbesondere `_id`/`id`, `name`, `targetNumbers` und die Tool-Anbindungen — bleibt
  * Sache des gespeicherten Agenten: Ein Anruf soll die Konfiguration überlagern, nicht
  * die Identität des Assistenten tauschen. `transferTargets` (0.19.7) gehört dazu, weil das
- * anbindende System die erlaubten Ziele je nach Uhrzeit wählt.
+ * anbindende System die erlaubten Ziele je nach Uhrzeit wählt. Abschalten darf ein Overlay
+ * die eigenen Werkzeuge und MCP-Server seit 0.21.4 trotzdem, siehe
+ * `EMPTY_ONLY_OVERLAY_FIELDS`.
  */
 export const OVERLAY_FIELDS = [
   "prompt",
@@ -152,12 +154,25 @@ export const TEST_OVERLAY_FIELDS = [
 ] as const;
 
 /**
+ * Werkzeugquellen, die jedes Overlay abschalten darf (0.21.4), aber nur als LEERE Liste: Ein
+ * Auftrag oder ein Anruf kann so auf die eingebauten Werkzeuge aus `tools` beschränkt werden,
+ * ohne den gespeicherten Agenten zu ändern, und zu den MCP-Servern des Agenten wird keine
+ * Verbindung aufgebaut. Eine Liste mit Inhalt brächte fremde Werkzeuge in den Anruf und bleibt
+ * Testsitzungen vorbehalten (`TEST_OVERLAY_FIELDS`). Außerhalb davon gilt sie als unbekanntes
+ * Feld, wie bisher.
+ */
+export const EMPTY_ONLY_OVERLAY_FIELDS = ["customTools", "mcpServers"] as const;
+const EMPTY_ONLY = new Set<string>(EMPTY_ONLY_OVERLAY_FIELDS);
+
+/**
  * Overlay auf das lean-Dokument legen, BEVOR `fromDoc()` läuft. Bewusst so herum:
  *   - es greifen exakt dieselben Normalisierungen und Defaults wie im gespeicherten Fall
  *     (ein Overlay `listen: {model:"flux-general-multi"}` bekommt so die üblichen
  *     Sprachhinweise und `smart_format`),
  *   - `id` entsteht ausschließlich aus `doc._id` und ist damit strukturell unantastbar.
  * Ersetzt wird flach je Top-Level-Feld: das Overlay-Feld gilt vollständig, nicht gemischt.
+ * `customTools` und `mcpServers` übernimmt jedes Overlay als leere Liste (0.21.4), mit Inhalt
+ * nur das einer Testsitzung.
  *
  * Jeder Wert wird gegen das Agent-Schema geprüft (0.19.8). Ein ungültiger Wert verwirft sein
  * Feld, es gilt der gespeicherte Wert — der Anruf läuft. Abbrechen werden später nur
@@ -186,6 +201,10 @@ export function applyOverlay(
     reasons[path] = reason;
   };
   for (const [key, value] of Object.entries(overlay)) {
+    if (!allowed.has(key) && EMPTY_ONLY.has(key) && Array.isArray(value) && value.length === 0) {
+      merged[key] = accepted[key] = [];
+      continue;
+    }
     if (!allowed.has(key) || value === undefined) {
       ignored.push(key);
       continue;

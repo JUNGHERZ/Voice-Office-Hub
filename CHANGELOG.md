@@ -4,6 +4,12 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.4] – 2026-12-24
+
+### Added
+
+- **Eigene Werkzeuge und MCP-Server für einen Anruf abschalten: `customTools: []` und `mcpServers: []` im Overlay.** Ein Auftrag (`POST /api/calls`) oder der Overlay-Hook konnte bisher nur die eingebauten Werkzeuge über `tools` einschränken. Die eigenen HTTP-Werkzeuge und MCP-Server des Agenten blieben immer dabei: Das Modell konnte sie anbieten, auch wo sie nicht hingehörten, und ausgehend verhinderte ein nicht erreichbarer MCP-Server den Anruf, auch wenn das Gespräch ihn nicht brauchte. Jetzt nimmt jedes Overlay beide Felder an, aber nur als leere Liste. Das Modell bekommt dann nur die eingebauten Werkzeuge aus `tools`, und zu den MCP-Servern des Agenten wird keine Verbindung aufgebaut. Jede Liste wirkt für sich. Eine Liste mit Inhalt brächte fremde Werkzeuge in den Anruf und bleibt Testsitzungen vorbehalten: Ein Auftrag damit wird wie bisher abgelehnt (`overlay.customTools`, `unknown`), im Overlay-Hook wird sie verworfen und protokolliert, und es gelten die gespeicherten Werkzeuge. Ohne die Felder ändert sich nichts.
+
 ## [0.21.3] – 2026-12-24
 
 ### Fixed

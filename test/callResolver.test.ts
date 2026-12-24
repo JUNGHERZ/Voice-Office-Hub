@@ -560,3 +560,58 @@ test("Testsitzung: ohne recording im Overlay keine Aufnahme; normaler Anruf igno
   assert.equal(normal.agent.customTools.length, 0, "customTools bleibt im normalen Anruf dem Agenten vorbehalten");
   assert.equal("recordTest" in normal, false);
 });
+
+// ── Werkzeuge abschalten (0.21.4) ─────────────────────────────────────────────
+
+const storedWithTools = () => ({
+  ...stubDoc(),
+  customTools: [{ name: "termin_buchen", description: "Termin buchen", endpoint: { url: "https://crm.example/termin" } }],
+  mcpServers: [{ name: "crm", url: "https://mcp.example.com/mcp" }],
+});
+
+test("applyOverlay: customTools und mcpServers nur als leere Liste, außerhalb von Testsitzungen", () => {
+  const off = applyOverlay(storedWithTools(), { customTools: [], mcpServers: [] });
+  assert.deepEqual(off.doc.customTools, []);
+  assert.deepEqual(off.doc.mcpServers, []);
+  assert.deepEqual(off.accepted, { customTools: [], mcpServers: [] });
+  assert.deepEqual(off.ignored, []);
+
+  const filled = applyOverlay(storedWithTools(), { customTools: [{ name: "x" }], mcpServers: null });
+  assert.deepEqual(filled.ignored.sort(), ["customTools", "mcpServers"]);
+  assert.equal(filled.doc.customTools.length, 1, "die gespeicherten bleiben");
+  assert.equal(filled.doc.mcpServers.length, 1);
+});
+
+test("Eingehend: leere Listen aus dem Overlay gelten, eine Liste mit Inhalt wird verworfen (0.21.4)", async () => {
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({ verdict: "allow", overlay: { customTools: [], mcpServers: [] } }),
+  });
+  const off = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTools() }));
+  assert.equal(off.kind, "run");
+  if (off.kind !== "run") return;
+  assert.deepEqual(off.agent.customTools, []);
+  assert.deepEqual(off.agent.mcpServers, []);
+  assert.deepEqual(off.agent.tools, ["transfer_call", "end_call"], "die eingebauten Werkzeuge bleiben");
+
+  respond = () => ({
+    status: 200,
+    body: JSON.stringify({
+      verdict: "allow",
+      overlay: { prompt: "Laufzeit", mcpServers: [{ name: "fremd", url: "https://fremd.example/mcp" }] },
+    }),
+  });
+  // Verworfen wie jedes unbekannte Feld: Der Hinweis „Overlay-Felder ignoriert“ nennt den
+  // Schlüssel aus `ignored` (siehe applyOverlay-Test oben), nie den Wert.
+  const kept = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTools() }));
+  assert.equal(kept.kind, "run");
+  if (kept.kind !== "run") return;
+  assert.equal(kept.agent.prompt, "Laufzeit", "der Anruf läuft mit dem Rest des Overlays");
+  assert.deepEqual(kept.agent.mcpServers.map((s) => s.name), ["crm"], "es gilt der gespeicherte Server");
+  assert.equal(kept.agent.customTools.length, 1);
+
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: { prompt: "Laufzeit" } }) });
+  const plain = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTools() }));
+  assert.equal(plain.kind === "run" && plain.agent.customTools.length, 1, "ohne die Felder unverändert");
+  assert.equal(plain.kind === "run" && plain.agent.mcpServers.length, 1);
+});

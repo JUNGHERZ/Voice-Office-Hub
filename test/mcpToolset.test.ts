@@ -9,6 +9,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 
+import { resolveWithOverlay } from "../src/ari/agentResolver.js";
 import { buildCallToolset, registerAllTools, type ToolContext } from "../src/tools/index.js";
 import { MCP_CALL_META_KEY, resetMcpToolCache } from "../src/tools/mcp.js";
 import type { ResolvedMcpServer } from "../src/types.js";
@@ -257,4 +258,38 @@ test("MCP: gleiche URL, verschiedene Kopfzeilen → getrennte Werkzeuglisten", a
   const before = httpRequests;
   assert.ok((await names("a")).includes("crm_whoami_a"));
   assert.equal(httpRequests, before, "dieselben Kopfzeilen: weiterhin aus dem Zwischenspeicher");
+});
+
+// Ein Auftrag oder Anruf schaltet die Werkzeuge des Agenten mit leeren Listen ab (0.21.4).
+test("Overlay mit leeren Listen: nur die eingebauten Werkzeuge, keine Verbindung zum MCP-Server des Agenten", async () => {
+  const doc = {
+    _id: "65a000000000000000000009",
+    name: "Aussendienst",
+    tools: ["end_call"],
+    customTools: [{ name: "termin_buchen", description: "Termin buchen", endpoint: { url: "https://crm.example/termin" } }],
+    mcpServers: [{ name: "crm", url: base }],
+  };
+
+  // Gegenprobe: Ohne Overlay holt der Bau die Werkzeugliste des Servers.
+  resetMcpToolCache();
+  let before = httpRequests;
+  const plain = await buildCallToolset(resolveWithOverlay(doc, undefined).agent, { strictMcp: true });
+  assert.ok(plain.definitions.some((d) => d.name === "crm_say_hello"));
+  assert.ok(plain.definitions.some((d) => d.name === "termin_buchen"));
+  assert.ok(httpRequests > before);
+  await plain.close();
+
+  resetMcpToolCache();
+  before = httpRequests;
+  const { agent } = resolveWithOverlay(doc, { customTools: [], mcpServers: [] });
+  const ts = await buildCallToolset(agent, { strictMcp: true });
+  assert.deepEqual(ts.definitions.map((d) => d.name), ["end_call"]);
+  assert.equal(httpRequests, before, "keine Verbindung zum MCP-Server des Agenten");
+  await ts.close();
+
+  // Ausgehend bricht ein nicht erreichbarer Server die Vorbereitung ab, abgeschaltet nicht mehr.
+  const down = { ...doc, mcpServers: [{ name: "tot", url: "http://127.0.0.1:9/mcp", timeoutMs: 800 }] };
+  const off = await buildCallToolset(resolveWithOverlay(down, { mcpServers: [] }).agent, { strictMcp: true });
+  assert.deepEqual(off.definitions.map((d) => d.name).sort(), ["end_call", "termin_buchen"]);
+  await off.close();
 });

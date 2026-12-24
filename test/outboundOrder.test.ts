@@ -253,6 +253,74 @@ test("Auftrag: Overlay wird angewendet und übernommen, ungültige Werte mit Pfa
   assert.ok(!notObject.ok && notObject.errors[0]?.field === "overlay");
 });
 
+// Eigene Werkzeuge und MCP-Server abschalten (0.21.4): als leere Liste in jedem Auftrag.
+const withTools = () =>
+  agentDoc({
+    tools: ["end_call"],
+    customTools: [{ name: "termin_buchen", description: "Termin buchen", endpoint: { url: "https://crm.example/termin" } }],
+    mcpServers: [{ name: "crm", url: "https://mcp.example.com/mcp" }],
+  });
+
+test("Auftrag: leere customTools und mcpServers schalten die Werkzeuge des Agenten ab (0.21.4)", async () => {
+  const res = await checkOrder(
+    { agentId: AGENT_ID, to: "+4915112345678", overlay: { customTools: [], mcpServers: [] } },
+    deps({}, withTools()),
+  );
+  assert.ok(res.ok);
+  assert.deepEqual(res.order.agent.customTools, []);
+  assert.deepEqual(res.order.agent.mcpServers, []);
+  assert.deepEqual(res.order.agent.tools, ["end_call"], "die eingebauten Werkzeuge aus tools bleiben");
+  assert.deepEqual(res.order.overlay, { customTools: [], mcpServers: [] }, "so gespeichert, wie vor dem Wählen erneut geprüft");
+
+  // Vor dem Wählen läuft dieselbe Prüfung mit dem gespeicherten Overlay noch einmal.
+  const again = await checkOrder(
+    { agentId: AGENT_ID, to: "+4915112345678", overlay: res.order.overlay },
+    deps({}, withTools()),
+  );
+  assert.ok(again.ok);
+  assert.deepEqual(again.order.agent.mcpServers, []);
+
+  const one = await checkOrder(
+    { agentId: AGENT_ID, to: "+4915112345678", overlay: { mcpServers: [] } },
+    deps({}, withTools()),
+  );
+  assert.ok(one.ok);
+  assert.deepEqual(one.order.agent.mcpServers, []);
+  assert.deepEqual(one.order.agent.customTools.map((t) => t.name), ["termin_buchen"], "nur die genannte Liste entfällt");
+
+  const none = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678" }, deps({}, withTools()));
+  assert.ok(none.ok);
+  assert.equal(none.order.agent.customTools.length, 1, "ohne die Felder unverändert");
+  assert.equal(none.order.agent.mcpServers.length, 1);
+});
+
+test("Auftrag: customTools und mcpServers mit Inhalt oder ohne Liste werden abgelehnt wie bisher (0.21.4)", async () => {
+  const filled = await checkOrder(
+    {
+      agentId: AGENT_ID,
+      to: "+4915112345678",
+      overlay: {
+        customTools: [{ name: "x", description: "x", endpoint: { url: "https://a.example" } }],
+        mcpServers: [{ name: "y", url: "https://b.example/mcp" }],
+      },
+    },
+    deps({}, withTools()),
+  );
+  assert.ok(!filled.ok);
+  assert.deepEqual(
+    filled.errors.map((e) => `${e.field}:${e.reason}`).sort(),
+    ["overlay.customTools:unknown", "overlay.mcpServers:unknown"],
+  );
+  for (const value of [null, {}, "", false]) {
+    const res = await checkOrder(
+      { agentId: AGENT_ID, to: "+4915112345678", overlay: { customTools: value } },
+      deps({}, withTools()),
+    );
+    assert.ok(!res.ok, `customTools: ${JSON.stringify(value)}`);
+    assert.deepEqual(res.errors.map((e) => `${e.field}:${e.reason}`), ["overlay.customTools:unknown"]);
+  }
+});
+
 test("Auftrag: kein Objekt → body", async () => {
   for (const body of [undefined, null, "x", [1]]) {
     const res = await checkOrder(body, deps());
