@@ -14,6 +14,7 @@ import { Types } from "mongoose";
 
 import { resolveWithOverlay } from "../ari/agentResolver.js";
 import type { ResolvedAgent } from "../types.js";
+import { MAX_FIRST_SPEAKER_WAIT_MS, MIN_FIRST_SPEAKER_WAIT_MS } from "./firstSpeaker.js";
 import { callerIdCandidates, checkTargetNumber, chooseCallerId } from "./numbers.js";
 import { MAX_VOICEMAIL_MESSAGE_LENGTH, type VoicemailPlan } from "./voicemail.js";
 
@@ -28,6 +29,7 @@ export const ORDER_FIELDS = [
   "ringTimeoutSec",
   "notAfter",
   "firstSpeaker",
+  "firstSpeakerWaitMs",
   "recording",
   "voicemail",
 ] as const;
@@ -63,6 +65,8 @@ export interface ValidOrder {
   ringTimeoutSec: number;
   notAfter: Date;
   firstSpeaker: FirstSpeaker;
+  /** Frist bis zur Begrüßung, wenn die Gegenseite schweigt (0.21.7). Fehlt = Standard. */
+  firstSpeakerWaitMs?: number;
   recording: boolean;
   /** Mailbox (0.21.2): Nachricht hinterlassen (`message`) oder auflegen (`null`). */
   voicemail?: VoicemailPlan;
@@ -203,6 +207,24 @@ export async function checkOrder(body: unknown, deps: OrderCheckDeps): Promise<O
     else firstSpeaker = "callee";
   }
 
+  // Wartezeit auf das erste Wort (0.21.7): Sie gilt nur, wenn der Agent zuerst zuhört. Ohne das
+  // hätte sie keine Wirkung, und der Auftraggeber hielte sie für gesetzt.
+  let firstSpeakerWaitMs: number | undefined;
+  if (body.firstSpeakerWaitMs !== undefined && body.firstSpeakerWaitMs !== null) {
+    const v = body.firstSpeakerWaitMs;
+    if (typeof v !== "number" || !Number.isInteger(v)) {
+      errors.push({ field: "firstSpeakerWaitMs", reason: "type" });
+    } else if (v < MIN_FIRST_SPEAKER_WAIT_MS || v > MAX_FIRST_SPEAKER_WAIT_MS) {
+      errors.push({ field: "firstSpeakerWaitMs", reason: "range" });
+    } else {
+      firstSpeakerWaitMs = v;
+    }
+    // Steht `firstSpeaker` selbst schon als Fehler da, genügt dieser eine Hinweis.
+    if (firstSpeaker === "agent" && !errors.some((e) => e.field === "firstSpeaker")) {
+      errors.push({ field: "firstSpeakerWaitMs", reason: "conflict" });
+    }
+  }
+
   let recording = false;
   if (body.recording !== undefined && body.recording !== null) {
     if (typeof body.recording === "boolean") recording = body.recording;
@@ -274,6 +296,7 @@ export async function checkOrder(body: unknown, deps: OrderCheckDeps): Promise<O
       ringTimeoutSec,
       notAfter,
       firstSpeaker,
+      ...(firstSpeakerWaitMs !== undefined ? { firstSpeakerWaitMs } : {}),
       recording,
       ...(voicemail ? { voicemail } : {}),
     },

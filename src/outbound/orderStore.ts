@@ -26,6 +26,8 @@ export interface StoredOrder {
   idempotencyKey?: string;
   overlay?: Record<string, unknown>;
   firstSpeaker: FirstSpeaker;
+  /** Wartezeit auf das erste Wort (0.21.7), nur wenn der Auftrag sie nennt. */
+  firstSpeakerWaitMs?: number;
   recording: boolean;
   /** Mailbox (0.21.2). Wie das Overlay nur, solange die Engine es braucht. */
   voicemail?: VoicemailPlan;
@@ -58,6 +60,7 @@ function toStored(doc: Record<string, any>): StoredOrder {
     ...(o.idempotencyKey ? { idempotencyKey: o.idempotencyKey } : {}),
     ...(o.overlay && typeof o.overlay === "object" ? { overlay: o.overlay } : {}),
     firstSpeaker: o.firstSpeaker === "callee" ? "callee" : "agent",
+    ...(typeof o.firstSpeakerWaitMs === "number" ? { firstSpeakerWaitMs: o.firstSpeakerWaitMs } : {}),
     recording: o.recording === true,
     ...(o.voicemail && typeof o.voicemail === "object"
       ? { voicemail: { message: typeof o.voicemail.message === "string" ? o.voicemail.message : null } }
@@ -113,6 +116,7 @@ export async function insertOrder(order: ValidOrder): Promise<StoredOrder> {
         ...(order.idempotencyKey ? { idempotencyKey: order.idempotencyKey } : {}),
         ...(order.overlay ? { overlay: order.overlay } : {}),
         firstSpeaker: order.firstSpeaker,
+        ...(order.firstSpeakerWaitMs !== undefined ? { firstSpeakerWaitMs: order.firstSpeakerWaitMs } : {}),
         recording: order.recording,
         ...(order.voicemail ? { voicemail: { message: order.voicemail.message } } : {}),
         ringTimeoutSec: order.ringTimeoutSec,

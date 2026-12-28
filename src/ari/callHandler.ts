@@ -740,6 +740,8 @@ interface OutboundRun extends Omit<OutboundPreparation, "dispose"> {
   /** Zeitpunkt der Annahme (ms) — Basis von `timeToFirstAudioMs`. */
   answeredAt: number;
   firstSpeaker: "agent" | "callee";
+  /** Wartezeit auf das erste Wort der Gegenseite in ms (0.21.7). Fehlt = Vorgabe der Kaskade. */
+  firstSpeakerWaitMs?: number;
   /** Aufnahme nur, wenn der Auftrag sie einschaltet. */
   recording: boolean;
   /** Mailbox (0.21.2): Nachricht hinterlassen oder auflegen, Grund `voicemail`. */
@@ -1156,6 +1158,8 @@ async function runAgentCall(
       // Ausgehend (0.20.0): Viele melden sich zuerst mit ihrem Namen — dann hört der Agent
       // erst zu und begrüßt danach.
       ...(firstSpeaker === "callee" ? { firstSpeaker: "callee" as const } : {}),
+      // Wie lange er zuhört, bevor er in die Stille hinein begrüßt (0.21.7).
+      ...(outbound?.firstSpeakerWaitMs !== undefined ? { firstSpeakerWaitMs: outbound.firstSpeakerWaitMs } : {}),
       // Ausgehend muss die Begrüßung ankommen — unterbrochen wird sie einmal wiederholt (0.20.1).
       ...(asOutbound ? { outbound: true } : {}),
       // Mailbox (0.21.2): erst zuhören, bei einer Mailbox die Nachricht statt der Begrüßung.

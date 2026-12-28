@@ -115,7 +115,7 @@ data: {"status":"failed","test":true,"endedReason":"invalid_overlay","errors":[{
 
 **Keine Spuren.** Eine Testsitzung zählt in keiner Statistik (Übersicht und Kennzahlen je Agent), schreibt keine Übersetzungen und kein Anrufer-Gedächtnis und wird nur aufgenommen, wenn das Overlay `recording.enabled: true` setzt. In der Anrufliste steht sie mit dem Abzeichen „Test“. Jedes Ereignis trägt `call.test: true`, `call.failed` dazu `call.errors`. HTTP-Werkzeuge sehen `call.test: true` im Umschlag, MCP-Server in `_meta`, auch bei `callContext: "none"`.
 
-**Ausgehenden Anruf nachstellen.** Mit `direction: "outbound"` führt der Entwurf das Gespräch wie einen ausgehenden Anruf: Lagehinweis im Prompt, die Begrüßung muss ankommen, Werkzeuge sehen `direction: "outbound"`, und legt der Browser auf, endet das Gespräch mit `endedReason: "callee"`. Mit `firstSpeaker: "callee"` wartet der Agent, bis der Browser zuerst spricht, wie bei einem echten Anruf, bei dem sich die angerufene Person zuerst meldet. Gewählt wird dabei nichts, der Browser spielt die angerufene Seite.
+**Ausgehenden Anruf nachstellen.** Mit `direction: "outbound"` führt der Entwurf das Gespräch wie einen ausgehenden Anruf: Lagehinweis im Prompt, die Begrüßung muss ankommen, Werkzeuge sehen `direction: "outbound"`, und legt der Browser auf, endet das Gespräch mit `endedReason: "callee"`. Mit `firstSpeaker: "callee"` wartet der Agent, bis der Browser zuerst spricht, wie bei einem echten Anruf, bei dem sich die angerufene Person zuerst meldet. Schweigt er, begrüßt der Agent nach 3 Sekunden; eine andere Frist (`firstSpeakerWaitMs`) gibt es nur am Auftrag. Gewählt wird dabei nichts, der Browser spielt die angerufene Seite.
 
 ## Live-Transkript im Widget (optional)
 

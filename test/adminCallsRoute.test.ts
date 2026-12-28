@@ -114,6 +114,9 @@ test("GET /api/calls/limits: Grenzen aus der Konfiguration, nicht als Auftrags-I
         maxConcurrent: 3,
         minRingTimeoutSec: 5,
         maxRingTimeoutSec: 25,
+        minFirstSpeakerWaitMs: 1000,
+        maxFirstSpeakerWaitMs: 5000,
+        defaultFirstSpeakerWaitMs: 3000,
         defaultNotAfterSec: 900,
         maxNotAfterSec: 86_400,
       });

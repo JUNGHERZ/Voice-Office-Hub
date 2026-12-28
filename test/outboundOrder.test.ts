@@ -3,6 +3,7 @@ import "./helpers/env.js"; // MUSS erster Import bleiben (ENV-Pinning vor config
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { RequestModel } from "../src/db/models/Request.js";
 import { callerIdCandidates, checkTargetNumber, chooseCallerId, isBlockedRange } from "../src/outbound/numbers.js";
 import {
   checkOrder,
@@ -511,6 +512,9 @@ test("API: Grenzen entsprechen der Prüfung — auch ausgeschaltet lesbar", () =
     maxConcurrent: 2,
     minRingTimeoutSec: 5,
     maxRingTimeoutSec: 30,
+    minFirstSpeakerWaitMs: 1000,
+    maxFirstSpeakerWaitMs: 5000,
+    defaultFirstSpeakerWaitMs: 3000,
     defaultNotAfterSec: 900,
     maxNotAfterSec: 86_400,
   });
@@ -557,4 +561,74 @@ test("Auftrag mit voicemail: falsche Form, fehlende Nachricht, Widerspruch und g
     await fields({ voicemail: { message: "Hallo" }, firstSpeaker: "callee" }, agentDoc({ voiceProvider: "deepgram" })),
     ["firstSpeaker:unsupported", "voicemail:unsupported"],
   );
+});
+
+// ── Wartezeit auf das erste Wort (0.21.7) ─────────────────────────────────────────────
+
+test("Auftrag mit firstSpeakerWaitMs: gilt mit callee und mit voicemail, ohne Angabe fehlt sie", async () => {
+  const base = { agentId: AGENT_ID, to: "+4915112345678" };
+  const callee = await checkOrder({ ...base, firstSpeaker: "callee", firstSpeakerWaitMs: 2000 }, deps());
+  assert.ok(callee.ok);
+  assert.equal(callee.order.firstSpeakerWaitMs, 2000);
+
+  const mailbox = await checkOrder({ ...base, voicemail: { message: null }, firstSpeakerWaitMs: 2000 }, deps());
+  assert.ok(mailbox.ok, "voicemail hört von selbst zuerst zu, firstSpeaker muss nicht dabeistehen");
+  assert.equal(mailbox.order.firstSpeakerWaitMs, 2000);
+
+  for (const edge of [1000, 5000]) {
+    const res = await checkOrder({ ...base, firstSpeaker: "callee", firstSpeakerWaitMs: edge }, deps());
+    assert.ok(res.ok, `${edge} liegt noch in der Spanne`);
+  }
+  for (const body of [{ ...base, firstSpeaker: "callee" }, { ...base, firstSpeaker: "callee", firstSpeakerWaitMs: null }, { ...base, firstSpeakerWaitMs: null }]) {
+    const res = await checkOrder(body, deps());
+    assert.ok(res.ok);
+    assert.equal("firstSpeakerWaitMs" in res.order, false, "ohne Angabe gilt die Vorgabe der Engine");
+  }
+});
+
+test("Auftrag mit firstSpeakerWaitMs: Spanne, Typ und Widerspruch → Feldnamen", async () => {
+  const fields = async (body: Record<string, unknown>, doc = agentDoc()) => {
+    const res = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", ...body }, deps({}, doc));
+    assert.equal(res.ok, false, JSON.stringify(body));
+    return res.ok ? [] : res.errors.map((e) => `${e.field}:${e.reason}`).sort();
+  };
+  for (const v of [999, 5001, 0, -2000]) {
+    assert.deepEqual(await fields({ firstSpeaker: "callee", firstSpeakerWaitMs: v }), ["firstSpeakerWaitMs:range"], String(v));
+  }
+  for (const v of ["2000", 2000.5, true, {}]) {
+    assert.deepEqual(await fields({ firstSpeaker: "callee", firstSpeakerWaitMs: v }), ["firstSpeakerWaitMs:type"], String(v));
+  }
+  // Spricht der Agent zuerst, hätte die Angabe keine Wirkung — abgelehnt statt übergangen.
+  assert.deepEqual(await fields({ firstSpeakerWaitMs: 2000 }), ["firstSpeakerWaitMs:conflict"]);
+  assert.deepEqual(await fields({ firstSpeaker: "agent", firstSpeakerWaitMs: 2000 }), ["firstSpeakerWaitMs:conflict"]);
+  assert.deepEqual(await fields({ firstSpeakerWaitMs: 9000 }), ["firstSpeakerWaitMs:conflict", "firstSpeakerWaitMs:range"], "alle Fehler auf einmal");
+  // Ist firstSpeaker selbst falsch, steht nur das da.
+  assert.deepEqual(await fields({ firstSpeaker: "both", firstSpeakerWaitMs: 2000 }), ["firstSpeaker:enum"]);
+  assert.deepEqual(await fields({ firstSpeaker: "agent", voicemail: { message: null }, firstSpeakerWaitMs: 2000 }), ["firstSpeaker:conflict"]);
+  assert.deepEqual(
+    await fields({ firstSpeaker: "callee", firstSpeakerWaitMs: 2000 }, agentDoc({ voiceProvider: "deepgram" })),
+    ["firstSpeaker:unsupported"],
+  );
+});
+
+test("API: firstSpeakerWaitMs geht an die Ablage und steht in GET /api/calls/:id, sonst fehlt das Feld", async () => {
+  const { s, inserted } = service();
+  const res = await createCallOrder({ agentId: AGENT_ID, to: "+4915112345678", firstSpeaker: "callee", firstSpeakerWaitMs: 2000 }, s);
+  assert.equal(res.status, 202);
+  assert.equal((inserted[0] as { firstSpeakerWaitMs?: number }).firstSpeakerWaitMs, 2000);
+
+  const withWait = stored({ firstSpeaker: "callee", firstSpeakerWaitMs: 2000 });
+  const { s: s2 } = service({ findOrder: async () => withWait });
+  assert.equal((await getCallOrder(withWait.id, s2)).body.firstSpeakerWaitMs, 2000);
+  const { s: s3 } = service({ findOrder: async () => stored({ firstSpeaker: "callee" }) });
+  assert.equal("firstSpeakerWaitMs" in (await getCallOrder(withWait.id, s3)).body, false);
+});
+
+// Die Ablage läuft durch das Schema: Ein dort unbekanntes Feld fiele beim Speichern still heraus,
+// und die Engine wartete drei Sekunden, obwohl der Auftrag zwei verlangt.
+test("Auftrag: das Schema behält firstSpeakerWaitMs und setzt keinen Standard", () => {
+  const doc = (outbound: Record<string, unknown>) =>
+    new RequestModel({ direction: "outbound", status: "queued", outbound }).toObject() as { outbound: Record<string, unknown> };
+  assert.equal(doc({ firstSpeaker: "callee", firstSpeakerWaitMs: 2000 }).outbound.firstSpeakerWaitMs, 2000);
+  assert.equal("firstSpeakerWaitMs" in doc({ firstSpeaker: "callee" }).outbound, false);
 });

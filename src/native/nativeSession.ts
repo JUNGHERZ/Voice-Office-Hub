@@ -29,6 +29,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 
 import { config } from "../config.js";
+import { DEFAULT_FIRST_SPEAKER_WAIT_MS } from "../outbound/firstSpeaker.js";
 import { hasEndCue, looksLikeVoicemail, pcmRms, type VoicemailPlan } from "../outbound/voicemail.js";
 import type { TurnGate } from "../duplex/controller.js";
 import { modelSupportsTemperature, parseModelChain } from "../llm/models.js";
@@ -119,9 +120,17 @@ interface Speculation {
 /**
  * Ausgehend mit `firstSpeaker: "callee"` (0.20.0): So lange wartet der Agent auf ein erstes
  * Wort, bevor er seine Begrüßung spricht. Viele melden sich mit ihrem Namen, manche sagen
- * gar nichts — dann soll die Leitung nicht stumm bleiben.
+ * gar nichts — dann soll die Leitung nicht stumm bleiben. Seit 0.21.7 die Vorgabe: Ein Auftrag
+ * kann mit `firstSpeakerWaitMs` eine andere Frist nennen.
  */
-export const CALLEE_FIRST_WAIT_MS = 3000;
+export const CALLEE_FIRST_WAIT_MS = DEFAULT_FIRST_SPEAKER_WAIT_MS;
+/**
+ * So kurz vor dem Ablauf einer verkürzten Frist (0.21.7) muss auf der Leitung etwas zu hören
+ * gewesen sein, damit der Agent doch bis zur Vorgabe wartet. Die Spracherkennung meldet den
+ * Beginn erst 0,3 bis 0,7 s, nachdem jemand zu sprechen begonnen hat, bei einem einzelnen Wort
+ * wie „Müller?“ erst nach 1,0 bis 1,2 s, also nach seinem Ende (gemessen am 28.12.2026).
+ */
+export const CALLEE_SOUND_RECENT_MS = 1000;
 /**
  * Obergrenze, wenn die Gegenseite zu sprechen begonnen hat, das Turn-Ende aber ausbleibt
  * (Rauschen, eine lange Ansage). Danach begrüßt der Agent trotzdem — er darf nicht stumm
@@ -256,6 +265,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private awaitingCallee = false;
   private cancelCalleeTimer?: () => void;
+  /** Letzter lauter Ton der Gegenseite, geführt bei verkürzter Frist auf das erste Wort (0.21.7). */
+  private calleeSoundAt?: number;
   /**
    * Mailbox-Erkennung (0.21.2), nur bei Aufträgen mit `voicemail`. `listening`: Es ist noch
    * offen, wer abgehoben hat. `waiting`: Mailbox erkannt, ihre Ansage läuft noch. `delivering`:
@@ -367,7 +378,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     private readonly turnGate?: TurnGate,
     /**
      * Wer zuerst spricht (0.20.0, nur ausgehende Anrufe): `callee` = der Agent hört erst zu
-     * und begrüßt nach dem ersten Turn-Ende der Gegenseite oder nach CALLEE_FIRST_WAIT_MS.
+     * und begrüßt nach dem ersten Turn-Ende der Gegenseite oder nach `firstSpeakerWaitMs`.
      */
     private readonly firstSpeaker: "agent" | "callee" = "agent",
     /**
@@ -382,6 +393,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
      * Nachricht (oder keine) und meldet `voicemail`. Im Zweifel ist es ein Mensch.
      */
     private readonly voicemail?: VoicemailPlan,
+    /**
+     * Wartezeit auf das erste Wort der Gegenseite in ms (0.21.7), für `firstSpeaker: "callee"`
+     * und `voicemail`. Läuft sie ab, begrüßt der Agent; eine Mailbox gilt dann als Mensch, bis
+     * ihre Ansage in die Begrüßung fällt (`vmLate`).
+     */
+    private readonly firstSpeakerWaitMs: number = CALLEE_FIRST_WAIT_MS,
   ) {
     super();
     this.deps = { ...defaultDeps, ...depsOverride };
@@ -452,7 +469,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Mailbox (0.21.2): erst zuhören, auch ohne Begrüßung — erkannt wird an der Ansage.
       this.vm = { phase: "listening", text: "", live: "", lastActivityAt: this.deps.now(), waitStartedAt: 0 };
       this.awaitingCallee = true;
-      this.armCalleeTimer(CALLEE_FIRST_WAIT_MS, () => this.voicemailHuman("silence"));
+      this.armFirstWait(() => this.voicemailHuman("silence"));
       return;
     }
     if (!this.agent.greeting) return;
@@ -460,7 +477,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
       // Erst zuhören: Die Begrüßung fällt nach dem ersten Turn-Ende der Gegenseite oder
       // nach der Frist — je nachdem, was zuerst kommt.
       this.awaitingCallee = true;
-      this.armCalleeTimer(CALLEE_FIRST_WAIT_MS);
+      this.armFirstWait(() => this.finishCalleeWait("timeout"));
       return;
     }
     this.speakGreeting();
@@ -483,6 +500,25 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
   private armCalleeTimer(ms: number, onExpire: () => void = () => this.finishCalleeWait("timeout")): void {
     this.cancelCalleeTimer?.();
     this.cancelCalleeTimer = this.deps.setTimer(onExpire, ms);
+  }
+
+  /**
+   * Frist auf das erste Wort (0.21.7). Eine kürzere als die Vorgabe gilt bei Stille. War gerade
+   * etwas zu hören, spricht vermutlich schon jemand, nur weiß es die Spracherkennung noch nicht:
+   * Dann wartet der Agent weiter, höchstens bis zur Vorgabe. Ohne das fiele die Begrüßung bei
+   * zwei Sekunden Frist in jedes „Müller?“, das später als eine Sekunde nach dem Abheben kommt.
+   */
+  private armFirstWait(onExpire: () => void): void {
+    const rest = CALLEE_FIRST_WAIT_MS - this.firstSpeakerWaitMs;
+    this.armCalleeTimer(this.firstSpeakerWaitMs, () => {
+      const heard = this.calleeSoundAt !== undefined && this.deps.now() - this.calleeSoundAt <= CALLEE_SOUND_RECENT_MS;
+      if (rest <= 0 || !heard) {
+        onExpire();
+        return;
+      }
+      this.log.info("Frist abgelaufen, aber die Leitung ist nicht still — warte auf die Spracherkennung", { restMs: rest });
+      this.armCalleeTimer(rest, onExpire);
+    });
   }
 
   /** Warten auf die Gegenseite beenden und begrüßen (0.20.0). */
@@ -622,9 +658,13 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   sendAudio(chunk: Buffer): void {
     if (this.closed || !this.listen) return;
-    // Mailbox (0.21.2): Den Ton nach der Ansage meldet die Spracherkennung nicht — der Pegel schon.
-    if (this.vm?.phase === "waiting" && config.audio.encoding === "linear16" && pcmRms(chunk) >= VOICEMAIL_SOUND_RMS) {
-      this.vm.lastActivityAt = this.deps.now();
+    // Der Pegel, wo die Spracherkennung nichts meldet: beim Ton nach der Ansage einer Mailbox
+    // (0.21.2), oder zu spät: bei verkürzter Frist auf das erste Wort (0.21.7).
+    const tone = this.vm?.phase === "waiting";
+    const early = this.awaitingCallee && this.firstSpeakerWaitMs < CALLEE_FIRST_WAIT_MS;
+    if ((tone || early) && config.audio.encoding === "linear16" && pcmRms(chunk) >= VOICEMAIL_SOUND_RMS) {
+      this.calleeSoundAt = this.deps.now();
+      if (this.vm && tone) this.vm.lastActivityAt = this.calleeSoundAt;
     }
     this.stt.sendAudio(chunk);
   }
@@ -842,6 +882,10 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
           this.voicemailLate(heard, transcript);
           return;
         }
+        // Der Satz fiel in die Begrüßung und verrät noch nichts, etwa „Ich bin gerade nicht
+        // erreichbar.“ (0.21.7). Die Begrüßung kommt gleich noch einmal; läuft die Ansage auch
+        // über sie weiter, zählt alles zusammen.
+        if (late.overGreeting && this.greetingRepeatPending) this.vmLate = { text: heard, overGreeting: false };
       }
       if (this.awaitingCallee) {
         // Erstes Turn-Ende der Gegenseite (0.20.0): Was sie gesagt hat, gehört in die

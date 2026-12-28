@@ -217,6 +217,15 @@ test("Gespräch: erst zuhören und Aufnahme, wenn der Auftrag es sagt", async ()
   assert.equal(s.recordings(), 1);
 });
 
+test("Gespräch: Die Wartezeit des Auftrags geht an die Sitzung, ohne Angabe fehlt sie (0.21.7)", async () => {
+  const s = outboundCall({ run: { firstSpeaker: "callee", firstSpeakerWaitMs: 2000 } });
+  await s.start();
+  assert.equal(s.sessionOpts[0]?.firstSpeakerWaitMs, 2000);
+  const plain = outboundCall({ run: { firstSpeaker: "callee" } });
+  await plain.start();
+  assert.equal("firstSpeakerWaitMs" in plain.sessionOpts[0]!, false, "die Kaskade nimmt ihre Vorgabe");
+});
+
 test("Gespräch: Werkzeuge sehen Richtung und Gegenseite", async () => {
   const s = outboundCall();
   await s.start();

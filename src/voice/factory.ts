@@ -45,6 +45,12 @@ export interface VoiceSessionOptions {
    */
   firstSpeaker?: "agent" | "callee";
   /**
+   * Wartezeit auf das erste Wort in ms (0.21.7), mit `firstSpeaker: "callee"` oder `voicemail`:
+   * Schweigt die Gegenseite so lange, begrüßt der Agent. Fehlt sie, gilt die Vorgabe der
+   * nativen Kaskade.
+   */
+  firstSpeakerWaitMs?: number;
+  /**
    * Ausgehender Anruf (0.20.1). Die native Kaskade wiederholt dann eine Begrüßung, die
    * unterbrochen wurde, ehe sie ankam, einmal nach dem nächsten Turn-Ende der Gegenseite.
    * Der gebündelte Provider ignoriert die Angabe: Seine Begrüßung führt der Anbieter selbst.
@@ -94,6 +100,7 @@ export function createVoiceAgentSession(
         opts.firstSpeaker ?? "agent",
         opts.outbound ?? false,
         opts.voicemail,
+        opts.firstSpeakerWaitMs,
       );
     }
     case "native":
@@ -111,6 +118,7 @@ export function createVoiceAgentSession(
         opts.firstSpeaker ?? "agent",
         opts.outbound ?? false,
         opts.voicemail,
+        opts.firstSpeakerWaitMs,
       );
     // Geplante Adapter — Enum im Agent-Schema erst bei Implementierung freischalten:
     case "elevenlabs":

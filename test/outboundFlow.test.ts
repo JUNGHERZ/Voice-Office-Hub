@@ -307,6 +307,25 @@ test("Auftrag: angenommen → Gespräch mit Vorbereitung, kehrt erst nach dem En
   assert.equal(f.disposed(), 0, "die Vorbereitung gehört jetzt dem Gespräch");
 });
 
+test("Auftrag: firstSpeakerWaitMs übersteht die Prüfung vor dem Wählen und erreicht das Gespräch (0.21.7)", async () => {
+  const f = flow({}, { kind: "answered", channel: { id: "out-1" } as never });
+  await runOutboundOrder(f.client, order({ firstSpeaker: "callee", firstSpeakerWaitMs: 2000 }), new AbortController().signal, f.deps);
+  assert.equal((f.runs[0] as { run: Record<string, unknown> }).run.firstSpeakerWaitMs, 2000);
+
+  const mailbox = flow({}, { kind: "answered", channel: { id: "out-1" } as never });
+  await runOutboundOrder(
+    mailbox.client,
+    order({ firstSpeaker: "callee", voicemail: { message: null }, firstSpeakerWaitMs: 2000 }),
+    new AbortController().signal,
+    mailbox.deps,
+  );
+  assert.equal((mailbox.runs[0] as { run: Record<string, unknown> }).run.firstSpeakerWaitMs, 2000);
+
+  const plain = flow({}, { kind: "answered", channel: { id: "out-1" } as never });
+  await runOutboundOrder(plain.client, order({ firstSpeaker: "callee" }), new AbortController().signal, plain.deps);
+  assert.equal("firstSpeakerWaitMs" in (plain.runs[0] as { run: Record<string, unknown> }).run, false);
+});
+
 test("Auftrag: fester Text im Overlay erlaubt den Rückfall bei misslungener Begrüßung", async () => {
   let fixed: boolean | undefined;
   const f = flow({

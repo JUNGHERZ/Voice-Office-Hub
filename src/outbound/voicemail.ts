@@ -53,9 +53,13 @@ const OFFER =
 /** „Sprechen Sie jetzt“, „Sprechen Sie nach dem …“ */
 const SPEAK_NOW = / sprechen sie (bitte )?(jetzt|nach|ihre nachricht)/u;
 
-/** Ansage des Netzes vor der Mailbox: „Der Teilnehmer ist zurzeit nicht erreichbar.“ */
+/**
+ * Ansage des Netzes vor der Mailbox: „Der Teilnehmer ist zurzeit nicht erreichbar.“ In der
+ * englischen steht auch „die“: So schreibt die Spracherkennung „The person you are calling“,
+ * wenn sie auf Deutsch eingestellt ist (gemessen am 28.12.2026).
+ */
 const NETWORK =
-  / (der|die) (\p{L}*teilnehmer|gesprächspartner|angerufene|gewünschte)\p{L}*( \p{L}+){0,5} (nicht erreichbar|nicht zu erreichen) | the (person|party|subscriber|number|customer) you (are calling|have called|have dialed|have dialled|called|dialed|dialled) /u;
+  / (der|die) (\p{L}*teilnehmer|gesprächspartner|angerufene|gewünschte)\p{L}*( \p{L}+){0,5} (nicht erreichbar|nicht zu erreichen) | (the|die) (person|party|subscriber|number|customer) you (are calling|have called|have dialed|have dialled|called|dialed|dialled) /u;
 
 /** Klingt das, was die Gegenseite bisher gesagt hat, eindeutig nach einer Mailbox? */
 export function looksLikeVoicemail(text: string): boolean {

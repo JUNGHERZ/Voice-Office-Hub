@@ -4,6 +4,17 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.7] – 2026-12-28
+
+### Added
+
+- **Wartezeit auf das erste Wort je Auftrag: `firstSpeakerWaitMs`.** Hört der Agent nach dem Abheben zuerst zu (`firstSpeaker: "callee"` oder `voicemail`) und schweigt die Gegenseite, begrüßte er bisher immer nach 3 Sekunden. So viel Stille klingt nach einer toten Leitung. Jetzt nennt der Auftrag die Frist selbst, 1000 bis 5000 Millisekunden. `GET /api/calls/limits` liefert Spanne und Vorgabe (`minFirstSpeakerWaitMs`, `maxFirstSpeakerWaitMs`, `defaultFirstSpeakerWaitMs`), `GET /api/calls/:id` den gesetzten Wert. Außerhalb der Spanne wird der Auftrag mit `range` abgelehnt, ohne `firstSpeaker: "callee"` und ohne `voicemail` mit `conflict`. Eine kürzere Frist als 3 Sekunden gilt bei Stille: War kurz vor dem Ablauf etwas zu hören, wartet der Agent höchstens bis 3 Sekunden auf die Spracherkennung, denn sie meldet ein einzelnes „Müller?“ erst gut eine Sekunde nach seinem Beginn. Ohne Angabe bleibt alles, wie es ist. Wie gut die Mailbox-Erkennung bei 2 Sekunden arbeitet, steht mit Messwerten in `docs/configuration.md`.
+
+### Fixed
+
+- **Private Mailbox-Ansagen mit Pausen von etwa einer Sekunde wurden nicht erkannt.** Bei „Hallo, hier ist Jonas. … Ich bin gerade nicht erreichbar. … Bitte hinterlassen Sie eine Nachricht …“ fiel die Begrüßung in die erste Pause, der zweite Satz verriet noch nichts, und danach prüfte der Agent nicht weiter: Auf die Aufforderung antwortete das Modell. Jetzt bleibt der Verdacht bestehen, solange die Begrüßung wiederholt wird, und nach dem Ton kommt nur die Nachricht.
+- **Die englische Netzansage „The person you are calling is not available“ blieb unerkannt**, wenn die Spracherkennung auf Deutsch eingestellt ist. Sie schreibt dann „Die Person you are calling …“.
+
 ## [0.21.6] – 2026-12-24
 
 ### Added

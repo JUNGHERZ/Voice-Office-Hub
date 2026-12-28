@@ -20,6 +20,8 @@ test("Mailbox-Ansagen werden erkannt: Netz, Anbieter, eigene Ansagen, Englisch",
     "Bitte sprechen Sie jetzt.",
     "Hi, this is John. Please leave a message after the tone.",
     "The person you are calling is not available.",
+    // So schreibt eine auf Deutsch eingestellte Spracherkennung denselben Satz (gemessen).
+    "Die Person you are calling is not available.",
   ]) {
     assert.equal(looksLikeVoicemail(text), true, text);
   }

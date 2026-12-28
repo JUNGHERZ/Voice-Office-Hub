@@ -87,6 +87,20 @@ test("Factory: firstSpeaker erreicht NativeSession, Vorgabe ist agent", () => {
   assert.ok(createVoiceAgentSession(testAgent(), { callId: "c-4", functions: [], firstSpeaker: "callee" }) instanceof AgentSession);
 });
 
+test("Factory: firstSpeakerWaitMs erreicht NativeSession in beiden Pfaden, Vorgabe sind 3 Sekunden (0.21.7)", () => {
+  const listen = { model: "flux-general-multi", language_hints: ["de"], keyterms: [], smart_format: true };
+  const waitOf = (s: unknown) => (s as { firstSpeakerWaitMs: number }).firstSpeakerWaitMs;
+  for (const voiceProvider of ["native", "duplex"] as const) {
+    const agent = testAgent({ voiceProvider, listen });
+    const set = createVoiceAgentSession(agent, { callId: "w-1", functions: [], firstSpeaker: "callee", firstSpeakerWaitMs: 2000 });
+    assert.equal(waitOf(set), 2000, voiceProvider);
+    set.close();
+    const plain = createVoiceAgentSession(agent, { callId: "w-2", functions: [], firstSpeaker: "callee" });
+    assert.equal(waitOf(plain), 3000, voiceProvider);
+    plain.close();
+  }
+});
+
 // ── Dritter Pfad: duplex (0.13.0) ───────────────────────────────────────────
 const duplexAgent = () =>
   testAgent({

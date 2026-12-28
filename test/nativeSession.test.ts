@@ -136,6 +136,8 @@ function makeSession(
     /** Mailbox (0.21.2): Plan des Auftrags und eine von Hand gestellte Uhr. */
     voicemail?: { message: string | null };
     now?: () => number;
+    /** Wartezeit auf das erste Wort (0.21.7), sonst die Vorgabe. */
+    firstSpeakerWaitMs?: number;
   } = {},
 ) {
   const stt = new FakeStt();
@@ -177,6 +179,7 @@ function makeSession(
     opts.firstSpeaker,
     opts.outbound,
     opts.voicemail,
+    opts.firstSpeakerWaitMs,
   );
 
   const events: Array<[string, unknown?]> = [];
@@ -1955,6 +1958,106 @@ test("firstSpeaker callee: Gegenseite spricht ohne Turn-Ende → Begrüßung nac
   s.session.close();
 });
 
+test("firstSpeakerWaitMs: Schweigt die Gegenseite, begrüßt der Agent nach der Frist des Auftrags (0.21.7)", async () => {
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", firstSpeakerWaitMs: 2000 });
+  await s.session.start();
+  assert.deepEqual(s.timers.filter((t) => !t.cancelled).map((t) => t.ms), [2000]);
+  assert.deepEqual(s.tts.texts, [], "bis dahin still");
+  fireTimer(s.timers);
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  s.session.close();
+});
+
+test("firstSpeakerWaitMs: Meldet sich die Gegenseite vorher, ändert sich nichts (0.21.7)", async () => {
+  const run = async (firstSpeakerWaitMs?: number) => {
+    const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", ...(firstSpeakerWaitMs ? { firstSpeakerWaitMs } : {}) });
+    await s.session.start();
+    s.stt.speech();
+    const cap = s.timers.filter((t) => !t.cancelled).map((t) => t.ms);
+    s.stt.turn("Müller?");
+    await settle();
+    const out = { cap, texts: [...s.tts.texts], open: s.timers.filter((t) => !t.cancelled).length };
+    s.session.close();
+    return out;
+  };
+  const short = await run(2000);
+  assert.deepEqual(short, { cap: [CALLEE_FIRST_SPEECH_CAP_MS], texts: ["Guten Tag."], open: 0 });
+  assert.deepEqual(short, await run(), "wie mit der Vorgabe");
+});
+
+/** 20 ms mit Sprachpegel, weit über der Schwelle für „auf der Leitung ist etwas zu hören“. */
+const LOUD_FRAME = Buffer.alloc(320);
+for (let i = 0; i < 160; i++) LOUD_FRAME.writeInt16LE(i % 2 ? 6000 : -6000, i * 2);
+/** 20 ms Leitungsrauschen. */
+const QUIET_FRAME = Buffer.alloc(320);
+for (let i = 0; i < 160; i++) QUIET_FRAME.writeInt16LE(i % 2 ? 60 : -60, i * 2);
+
+// Die Spracherkennung meldet ein „Müller?“ erst gut eine Sekunde nach seinem Beginn. Ohne den
+// Blick auf den Pegel spräche der Agent bei verkürzter Frist in die Meldung hinein.
+test("firstSpeakerWaitMs: Ist kurz vor dem Ablauf etwas zu hören, wartet der Agent auf die Erkennung (0.21.7)", async () => {
+  let clock = 0;
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", firstSpeakerWaitMs: 2000, now: () => clock });
+  const active = () => s.timers.filter((t) => !t.cancelled).map((t) => t.ms);
+  await s.session.start();
+  clock = 1500;
+  s.session.sendAudio(LOUD_FRAME); // „Müller?“ — die Erkennung weiß noch nichts davon
+  clock = 2000;
+  fireTimer(s.timers);
+  assert.deepEqual(s.tts.texts, [], "keine Begrüßung in die Meldung hinein");
+  assert.deepEqual(active(), [CALLEE_FIRST_WAIT_MS - 2000], "der Rest bis zur Vorgabe");
+  s.stt.speech();
+  s.stt.turn("Müller?");
+  await settle();
+  assert.deepEqual(s.tts.texts, ["Guten Tag."], "genau einmal, nach der Meldung");
+  s.session.close();
+});
+
+test("firstSpeakerWaitMs: War es nur ein Geräusch, begrüßt der Agent spätestens zur Vorgabe (0.21.7)", async () => {
+  let clock = 0;
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", firstSpeakerWaitMs: 2000, now: () => clock });
+  await s.session.start();
+  clock = 1500;
+  s.session.sendAudio(LOUD_FRAME);
+  clock = 2000;
+  fireTimer(s.timers);
+  clock = 2900;
+  s.session.sendAudio(LOUD_FRAME); // weiteres Geräusch verlängert nicht noch einmal
+  clock = 3000;
+  fireTimer(s.timers);
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  assert.equal(s.timers.length, 2);
+  s.session.close();
+});
+
+test("firstSpeakerWaitMs: Stille, leises Rauschen oder ein Klick beim Abheben verlängern nichts (0.21.7)", async () => {
+  let clock = 0;
+  const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", firstSpeakerWaitMs: 2000, now: () => clock });
+  await s.session.start();
+  clock = 300;
+  s.session.sendAudio(LOUD_FRAME); // Klick beim Abheben
+  clock = 1900;
+  s.session.sendAudio(QUIET_FRAME);
+  clock = 2000;
+  fireTimer(s.timers);
+  assert.deepEqual(s.tts.texts, ["Guten Tag."]);
+  s.session.close();
+});
+
+test("firstSpeaker callee ohne eigene Frist oder mit längerer: Der Pegel ändert nichts, wie bisher (0.21.7)", async () => {
+  for (const wait of [undefined, CALLEE_FIRST_WAIT_MS, 5000]) {
+    let clock = 0;
+    const s = makeSession([], "Guten Tag.", { firstSpeaker: "callee", ...(wait ? { firstSpeakerWaitMs: wait } : {}), now: () => clock });
+    await s.session.start();
+    assert.deepEqual(s.timers.map((t) => t.ms), [wait ?? CALLEE_FIRST_WAIT_MS]);
+    clock = (wait ?? CALLEE_FIRST_WAIT_MS) - 100;
+    s.session.sendAudio(LOUD_FRAME);
+    clock += 100;
+    fireTimer(s.timers);
+    assert.deepEqual(s.tts.texts, ["Guten Tag."], String(wait));
+    s.session.close();
+  }
+});
+
 test("firstSpeaker agent (Vorgabe): Begrüßung sofort, wie bisher", async () => {
   const s = makeSession([], "Guten Tag.", { firstSpeaker: "agent" });
   await s.session.start();
@@ -2332,7 +2435,7 @@ const VM_MESSAGE = "Hier ist die Praxis Muster wegen Ihres Termins, bitte rufen 
 /** Sitzung mit Mailbox-Plan und Handuhr; `fire()` löst den jüngsten offenen Zeitgeber aus. */
 function vmSession(
   message: string | null = VM_MESSAGE,
-  extra: { greeting?: string; script?: LlmHandler[]; pendingPlayoutMs?: () => number } = {},
+  extra: { greeting?: string; script?: LlmHandler[]; pendingPlayoutMs?: () => number; firstSpeakerWaitMs?: number } = {},
 ) {
   let clock = 0;
   const s = makeSession(extra.script ?? [], extra.greeting ?? "Guten Tag, hier ist die Praxis Muster.", {
@@ -2341,6 +2444,7 @@ function vmSession(
     voicemail: { message },
     now: () => clock,
     ...(extra.pendingPlayoutMs ? { pendingPlayoutMs: extra.pendingPlayoutMs } : {}),
+    ...(extra.firstSpeakerWaitMs ? { firstSpeakerWaitMs: extra.firstSpeakerWaitMs } : {}),
   });
   const active = () => s.timers.filter((t) => !t.cancelled);
   return {
@@ -2516,6 +2620,39 @@ test("Schweigen nach dem Abheben: Begrüßung nach der Frist, keine Mailbox", as
   s.session.close();
 });
 
+test("Mailbox mit firstSpeakerWaitMs: Die Frist gilt auch hier, alles danach bleibt gleich (0.21.7)", async () => {
+  const quiet = vmSession(VM_MESSAGE, { firstSpeakerWaitMs: 2000 });
+  await quiet.session.start();
+  assert.deepEqual(quiet.activeMs(), [2000]);
+  quiet.fire();
+  assert.deepEqual(quiet.tts.texts, ["Guten Tag, hier ist die Praxis Muster."], "Schweigen: Begrüßung nach der kürzeren Frist");
+  quiet.session.close();
+
+  // Die Ansage hat gerade begonnen, die Erkennung meldet sie erst nach dem Ablauf.
+  const late = vmSession(VM_MESSAGE, { firstSpeakerWaitMs: 2000 });
+  await late.session.start();
+  late.advance(1900);
+  late.session.sendAudio(LOUD_FRAME);
+  late.advance(100);
+  late.fire();
+  assert.deepEqual(late.tts.texts, [], "nichts in die Ansage hinein");
+  late.stt.speech();
+  late.stt.turn("Sie sind verbunden mit der Mailbox von Jonas. Bitte sprechen Sie nach dem Signalton.");
+  tickUntilDelivered(late);
+  assert.deepEqual(late.tts.texts, [VM_MESSAGE]);
+  late.session.close();
+
+  const s = vmSession(VM_MESSAGE, { firstSpeakerWaitMs: 2000 });
+  await s.session.start();
+  s.stt.speech(); // die Ansage beginnt vor der Frist
+  assert.deepEqual(s.activeMs(), [VOICEMAIL_SPEECH_CAP_MS]);
+  s.stt.turn("Sie sind verbunden mit der Mailbox von Jonas. Bitte sprechen Sie nach dem Signalton.");
+  assert.deepEqual(s.vmEvents(), ["detected"]);
+  tickUntilDelivered(s);
+  assert.deepEqual(s.tts.texts, [VM_MESSAGE]);
+  s.session.close();
+});
+
 test("Mailbox ohne Turn-Ende: An der Grenze entscheidet der Zwischenstand", async () => {
   const s = vmSession();
   await s.session.start();
@@ -2573,6 +2710,56 @@ test("Mailbox: Ansage spricht in den Schluss der Begrüßung — auch dann die N
   assert.equal(s.llmCalls.length, 0, "keine Antwort und keine Spekulation auf die Ansage");
   tickUntilDelivered(s);
   assert.deepEqual(s.tts.texts, [FAST_GREETING, VM_MESSAGE]);
+  s.session.close();
+});
+
+// Mit der echten Spracherkennung gemessen (28.12.2026): Pausen von etwa einer Sekunde zwischen den
+// Sätzen machen aus einer privaten Ansage drei Turns. Der zweite verrät noch nichts, und danach
+// war der Verdacht bis 0.21.6 weg — das Modell antwortete auf „Bitte hinterlassen Sie …“.
+test("Mailbox, Ansage mit zwei Pausen: Auch ein zweiter Satz ohne Hinweis beendet den Verdacht nicht (0.21.7)", async () => {
+  let unplayed = 0;
+  const s = vmSession(VM_MESSAGE, { greeting: FAST_GREETING, pendingPlayoutMs: () => unplayed });
+  await s.session.start();
+  s.stt.speech();
+  s.stt.turn("Hallo, hier ist Jonas.");
+  s.fire(); // sieht nach einem Menschen aus: Begrüßung
+  emitMs(s.tts, 1000);
+  unplayed = 600;
+  s.stt.speech();
+  unplayed = 0;
+  s.stt.turn("Ich bin gerade nicht erreichbar.");
+  await settle();
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING], "die Begrüßung kommt noch einmal");
+  assert.deepEqual(s.vmEvents(), []);
+  emitMs(s.tts, 1000);
+  unplayed = 600;
+  s.stt.speech(); // auch über die Wiederholung spricht die Ansage weiter
+  unplayed = 0;
+  s.stt.turn("Bitte hinterlassen Sie eine Nachricht nach dem Piep.");
+  await settle();
+  assert.deepEqual(s.vmEvents(), ["detected"]);
+  tickUntilDelivered(s);
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING, VM_MESSAGE], "nach dem Ton nur die Nachricht");
+  assert.equal(s.llmCalls.length, 0);
+  s.session.close();
+});
+
+test("Mensch hört die wiederholte Begrüßung zu Ende: Danach ist kein Verdacht mehr übrig (0.21.7)", async () => {
+  const s = vmSession(VM_MESSAGE, { greeting: FAST_GREETING, pendingPlayoutMs: () => 0, script: [reply("Nein, es geht um Ihren Termin.")] });
+  await s.session.start();
+  s.stt.speech();
+  s.stt.turn("Müller?");
+  s.fire();
+  s.stt.speech(); // „Hallo?“ in die Begrüßung, ehe ein Ton lief
+  s.stt.turn("Hallo? Wer ist da?");
+  await settle();
+  assert.deepEqual(s.tts.texts, [FAST_GREETING, FAST_GREETING]);
+  emitMs(s.tts, FAST_GREETING_MS);
+  s.tts.emitFlushed();
+  s.stt.speech();
+  s.stt.turn("Ach, Sie wollten mir eine Nachricht auf der Mailbox hinterlassen?");
+  await waitFor(() => s.llmCalls.length === 1);
+  assert.deepEqual(s.vmEvents(), [], "eine Antwort auf die Begrüßung prüft niemand mehr");
   s.session.close();
 });
 

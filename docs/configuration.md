@@ -493,7 +493,8 @@ Content-Type: application/json
 | `idempotencyKey` | — | Gleicher Schlüssel, gleicher Anruf (siehe unten). |
 | `ringTimeoutSec` | — | Klingeldauer, 5 bis `OUTBOUND_RING_TIMEOUT` (Standard: dieser Wert). |
 | `notAfter` | — | ISO-Zeitpunkt, bis zu dem gewählt werden darf. Standard jetzt + 15 Minuten, höchstens 24 Stunden voraus. |
-| `firstSpeaker` | — | `agent` (Standard) oder `callee`: Der Agent hört erst zu und begrüßt nach dem ersten Satz der Gegenseite, bei Stille nach 3 Sekunden. Nur mit der nativen Kaskade (`native`, `duplex`). |
+| `firstSpeaker` | — | `agent` (Standard) oder `callee`: Der Agent hört erst zu und begrüßt nach dem ersten Satz der Gegenseite, bei Stille nach `firstSpeakerWaitMs`. Nur mit der nativen Kaskade (`native`, `duplex`). |
+| `firstSpeakerWaitMs` | — | *(seit 0.21.7)* So lange wartet der Agent bei Stille auf das erste Wort, in Millisekunden: 1000 bis 5000, Standard 3000. Nur mit `firstSpeaker: "callee"` oder `voicemail`, sonst `conflict`. Siehe [Wartezeit auf das erste Wort](#wartezeit-auf-das-erste-wort-seit-0217). |
 | `recording` | — | Aufnahme, Standard `false`. Nur, wenn der Agent Aufnahmen erlaubt — die Vorgabe am Agenten gilt für ausgehende Anrufe ausdrücklich nicht. |
 | `voicemail` | — | *(seit 0.21.2)* `{ "message": "…" }` oder `{ "message": null }`: Was bei einer Mailbox geschieht, siehe [Mailbox](#mailbox-seit-0212). Der Schlüssel `message` ist Pflicht, die Nachricht höchstens 1000 Zeichen. Setzt `firstSpeaker` auf `callee`; ein ausdrückliches `firstSpeaker: "agent"` dazu wird abgelehnt (`conflict`). Nur mit der nativen Kaskade (`native`, `duplex`). |
 
@@ -516,10 +517,11 @@ Content-Type: application/json
   "allowedPrefixes": ["+49"],
   "maxConcurrent": 2,
   "minRingTimeoutSec": 5, "maxRingTimeoutSec": 30,
+  "minFirstSpeakerWaitMs": 1000, "maxFirstSpeakerWaitMs": 5000, "defaultFirstSpeakerWaitMs": 3000,
   "defaultNotAfterSec": 900, "maxNotAfterSec": 86400 }
 ```
 
-`enabled` ist `OUTBOUND_ENABLED`, `maxConcurrent` ist `OUTBOUND_MAX_CONCURRENT`, die Spanne für `ringTimeoutSec` endet bei `OUTBOUND_RING_TIMEOUT` (ohne Angabe gilt das Maximum). Die Frist für `notAfter` zählt ab dem Anlegen. Beide Abfragen funktionieren auch bei ausgeschalteten ausgehenden Anrufen.
+`enabled` ist `OUTBOUND_ENABLED`, `maxConcurrent` ist `OUTBOUND_MAX_CONCURRENT`, die Spanne für `ringTimeoutSec` endet bei `OUTBOUND_RING_TIMEOUT` (ohne Angabe gilt das Maximum). Spanne und Vorgabe für `firstSpeakerWaitMs` (seit 0.21.7) sind fest. Die Frist für `notAfter` zählt ab dem Anlegen. Beide Abfragen funktionieren auch bei ausgeschalteten ausgehenden Anrufen.
 
 **Ablauf:** `queued` → `preparing` → `in_progress` → `completed` oder `failed`.
 
@@ -536,13 +538,30 @@ Content-Type: application/json
 - **Anrufbeantworter und Mailboxen** erkennt die Engine nur bei Aufträgen mit `voicemail` (seit 0.21.2, siehe unten). Ohne das Feld spricht der Agent mit ihnen wie mit einer Person, auch mit einem KI-Assistenten, der stellvertretend abhebt.
 - **Kollisionsbremse (seit 0.20.3, beide Richtungen, native Kaskade):** Fallen sich Agent und Gegenseite zweimal in Folge gleich zu Beginn eines Beitrags ins Wort, wartet der Agent nach dem nächsten Satzende der Gegenseite eine Zufallspause von 300 bis 800 ms und spekuliert nicht. Spricht die Gegenseite in diese Pause, lässt er ihr den Vortritt. Typisch ist das bei einem KI-Assistenten am anderen Ende, der wie der Agent sofort verstummt, sobald jemand spricht. Ein Beitrag, der ankommt, löst die Bremse wieder. Details: [architecture.md](architecture.md).
 
+### Wartezeit auf das erste Wort *(seit 0.21.7)*
+
+Mit `firstSpeaker: "callee"` oder `voicemail` hört der Agent nach dem Abheben zuerst zu. Sagt die Gegenseite nichts, begrüßt er nach `firstSpeakerWaitMs`, ohne Angabe nach 3 Sekunden. Die Frist zählt, sobald die Spracherkennung verbunden ist. Mit Verbindungsaufbau und Sprachausgabe kommt der erste Ton etwa 0,4 s später, zu sehen an `metrics.timeToFirstAudioMs`.
+
+**Eine kürzere Frist als 3 Sekunden gilt bei Stille.** War in der letzten Sekunde vor dem Ablauf etwas zu hören, wartet der Agent weiter auf die Spracherkennung, insgesamt höchstens 3 Sekunden, also so lange wie ohne die Angabe. Denn sie meldet Gesprochenes mit Verzögerung: 0,3 bis 0,7 s nach dem Beginn eines Satzes, bei einem einzelnen „Müller?“ 1,0 bis 1,2 s. Ohne diese Rücksicht spräche der Agent bei 2 Sekunden in jedes „Müller?“ hinein, das später als eine Sekunde nach dem Abheben kommt. Ist die Leitung durchgehend laut, bringt eine kürzere Frist deshalb nichts.
+
+**Mailbox-Erkennung bei 2 Sekunden.** Gemessen am 28.12.2026: 14 Ansagen und drei menschliche Meldungen, vertont, je dreimal durch die echte Spracherkennung geschickt (Flux, auf Deutsch eingestellt) und dann mit jedem Beginn zwischen 0,1 und 4 s nach dem Abheben durchgespielt. Die Begrüßung dauert dabei knapp 6 s.
+
+| | Frist 3000 (Standard) | Frist 2000 |
+|---|---|---|
+| Deutsche Ansage ohne lange Pause: Der Agent spricht nicht hinein, wenn sie beginnt bis | 2,5 s | 2,2 s |
+| Dieselbe Ansage beginnt später | Sie fällt in die Begrüßung und wird dort erkannt. Auf dem Band ist nur die Nachricht. | ebenso |
+| Ansage mit Pausen, deren erste Sätze nichts verraten („Hallo, hier ist Jonas. … Ich bin gerade nicht erreichbar. …“): erkannt, wenn sie beginnt bis | 2,7 s | 2,1 s |
+| Meldung eines Menschen: keine Überschneidung mit der Begrüßung, wenn sie beginnt bis | 2,0 s („Müller?“) bis 2,6 s | 2,0 s („Müller?“) bis 2,2 s |
+
+Zwei Grenzen gelten bei jeder Frist. Eine Ansage, die erst nach dem Ende der Begrüßung beginnt, hält der Agent für die Antwort eines Menschen; eine sehr kurze Begrüßung lässt ihr also weniger Zeit. Und englische Ansagen meldet eine auf Deutsch eingestellte Spracherkennung erst nach 3 bis 4 s: Die Begrüßung fällt dann immer hinein, erkannt werden sie trotzdem. Wann Ansagen auf echten Leitungen beginnen, ist nicht gemessen. Zum Vergleichen an echten Anrufen eignen sich `metrics.timeToFirstAudioMs` und `metrics.bargeIns`.
+
 ### Mailbox *(seit 0.21.2)*
 
 Ohne `voicemail` im Auftrag ändert sich nichts. Mit dem Feld hört der Agent nach dem Abheben zuerst zu und entscheidet an dem, was die Gegenseite sagt, ob eine Mailbox abgehoben hat:
 
 - **Mailbox:** Er wartet das Ende der Ansage ab, spricht statt der Begrüßung die Nachricht und legt auf, sobald sie ausgespielt ist. Mit `message: null` legt er ohne ein Wort auf. Das Gespräch endet als `call.ended` mit `endedReason: "voicemail"`. Den Grund behält es auch dann, wenn die Mailbox auflegt, bevor die Nachricht lief. Im Transkript stehen die Ansage und die Nachricht.
-- **Mensch:** Alles wie mit `firstSpeaker: "callee"`. Nach der Meldung wartet der Agent höchstens 0,8 s, ob die Gegenseite weiterspricht, und begrüßt dann. Schweigt die Gegenseite nach dem Abheben, begrüßt er nach 3 Sekunden.
-- **Ansage mit langer Pause:** Hält der Agent den ersten Satz einer Ansage für eine Meldung und begrüßt, läuft die Ansage danach über die Begrüßung weiter. Dann zählt das Gesagte zusammen: Klingt es nach einer Mailbox, wiederholt der Agent die Begrüßung nicht, sondern wartet den Ton ab und spricht die Nachricht. Was er in die Ansage sprach, landet nicht auf dem Band, aufgenommen wird erst nach dem Ton. Geprüft wird nur ein Satz, der in die laufende Begrüßung fällt. Wer erst danach spricht, antwortet auf sie.
+- **Mensch:** Alles wie mit `firstSpeaker: "callee"`. Nach der Meldung wartet der Agent höchstens 0,8 s, ob die Gegenseite weiterspricht, und begrüßt dann. Schweigt die Gegenseite nach dem Abheben, begrüßt er nach 3 Sekunden oder nach der [Wartezeit des Auftrags](#wartezeit-auf-das-erste-wort-seit-0217).
+- **Ansage mit langer Pause:** Hält der Agent den ersten Satz einer Ansage für eine Meldung und begrüßt, läuft die Ansage danach über die Begrüßung weiter. Dann zählt das Gesagte zusammen: Klingt es nach einer Mailbox, wiederholt der Agent die Begrüßung nicht, sondern wartet den Ton ab und spricht die Nachricht. Verrät der Satz noch nichts („Ich bin gerade nicht erreichbar.“), wiederholt er sie und prüft auch den nächsten Satz, der in sie hineinfällt (seit 0.21.7). Was er in die Ansage sprach, landet nicht auf dem Band, aufgenommen wird erst nach dem Ton. Geprüft wird nur ein Satz, der in die laufende Begrüßung fällt. Wer erst danach spricht, antwortet auf sie.
 
 **Erkannt** wird nur an eindeutigen Wendungen: das Wort Mailbox, Mobilbox, Sprachbox, Anrufbeantworter, Combox oder Voicemail; „nach dem (Signal-)Ton“ oder „Piep“; die Aufforderung, eine Nachricht zu hinterlassen; „sprechen Sie jetzt“; die Ansage des Netzes „Der Teilnehmer ist nicht erreichbar“. Dazu die englischen Gegenstücke. **Im Zweifel ist es ein Mensch:** „nicht erreichbar“ allein zählt nicht, so meldet sich auch ein KI-Assistent, der danach ein Gespräch führt. Ebenso wenig zählt die Frage „Möchten Sie eine Nachricht hinterlassen?“, sie ist ein Angebot an den Anrufer und keine Ansage. Eine nicht erkannte Mailbox bekommt die Begrüßung aufs Band, wie ohne das Feld.
 

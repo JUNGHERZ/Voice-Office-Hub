@@ -8,6 +8,11 @@
 import { config } from "../config.js";
 import { logger } from "../util/logger.js";
 import {
+  DEFAULT_FIRST_SPEAKER_WAIT_MS,
+  MAX_FIRST_SPEAKER_WAIT_MS,
+  MIN_FIRST_SPEAKER_WAIT_MS,
+} from "./firstSpeaker.js";
+import {
   checkOrder,
   DEFAULT_NOT_AFTER_MS,
   describeErrors,
@@ -73,6 +78,7 @@ export function publicOrder(o: StoredOrder): Record<string, unknown> {
     to: o.to,
     callerId: o.callerId,
     firstSpeaker: o.firstSpeaker,
+    ...(o.firstSpeakerWaitMs !== undefined ? { firstSpeakerWaitMs: o.firstSpeakerWaitMs } : {}),
     recording: o.recording,
     ringTimeoutSec: o.ringTimeoutSec,
     notAfter: o.notAfter.toISOString(),
@@ -207,6 +213,9 @@ export function callLimits(cfg: Pick<typeof config.outbound, "enabled" | "allowe
     maxConcurrent: cfg.maxConcurrent,
     minRingTimeoutSec: MIN_RING_TIMEOUT_SEC,
     maxRingTimeoutSec: cfg.ringTimeoutSec,
+    minFirstSpeakerWaitMs: MIN_FIRST_SPEAKER_WAIT_MS,
+    maxFirstSpeakerWaitMs: MAX_FIRST_SPEAKER_WAIT_MS,
+    defaultFirstSpeakerWaitMs: DEFAULT_FIRST_SPEAKER_WAIT_MS,
     defaultNotAfterSec: DEFAULT_NOT_AFTER_MS / 1000,
     maxNotAfterSec: MAX_NOT_AFTER_MS / 1000,
   };

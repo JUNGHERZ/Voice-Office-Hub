@@ -135,6 +135,9 @@ const OutboundSchema = new Schema(
     // es braucht.
     overlay: { type: Schema.Types.Mixed },
     firstSpeaker: { type: String, enum: ["agent", "callee"], default: "agent" },
+    // Wartezeit auf das erste Wort in ms (0.21.7). Fehlt, wenn der Auftrag keine nennt: Dann
+    // gilt die Vorgabe der Engine (outbound/firstSpeaker.ts).
+    firstSpeakerWaitMs: { type: Number },
     // Aufnahme nur, wenn der Auftrag sie einschaltet — unabhängig von der Vorgabe am Agenten.
     recording: { type: Boolean, default: false },
     // Mailbox (0.21.2): `{ message }`, `message: null` = auflegen ohne Nachricht. Mixed, damit

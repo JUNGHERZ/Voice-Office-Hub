@@ -33,7 +33,8 @@ const CREATE_DESCRIPTION = [
   "agent.resolve, dazu `transferTargets`; `customTools: []` und `mcpServers: []` schalten die eigenen",
   "Werkzeuge und MCP-Server des Agenten für diesen Anruf ab, nur als leere Liste), `agentRef`, `idempotencyKey`,",
   "`ringTimeoutSec`, `notAfter` (ISO-Zeit, Standard jetzt + 15 Minuten, höchstens 24 Stunden),",
-  "`firstSpeaker` (`agent` | `callee`),",
+  "`firstSpeaker` (`agent` | `callee`), `firstSpeakerWaitMs` (mit `callee` oder `voicemail`: so lange auf",
+  "das erste Wort warten, dann begrüßen; 1000 bis 5000, Standard 3000),",
   "`recording` (Standard false), `voicemail` (`{ message }`: bei einer Mailbox nach ihrer Ansage die",
   "Nachricht sprechen und auflegen, `message: null` = ohne Nachricht auflegen; Ende `endedReason: \"voicemail\"`).",
   "",
@@ -83,7 +84,9 @@ export async function callRoutes(app: FastifyInstance): Promise<void> {
         summary: "Grenzen für ausgehende Anrufe",
         description:
           "`enabled` (OUTBOUND_ENABLED), `allowedPrefixes`, `maxConcurrent`, `minRingTimeoutSec`/`maxRingTimeoutSec` " +
-          "(Spanne für `ringTimeoutSec`, ohne Angabe gilt das Maximum) und `defaultNotAfterSec`/`maxNotAfterSec` " +
+          "(Spanne für `ringTimeoutSec`, ohne Angabe gilt das Maximum), " +
+          "`minFirstSpeakerWaitMs`/`maxFirstSpeakerWaitMs`/`defaultFirstSpeakerWaitMs` (Spanne und Vorgabe für " +
+          "`firstSpeakerWaitMs`) und `defaultNotAfterSec`/`maxNotAfterSec` " +
           "(Frist für `notAfter` ab jetzt). Dieselben Werte, gegen die ein Auftrag geprüft wird.",
       },
       preHandler: requireAuth,
