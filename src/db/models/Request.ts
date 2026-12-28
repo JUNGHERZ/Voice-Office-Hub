@@ -90,6 +90,8 @@ const MetricsSchema = new Schema(
     // ohne sie wären die Mengen oben nur eine Untergrenze der tatsächlichen Rechnung.
     llmCacheWriteTokens: { type: Number },
     llmCompletionTokens: { type: Number },
+    // Davon zum Nachdenken (0.21.8). Ohne die Zahl ist ein nachdenkendes Modell nur ein langsames.
+    llmReasoningTokens: { type: Number },
     llmRequests: { type: Number },
     llmAbortedRequests: { type: Number },
     // Ausfallbild der Modellkette (0.18.0): ohne diese zwei wäre ein Anbieterausfall

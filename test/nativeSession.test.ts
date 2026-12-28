@@ -1891,6 +1891,109 @@ test("Modellkette: eine Angabe ohne Komma verhält sich wie vor 0.18.0", async (
   s.session.close();
 });
 
+// ── Nachdenken je Stufe (0.21.8) ────────────────────────────────────────────
+
+const REASONING_CHAIN = "azure/gpt-6.1-terra@germanywestcentral?reasoning=none,bedrock/claude-haiku-4-5@eu-central-1";
+
+test("Nachdenken: Die Angabe an Stufe 1 gilt nur dort, die Kennzahl nennt den reinen Namen", async () => {
+  const s = makeSession([echoLlm("Gern.")], "Hallo!", {
+    agent: { think: { source: "requesty", model: REASONING_CHAIN, temperature: 0.5 } },
+  });
+  await s.session.start();
+  s.stt.turn("Hallo?");
+  await settle();
+  assert.equal(s.llmCalls[0]!.model, "azure/gpt-6.1-terra@germanywestcentral", "kein Anhang auf der Leitung");
+  assert.equal(s.llmCalls[0]!.reasoningEffort, "none");
+  assert.equal(s.session.getUsage()!.llmModel, "azure/gpt-6.1-terra@germanywestcentral");
+  s.session.close();
+});
+
+test("Nachdenken: Weicht die Kette aus, schickt die Ausweichstufe das Feld nicht", async () => {
+  const s = makeSession(
+    [
+      async () => {
+        throw new Error("Anbieter weg (502)");
+      },
+      echoLlm("Ich bin die zweite Stufe."),
+    ],
+    "Hallo!",
+    { agent: { think: { source: "requesty", model: REASONING_CHAIN, temperature: 0.5 } } },
+  );
+  await s.session.start();
+  s.stt.turn("Hallo?");
+  await waitFor(() => s.llmCalls.length === 2);
+  await settle();
+  assert.equal(s.llmCalls[0]!.reasoningEffort, "none");
+  assert.equal("reasoningEffort" in s.llmCalls[1]!, false, "bei Claude schaltete der Wert das Nachdenken erst ein");
+  assert.equal(s.llmCalls[1]!.model, "bedrock/claude-haiku-4-5@eu-central-1");
+  assert.equal(s.llmCalls[1]!.promptCache, config.llm.promptCache);
+  const usage = s.session.getUsage()!;
+  assert.equal(usage.llmModel, "bedrock/claude-haiku-4-5@eu-central-1");
+  assert.equal(usage.llmFallbacks, 1);
+  s.session.close();
+});
+
+test("Nachdenken: Ohne Angabe fehlt das Feld; ein unbekannter Wert kostet kein Gespräch", async () => {
+  for (const model of ["nur/eins", "nur/eins?reasoning=turbo", "nur/eins?resoning=none"]) {
+    const s = makeSession([echoLlm("Alles wie gehabt.")], "Hallo!", {
+      agent: { think: { source: "requesty", model, temperature: 0.5 } },
+    });
+    await s.session.start();
+    s.stt.turn("Hallo?");
+    await settle();
+    assert.equal(s.llmCalls[0]!.model, "nur/eins", model);
+    assert.equal("reasoningEffort" in s.llmCalls[0]!, false, model);
+    assert.ok(s.tts.texts.includes("Alles wie gehabt."), model);
+    s.session.close();
+  }
+});
+
+test("Nachdenken: Ein Agent ohne eigenes Modell erbt die Angabe aus LLM_MODEL", async () => {
+  const prev = config.llm.model;
+  config.llm.model = "erbe/eins?reasoning=medium,erbe/zwei";
+  try {
+    const s = makeSession([echoLlm("Gern.")], "Hallo!", { agent: { think: { source: "requesty", model: "", temperature: 0.5 } } });
+    await s.session.start();
+    s.stt.turn("Hallo?");
+    await settle();
+    assert.equal(s.llmCalls[0]!.model, "erbe/eins");
+    assert.equal(s.llmCalls[0]!.reasoningEffort, "medium");
+    s.session.close();
+  } finally {
+    config.llm.model = prev;
+  }
+});
+
+test("Nachdenken: Denk-Token werden über alle Runden summiert, ohne sie fehlt das Feld", async () => {
+  const thinking = (reasoningTokens?: number): LlmHandler => async (_req, onDelta) => {
+    onDelta("Gern.");
+    return {
+      content: "Gern.",
+      toolCalls: [],
+      usage: { promptTokens: 100, completionTokens: 250, cachedTokens: 0, cacheWriteTokens: 0, ...(reasoningTokens ? { reasoningTokens } : {}) },
+    };
+  };
+  const s = makeSession([thinking(214), thinking(), thinking(36)]);
+  await s.session.start();
+  for (const [i, text] of ["Eins?", "Zwei?", "Drei?"].entries()) {
+    s.stt.turn(text);
+    await waitFor(() => s.llmCalls.length === i + 1);
+    await settle();
+  }
+  const usage = s.session.getUsage()!;
+  assert.equal(usage.llmReasoningTokens, 250);
+  assert.equal(usage.llmCompletionTokens, 750, "Denk-Token sind darin schon enthalten");
+  s.session.close();
+
+  const quiet = makeSession([thinking()]);
+  await quiet.session.start();
+  quiet.stt.turn("Hallo?");
+  await waitFor(() => quiet.llmCalls.length === 1);
+  await settle();
+  assert.equal("llmReasoningTokens" in quiet.session.getUsage()!, false);
+  quiet.session.close();
+});
+
 // ── Ausgehend: die Gegenseite spricht zuerst (0.20.0) ────────────────────────
 
 test("firstSpeaker callee: start() schweigt und wartet auf die Gegenseite", async () => {

@@ -1464,6 +1464,27 @@ test("Metriken: ohne LLM-Bericht bleiben die Felder leer", async () => {
   assert.equal(s.repo.metrics?.llmModel, undefined);
   assert.equal(s.repo.metrics?.llmCacheWriteTokens, undefined);
   assert.equal(s.repo.metrics?.llmAbortedRequests, undefined);
+  assert.equal(s.repo.metrics?.llmReasoningTokens, undefined);
+});
+
+// 0.21.8: Ohne diese Zahl ist ein nachdenkendes Modell in den Messwerten nur ein langsames.
+test("Metriken: Denk-Token landen im finalizeRequest, ohne sie bleibt das Feld weg", async () => {
+  for (const llmReasoningTokens of [408, undefined]) {
+    const s = makeCall();
+    await s.start();
+    s.session.usage = {
+      llmModel: "sference/deepseek-v4.1-flash",
+      llmPromptTokens: 1900,
+      llmCachedPromptTokens: 0,
+      llmCompletionTokens: 433,
+      llmRequests: 1,
+      ...(llmReasoningTokens ? { llmReasoningTokens } : {}),
+    };
+    s.client.emitStasisEnd(s.channel);
+    await settle(6);
+    assert.equal(s.repo.metrics?.llmReasoningTokens, llmReasoningTokens);
+    assert.equal("llmReasoningTokens" in s.repo.metrics!, llmReasoningTokens !== undefined);
+  }
 });
 
 // 0.18.2: Cache-Schreiben und abgebrochene Streams — beide fallen beim Anbieter an.

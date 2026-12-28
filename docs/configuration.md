@@ -10,7 +10,7 @@ Die gesamte Komponente wird über **ENV-Variablen** gesteuert (siehe [.env.examp
 | `LLM_PROVIDER` | `requesty` | `requesty` (BYO-Router) oder `deepgram` (managed) für den live `think`-Schritt. |
 | `REQUESTY_API_KEY` | — | Auth für den Requesty-Router (Think + Summary). |
 | `REQUESTY_BASE_URL` | `https://router.requesty.ai/v1` | OpenAI-kompatibler Endpunkt. |
-| `LLM_MODEL` | `openai/gpt-4o` | Konversations-Modell (Requesty-ID, z. B. `vertex/gemini-3.1-flash-lite@eu`); pro Agent überschreibbar. **Seit 0.18.0 kommagetrennt als Modellkette** — erste Stufe primär, danach die Ausweichstufen: `sference/deepseek-v4.1-flash,sference/deepseek-v4-flash-0731,bedrock/claude-haiku-4-5@eu-central-1`. Siehe [Modellkette](#modellkette-ausweichstufen-bei-anbieterausfall). |
+| `LLM_MODEL` | `openai/gpt-4o` | Konversations-Modell (Requesty-ID, z. B. `vertex/gemini-3.1-flash-lite@eu`); pro Agent überschreibbar. **Seit 0.18.0 kommagetrennt als Modellkette** — erste Stufe primär, danach die Ausweichstufen: `sference/deepseek-v4.1-flash,sference/deepseek-v4-flash-0731,bedrock/claude-haiku-4-5@eu-central-1`. Siehe [Modellkette](#modellkette-ausweichstufen-bei-anbieterausfall). Seit 0.21.8 je Stufe mit [Angabe zum Nachdenken](#nachdenken-je-stufe-seit-0218), etwa `?reasoning=none`. |
 | `LLM_FIRST_TOKEN_TIMEOUT_MS` *(0.18.0)* | `2000` | Zeitbudget bis zum **ersten Token** je Kettenstufe; `0` schaltet den Wächter ab. Deckt Verbindung, Header und das erste Delta ab — danach greift er nicht mehr, ein langsam weiterlaufender Stream wird nicht abgeschnitten. |
 | `LLM_PROMPT_CACHE` *(0.8.9)* | `true` | Setzt einen Prompt-Caching-Breakpoint auf den System-Prompt. Greift **nur bei Claude-Modellen** — alle anderen Anbieter bekommen den Request unverändert, weil sie die Anthropic-Blockform nicht kennen. Wirkt zudem erst ab dem Mindest-Präfix des Modells (Haiku 4.5: 4096 Tokens ≈ 11.300 Zeichen deutscher Prompt); darunter ignoriert die API den Block kostenneutral und die Engine loggt das einmal je Anruf. |
 | `MONGO_URI` | `mongodb://127.0.0.1:27017/voiceagent` | Lokal **oder** externes (repliziertes) Set. |
@@ -178,7 +178,7 @@ Die eigene Kaskade **Flux-STT → Requesty-LLM → Streaming-TTS** nutzt dieselb
 | Feld | Wirkung im native-Modus |
 | --- | --- |
 | `listen.model` | Muss ein `flux-*`-Modell sein (modellintegriertes Turn-Taking); steht `nova-3`, fällt die Engine mit Warnung auf `flux-general-multi` zurück. `eot_threshold`/`eot_timeout_ms`/`keyterms` gehen 1:1 an Flux, der Sprach-Hinweis wird abgeleitet (s. o.); `smart_format` ist wirkungslos. |
-| `think.model` / `temperature` / `context_length` | Requesty-Modell (SSE-Streaming mit Tool-Calling), Temperatur (GPT-5/o1/o3-Guard), Zeichenbudget der Historie (`"max"`/leer = `NATIVE_CONTEXT_CHARS`). `think.source` wird ignoriert — native ist immer BYO-Requesty. `model` darf eine kommagetrennte [Modellkette](#modellkette-ausweichstufen-bei-anbieterausfall) sein (0.18.0). |
+| `think.model` / `temperature` / `context_length` | Requesty-Modell (SSE-Streaming mit Tool-Calling), Temperatur (GPT-5/o1/o3-Guard), Zeichenbudget der Historie (`"max"`/leer = `NATIVE_CONTEXT_CHARS`). `think.source` wird ignoriert — native ist immer BYO-Requesty. `model` darf eine kommagetrennte [Modellkette](#modellkette-ausweichstufen-bei-anbieterausfall) sein (0.18.0), je Stufe mit [Angabe zum Nachdenken](#nachdenken-je-stufe-seit-0218) (0.21.8). |
 | `speak.provider` / `model` / `voice` *(erweitert 0.8.0)* | TTS-Matrix (`src/native/ttsFactory.ts`): `deepgram` → Aura-2-Streaming (`Clear` für Barge-in); `eleven_labs` → ElevenLabs-`stream-input` (`pcm_8000`, Voice-ID in `voice`, Modell-Default `eleven_flash_v2_5`; Barge-in trennt die Verbindung hart, der nächste Satz verbindet lazy neu); `mistral` → Voxtral über HTTP/SSE (`POST /v1/audio/speech`, ein Request je Satz, Stimm-ID in `voice`, Modell-Default `voxtral-mini-tts-latest`); `azure` → Azure Neural TTS über REST (`POST /cognitiveservices/v1`, SSML-Body, ein Request je Satz, Stimmname in `model`, nativ 8/16 kHz). Unvollständige Konfiguration → Warnung + Aura-Fallback; **ein Anruf scheitert nie an der TTS-Auswahl**. |
 | Sample-Rate bei Voxtral | Voxtral gibt **fest 24 kHz** aus und wird serverseitig auf `AUDIO_SAMPLE_RATE` heruntergerechnet (`src/audio/resample.ts`: Polyphase-FIR, Cutoff 3600 Hz). Nackte Dezimation wäre als metallisches Sirren im Sprachband hörbar. Nicht unterstütztes Ratenpaar → Aura-Fallback. |
 | `speak.stability` / `similarityBoost` / `speed` *(0.6.13, `speed` für Azure 0.8.10)* | ElevenLabs-`voice_settings` (nur native Kaskade; im Deepgram-Agent-Modus gelten die Voice-Defaults aus dem ElevenLabs-Dashboard): `stability`/`similarityBoost` 0–1, `speed` 0.7–1.2 (außerhalb wird geklemmt). Unset = Voice-Default. **`speed` gilt auch für Azure** — dort als `<prosody rate>` im SSML, Multiplikator 0,5–2,0 (außerhalb geklemmt, mit Warn-Log); unset lässt das `prosody`-Tag ganz weg. Gemessen an Seraphina, gleicher Satz: Standard 8,35 s, 1.1 → 7,64 s, 1.2 → 6,94 s, 1.3 → 6,21 s. Welche Provider den Regler anbieten, steht als `knobs` im Katalog `src/tts/catalog.ts`. UI: Modal „Erweiterte Stimm-Einstellungen" im Agent-Formular. |
@@ -652,6 +652,24 @@ Sinnvoll sind **verschiedene Anbieter** — zwei Stufen beim selben nützen bei 
 
 **Sichtbarkeit.** Ein Ausweichen bleibt nicht im Log verborgen: `metrics.llmModel` trägt das Modell, das *tatsächlich* geantwortet hat, `metrics.llmFallbacks` zählt die Runden, die eine Ausweichstufe beantwortet hat, und `metrics.llmErrors` alle gescheiterten Versuche — auch dann, wenn **alle** Stufen scheitern und es gar keinen erfolgreichen Aufruf gab. Steht in einem Anruf `llmFallbacks` auf einer Zahl, hatte das Primärmodell in diesem Gespräch ein Problem. Zusätzlich schreibt die Engine je Wechsel eine Warnung mit Stufe, Modell und Grund.
 
+#### Nachdenken je Stufe *(seit 0.21.8)*
+
+Neuere Modelle denken von sich aus nach, bevor sie antworten. Am Telefon ist das Stille, und für `LLM_FIRST_TOKEN_TIMEOUT_MS` zählt es nicht als erstes Token: Der Wächter läuft weiter, und die nächste Stufe springt ein, obwohl das Modell gesund ist. Hinter jedem Modellnamen darf deshalb stehen, wie viel es nachdenken soll:
+
+```
+LLM_MODEL=azure/gpt-6.1-terra@germanywestcentral?reasoning=none,bedrock/claude-haiku-4-5@eu-central-1
+```
+
+Erlaubt sind `none`, `low`, `medium` und `high`. Der Wert geht unverändert als `reasoning_effort` an den Router, und nur bei dieser Stufe. Ohne Angabe wird nichts geschickt, dann entscheidet das Modell selbst. Die Schreibweise gilt überall, wo eine Kette stehen darf: in `LLM_MODEL`, `SUMMARY_MODEL`, `LOCALIZE_MODEL`, `agent.think.model` (auch im Overlay) und `agent.summary.model`. Überall sonst zählt der reine Name: bei Dubletten, bei der Temperatur, beim Prompt-Cache und in `metrics.llmModel`.
+
+- **Bei Claude nie `none`.** Der Router macht daraus ein Denkbudget von 1024 Token ([Doku des Routers](https://docs.requesty.ai/features/reasoning)). Was andere Modelle schnell macht, schaltet bei Claude das Nachdenken also erst ein. Gemessen am 28.12.2026 mit Haiku 4.5: ohne Angabe keine Denk-Token, mit `none` im Schnitt 192 je Antwort. Eine Stufe mit Haiku 4.5 bleibt deshalb ohne Angabe.
+- **Wer eine Stufe nachdenken lässt, prüft `LLM_FIRST_TOKEN_TIMEOUT_MS`.** Dauert das Nachdenken länger als das Zeitbudget, antwortet jedes Mal die nächste Stufe. Zu sehen ist es an `metrics.llmFallbacks`, das Nachdenken selbst an `metrics.llmReasoningTokens`.
+- **Ein Tippfehler kostet kein Gespräch.** Versteht die Engine einen Anhang nicht, steht eine Warnung im Log, bei den ENV-Variablen schon beim Start, und die Stufe läuft ohne ihn.
+- **`LOCALIZE_MODEL`:** Bei einer Stufe mit Angabe entfällt die feste Grenze von 1000 Ausgabe-Token. Denk-Token zählten darin mit, und Claude-Modelle lehnten die Anfrage ganz ab.
+- **Der Deepgram-Pfad** baut die Anfrage selbst. Dort bleibt die Angabe ohne Wirkung, und die Engine warnt beim Verbindungsaufbau. `think.reasoning_mode` gilt weiterhin nur für von Deepgram gehostete Modelle.
+
+Ob ein Modell ohne Nachdenken noch richtig antwortet, gehört am eigenen Prompt geprüft. Mit einem kurzen Prompt denkt kaum eines nach, der Unterschied zeigt sich erst mit dem echten.
+
 ### LLM-Verbrauch je Anruf
 
 Auf dem `native`- und dem `duplex`-Pfad meldet die Engine je Anruf **Mengen, keine Beträge** (`metrics` am Request und im Ereignis `call.ended`) — den Preis rechnet der Betreiber mit seinen eigenen Konditionen. Beim gebündelten Deepgram-Voice-Agent bleiben die Felder leer: Dort denkt der Anbieter selbst und meldet keine Token. Erfasst sind die Gesprächsrunden der Session; Begrüßungs-Prompt, Laufzeit-Übersetzung und Summary laufen über eigene Aufrufe und stecken nicht darin.
@@ -663,13 +681,14 @@ Auf dem `native`- und dem `duplex`-Pfad meldet die Engine je Anruf **Mengen, kei
 | `llmCachedPromptTokens` | Davon Cache-Treffer (bei Claude rund 10 % des Eingabepreises). |
 | `llmCacheWriteTokens` *(0.18.2)* | Davon neu in den Cache geschrieben (bei Claude rund 125 %). Fällt mit `LLM_PROMPT_CACHE` und einem Präfix über der Mindestlänge in der Regel einmal je Anruf an, im ersten Turn. |
 | `llmCompletionTokens` | Ausgabe aller fertigen Aufrufe. |
+| `llmReasoningTokens` *(0.21.8)* | Davon zum Nachdenken gebraucht, bevor die Antwort begann. Fehlt das Feld, hat kein Modell nachgedacht oder der Anbieter meldet es nicht. Siehe [Nachdenken je Stufe](#nachdenken-je-stufe-seit-0218). |
 | `llmRequests` | Anzahl fertiger Aufrufe. |
 | `llmAbortedRequests` *(0.18.2)* | Streams, die vor ihrem Ergebnis endeten: verworfene Spekulation (`NATIVE_EAGER_EOT`), Barge-in, eine eingeschobene Ansage oder Auflegen während der Antwort. |
 | `llmErrors` / `llmFallbacks` | Ausfallbild der Modellkette, siehe oben. |
 
 Den TTS-Verbrauch beschreibt [docs/tts-provider.md](tts-provider.md#abrechnungsbasis): gesendete Zeichen (`ttsCharacters`), bei ElevenLabs Credits (`ttsCredits`), bei Anbietern mit Abrechnung nach Zeit die gemeldete Audiozeit (`ttsAudioSeconds`, 0.19.5).
 
-Treffer und Schreibvorgänge sind **Teilmengen** von `llmPromptTokens`, nicht zusätzlich: Zum Normalpreis zählen `llmPromptTokens − llmCachedPromptTokens − llmCacheWriteTokens`. Für abgebrochene Streams meldet der Anbieter keine Mengen, berechnet die Eingabe aber trotzdem; eine brauchbare Schätzung ist `llmAbortedRequests × llmPromptTokens / llmRequests`. `llmCacheWriteTokens`, `llmAbortedRequests`, `llmErrors` und `llmFallbacks` stehen nur dort, wo der Wert größer null ist — ein Anruf ohne solche Ereignisse trägt keine Nullen.
+Treffer und Schreibvorgänge sind **Teilmengen** von `llmPromptTokens`, nicht zusätzlich: Zum Normalpreis zählen `llmPromptTokens − llmCachedPromptTokens − llmCacheWriteTokens`. Ebenso steckt `llmReasoningTokens` schon in `llmCompletionTokens` und kostet dasselbe wie jede andere Ausgabe. Für abgebrochene Streams meldet der Anbieter keine Mengen, berechnet die Eingabe aber trotzdem; eine brauchbare Schätzung ist `llmAbortedRequests × llmPromptTokens / llmRequests`. `llmCacheWriteTokens`, `llmReasoningTokens`, `llmAbortedRequests`, `llmErrors` und `llmFallbacks` stehen nur dort, wo der Wert größer null ist — ein Anruf ohne solche Ereignisse trägt keine Nullen.
 
 ## Tools (Function Calling)
 

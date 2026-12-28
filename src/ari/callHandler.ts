@@ -953,6 +953,7 @@ async function runAgentCall(
         metrics.llmCachedPromptTokens = usage.llmCachedPromptTokens;
         if (usage.llmCacheWriteTokens) metrics.llmCacheWriteTokens = usage.llmCacheWriteTokens;
         metrics.llmCompletionTokens = usage.llmCompletionTokens;
+        if (usage.llmReasoningTokens) metrics.llmReasoningTokens = usage.llmReasoningTokens;
         metrics.llmRequests = usage.llmRequests;
       }
       // Unabhängig von llmRequests: Scheitern ALLE Stufen, gab es keinen erfolgreichen

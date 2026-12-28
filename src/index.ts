@@ -13,6 +13,7 @@ import { startRequestRetention } from "./db/requestRetention.js";
 import { callRepo } from "./db/callRepo.js";
 import { startAri } from "./ari/ariClient.js";
 import { audioSocketServer } from "./ari/audiosocketServer.js";
+import { readModelChain } from "./llm/chain.js";
 import { startOutboundWorker } from "./outbound/worker.js";
 import { registerAllTools } from "./tools/index.js";
 import { printBanner } from "./util/banner.js";
@@ -78,6 +79,12 @@ async function main(): Promise<void> {
       abweichend: drift.fields,
     });
   }
+
+  // Anhänge an den Modellnamen (0.21.8) schon beim Start prüfen: Ein Tippfehler fiele sonst erst
+  // im Gespräch auf, und dort nur als langsames Modell.
+  readModelChain(config.llm.model, log, { variable: "LLM_MODEL" });
+  readModelChain(config.summary.model, log, { variable: "SUMMARY_MODEL" });
+  readModelChain(config.localize.model, log, { variable: "LOCALIZE_MODEL" });
 
   if (!config.echoTest && !config.deepgram.apiKey) {
     log.warn("DEEPGRAM_API_KEY ist leer — Anrufe scheitern bis ein Key gesetzt ist.");

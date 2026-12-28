@@ -15,8 +15,7 @@
  */
 import { config } from "../config.js";
 import { logger } from "../util/logger.js";
-import { runOverChain } from "./chain.js";
-import { parseModelChain } from "./models.js";
+import { readModelChain, runOverChain } from "./chain.js";
 
 const log = logger.child({ mod: "localize" });
 
@@ -145,8 +144,8 @@ export async function chatJson(
   // Ein Abbruch über `signal` beendet die Kette sofort — er kommt vom Teardown,
   // nicht vom Anbieter.
   const { value } = await runOverChain(
-    parseModelChain(model),
-    async (stageModel) => {
+    readModelChain(model, log),
+    async (stage) => {
       const res = await fetch(`${config.llm.requestyBaseUrl.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         headers: {
@@ -154,13 +153,16 @@ export async function chatJson(
           Authorization: `Bearer ${config.llm.requestyApiKey}`,
         },
         body: JSON.stringify({
-          model: stageModel,
+          model: stage.model,
           messages: [
             { role: "system", content: system },
             { role: "user", content: user },
           ],
           temperature: 0,
-          max_tokens: 1000,
+          // Sagt die Stufe etwas zum Nachdenken (0.21.8), entfällt die Grenze: Denk-Token zählen
+          // darin mit und schnitten das JSON ab. Claude lehnt die Anfrage sogar ganz ab, sein
+          // Denkbudget beginnt bei 1024 (gemessen am 28.12.2026: HTTP 400).
+          ...(stage.reasoning ? { reasoning_effort: stage.reasoning } : { max_tokens: 1000 }),
           // Best-effort — nicht jedes geroutete Modell honoriert es; das robuste Parsen fängt den Rest.
           response_format: { type: "json_object" },
         }),
@@ -169,7 +171,7 @@ export async function chatJson(
 
       if (!res.ok) {
         const body = await res.text().catch(() => "");
-        log.warn("Localize-Request fehlgeschlagen", { status: res.status, model: stageModel, body });
+        log.warn("Localize-Request fehlgeschlagen", { status: res.status, model: stage.model, body });
         throw new Error(`Requesty ${res.status}`);
       }
       const json = (await res.json()) as ChatCompletionResponse;

@@ -12,7 +12,7 @@ import {
   parseDeepgramRegion,
   type DeepgramRegion,
 } from "./deepgram/endpoints.js";
-import { parseModelChain } from "./llm/models.js";
+import { parseModelChain, type ModelStage } from "./llm/models.js";
 
 function opt(name: string, fallback = ""): string {
   return process.env[name] ?? fallback;
@@ -58,7 +58,7 @@ export interface Config {
      */
     model: string;
     /** `model` aufgelöst: erste Stufe primär, danach die Ausweichstufen. */
-    modelChain: string[];
+    modelChain: ModelStage[];
     /**
      * Zeitbudget bis zum ersten Token je Kettenstufe (ms), 0 = aus. Ohne diesen
      * Wächter deckt die Kette nur schnelle Fehler ab; ein Anbieter, der die
@@ -248,13 +248,13 @@ export interface Config {
     prompt: string;
     /** Rohwert aus `SUMMARY_MODEL`, seit 0.18.0 kommagetrennte Kette erlaubt. */
     model: string;
-    modelChain: string[];
+    modelChain: ModelStage[];
   };
   /** Laufzeit-Lokalisierung fest hinterlegter Ansagen (One-Shot, eigenes günstiges Modell). */
   localize: {
     /** Rohwert aus `LOCALIZE_MODEL`, seit 0.18.0 kommagetrennte Kette erlaubt. */
     model: string;
-    modelChain: string[];
+    modelChain: ModelStage[];
   };
   /** Stille-Reengagement (0.6.27): Nachfassen, wenn der Anrufer schweigt. */
   idle: {

@@ -32,7 +32,8 @@ import { config } from "../config.js";
 import { DEFAULT_FIRST_SPEAKER_WAIT_MS } from "../outbound/firstSpeaker.js";
 import { hasEndCue, looksLikeVoicemail, pcmRms, type VoicemailPlan } from "../outbound/voicemail.js";
 import type { TurnGate } from "../duplex/controller.js";
-import { modelSupportsTemperature, parseModelChain } from "../llm/models.js";
+import { readModelChain } from "../llm/chain.js";
+import { modelSupportsTemperature, type ModelStage } from "../llm/models.js";
 import { BUILTIN_TOOL_NAMES } from "../tools/names.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
@@ -212,6 +213,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
   private readonly deps: NativeSessionDeps;
   private readonly history: ConversationHistory;
   private readonly tools: OpenAiTool[];
+  /** Modellkette dieses Gesprächs (0.18.0): erste Stufe primär, danach die Ausweichstufen. */
+  private readonly chain: ModelStage[];
   private readonly log;
 
   private started = false;
@@ -404,6 +407,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.deps = { ...defaultDeps, ...depsOverride };
     this.log = logger.child({ mod: "native", callId });
     this.tools = toOpenAiTools(functions);
+    // Einmal je Gespräch gelesen: Ein unverstandener Anhang steht damit einmal im Log, nicht je Turn.
+    this.chain = readModelChain(agent.think.model || config.llm.model, this.log, { agent: agent.name });
     this.history = new ConversationHistory(
       agent.prompt,
       agent.think.context_length ?? config.native.contextChars,
@@ -769,6 +774,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
             llmCachedPromptTokens: llm.cachedPromptTokens,
             ...(llm.cacheWriteTokens ? { llmCacheWriteTokens: llm.cacheWriteTokens } : {}),
             llmCompletionTokens: llm.completionTokens,
+            ...(llm.reasoningTokens ? { llmReasoningTokens: llm.reasoningTokens } : {}),
             llmRequests: llm.requests,
           }
         : {}),
@@ -1056,6 +1062,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     /** Neu in den Prompt-Cache geschrieben (0.18.2) — wie die Treffer Teil von promptTokens. */
     cacheWriteTokens: 0,
     completionTokens: 0,
+    /** Davon zum Nachdenken (0.21.8) — Teil von completionTokens. */
+    reasoningTokens: 0,
     requests: 0,
     /** Gescheiterte LLM-Versuche (0.18.0) — inklusive der, die eine Ausweichstufe aufgefangen hat. */
     errors: 0,
@@ -1671,8 +1679,6 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     const abort = new AbortController();
     this.activeAbort = abort;
     if (spec) spec.abort = abort;
-    // Modellkette (0.18.0): erste Stufe primär, danach die Ausweichstufen.
-    const chain = parseModelChain(this.agent.think.model || config.llm.model);
     let firstRound = true;
 
     try {
@@ -1688,7 +1694,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         // darf der nächsten keinen halben Satz vererben.
         let chunker = createSentenceChunker(config.native.minSentenceChars);
         const runStage = async (
-          stageModel: string,
+          stage: ModelStage,
           emitted: { value: boolean },
         ): Promise<LlmStreamResult> => {
           chunker = createSentenceChunker(config.native.minSentenceChars);
@@ -1696,7 +1702,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
             {
               baseUrl: config.llm.requestyBaseUrl,
               apiKey: config.llm.requestyApiKey,
-              model: stageModel,
+              model: stage.model,
               // Spekulative Runde 1: User-Turn nur im Request, NICHT in der Historie —
               // die wird erst beim bestätigten EndOfTurn nachgezogen.
               messages:
@@ -1705,9 +1711,11 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
                   : this.history.messages(),
               ...(this.tools.length ? { tools: this.tools } : {}),
               // Modell-Eigenheiten gelten je Stufe, nicht für die Kette als Ganzes.
-              ...(modelSupportsTemperature(stageModel)
+              ...(modelSupportsTemperature(stage.model)
                 ? { temperature: this.agent.think.temperature }
                 : {}),
+              // Ebenso das Nachdenken (0.21.8): Was ein Modell schnell macht, bremst das nächste.
+              ...(stage.reasoning ? { reasoningEffort: stage.reasoning } : {}),
               promptCache: config.llm.promptCache,
               firstTokenTimeoutMs: config.llm.firstTokenTimeoutMs,
               signal: abort.signal,
@@ -1727,7 +1735,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
           );
         };
         // Verbucht wird in streamOverChain — dort, wo der Stream endet.
-        const result = await this.streamOverChain(chain, runStage, abort);
+        const result = await this.streamOverChain(this.chain, runStage, abort);
         if (gen !== this.generation || this.closed) return;
         if (spec && firstRound && !spec.open) {
           // Nichts darf nach außen (TTS/Historie/Tools), bevor das EndOfTurn bestätigt.
@@ -1814,28 +1822,29 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    * im Satz überschreiben. Ein Barge-in-Abbruch beendet die Kette sofort.
    */
   private async streamOverChain(
-    chain: string[],
-    runStage: (model: string, emitted: { value: boolean }) => Promise<LlmStreamResult>,
+    chain: ModelStage[],
+    runStage: (stage: ModelStage, emitted: { value: boolean }) => Promise<LlmStreamResult>,
     abort: AbortController,
   ): Promise<LlmStreamResult> {
     if (!chain.length) throw new Error("LLM: keine Modellangabe");
     let last: unknown;
     for (let stage = 0; stage < chain.length; stage++) {
-      const model = chain[stage] as string;
+      const current = chain[stage] as ModelStage;
+      const model = current.model;
       const emitted = { value: false };
       // Jeder Ausgang wird hier verbucht — geglückt, abgebrochen, gescheitert — und zwar im
       // selben Schritt, in dem der Stream llmInFlight verlässt (finally). Ein getUsage()
       // zwischen beidem sähe ihn sonst in keiner Zahl.
       this.llmInFlight += 1;
       try {
-        const result = await runStage(model, emitted);
+        const result = await runStage(current, emitted);
         this.recordUsage(model, result);
         if (stage > 0) {
           this.llmUsage.fallbacks += 1;
           this.log.warn("Ausweichmodell hat geantwortet", {
             model,
             stage: stage + 1,
-            primaer: chain[0],
+            primaer: chain[0]?.model,
           });
         }
         return result;
@@ -1851,7 +1860,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
         this.log.warn("Modellstufe fehlgeschlagen — nächste Stufe der Kette", {
           model,
           stage: stage + 1,
-          next: chain[stage + 1],
+          next: chain[stage + 1]?.model,
           err: String(err),
         });
       } finally {
@@ -1875,10 +1884,12 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.llmUsage.cachedPromptTokens += u.cachedTokens ?? 0;
     this.llmUsage.cacheWriteTokens += u.cacheWriteTokens ?? 0;
     this.llmUsage.completionTokens += u.completionTokens ?? 0;
+    this.llmUsage.reasoningTokens += u.reasoningTokens ?? 0;
     this.log.debug("LLM-Nutzung", {
       model,
       promptTokens: u.promptTokens,
       completionTokens: u.completionTokens,
+      reasoningTokens: u.reasoningTokens,
       cachedTokens: u.cachedTokens,
       cacheWriteTokens: u.cacheWriteTokens,
     });

@@ -10,8 +10,8 @@ import * as repo from "../db/repository.js";
 import type { TranscriptTurn } from "../db/repository.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
-import { runOverChain } from "./chain.js";
-import { parseModelChain } from "./models.js";
+import { readModelChain, runOverChain } from "./chain.js";
+import { modelNames } from "./models.js";
 
 const log = logger.child({ mod: "summarize" });
 
@@ -28,14 +28,14 @@ export async function summarizeTranscript(
   // Modellkette (0.18.0): `SUMMARY_MODEL` bzw. `agent.summary.model` darf kommagetrennt
   // Ausweichstufen tragen. Ein One-Shot nach dem Gespräch hat keinen Latenzdruck —
   // hier kostet ein zweiter Versuch nichts als ein paar hundert Millisekunden.
-  const chain = parseModelChain(model || config.llm.model);
+  const chain = readModelChain(model || config.llm.model, log);
   const transcriptText = transcript
     .map((t) => `[${t.t.toFixed(1)}s] ${t.speaker}: ${t.text}`)
     .join("\n");
 
   const { value: text, model: usedModel } = await runOverChain(
     chain,
-    async (stageModel) => {
+    async (stage) => {
       const res = await fetch(`${config.llm.requestyBaseUrl.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         headers: {
@@ -43,18 +43,20 @@ export async function summarizeTranscript(
           Authorization: `Bearer ${config.llm.requestyApiKey}`,
         },
         body: JSON.stringify({
-          model: stageModel,
+          model: stage.model,
           messages: [
             { role: "system", content: prompt },
             { role: "user", content: transcriptText },
           ],
           temperature: 0.3,
+          // Nachdenken nur, wenn die Stufe etwas dazu sagt (0.21.8).
+          ...(stage.reasoning ? { reasoning_effort: stage.reasoning } : {}),
         }),
       });
 
       if (!res.ok) {
         const body = await res.text().catch(() => "");
-        log.error("Summary-Request fehlgeschlagen", { status: res.status, model: stageModel, body });
+        log.error("Summary-Request fehlgeschlagen", { status: res.status, model: stage.model, body });
         throw new Error(`Requesty ${res.status}`);
       }
 
@@ -84,7 +86,7 @@ export async function runPostCallSummary(
     await repo.setSummary(requestId, { status: "pending" });
     const transcript = await repo.getTranscript(requestId);
     if (!transcript.length) {
-      await repo.setSummary(requestId, { status: "done", text: "", model: agent.summary.model });
+      await repo.setSummary(requestId, { status: "done", text: "", model: modelNames(agent.summary.model) });
       return;
     }
     const { text, model } = await summarizeTranscript(transcript, agent.summary.prompt, agent.summary.model);

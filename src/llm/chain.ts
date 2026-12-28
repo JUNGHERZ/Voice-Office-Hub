@@ -15,9 +15,30 @@
  *    die Kette nicht — dagegen bräuchte es einen zweiten Router. Sie deckt den
  *    häufigeren Fall: ein einzelnes Modell oder ein einzelner Anbieter dahinter.
  */
-import { logger } from "../util/logger.js";
+import { logger, type Logger } from "../util/logger.js";
+import { parseModelChain, REASONING_EFFORTS, type ModelStage } from "./models.js";
 
 const log = logger.child({ mod: "llm-chain" });
+
+/**
+ * Kette lesen und melden, was hinter einem Modellnamen nicht zu verstehen war (0.21.8). Für
+ * jede Stelle, die daraus Anfragen baut: Ein Tippfehler soll weder still wirkungslos sein noch
+ * ein Gespräch kosten.
+ */
+export function readModelChain(
+  value: string | undefined,
+  l: Pick<Logger, "warn"> = log,
+  meta: Record<string, unknown> = {},
+): ModelStage[] {
+  return parseModelChain(value, ({ model, suffix }) =>
+    l.warn("Anhang am Modellnamen nicht verstanden — die Stufe läuft ohne ihn", {
+      ...meta,
+      model,
+      anhang: suffix,
+      erlaubt: REASONING_EFFORTS.map((effort) => `?reasoning=${effort}`).join(" "),
+    }),
+  );
+}
 
 export interface ChainOutcome<T> {
   value: T;
@@ -41,23 +62,24 @@ export function isAbort(err: unknown): boolean {
  * Wirft den Fehler der LETZTEN Stufe, wenn keine liefert.
  */
 export async function runOverChain<T>(
-  chain: string[],
-  attempt: (model: string, stage: number) => Promise<T>,
+  chain: ModelStage[],
+  attempt: (stage: ModelStage, index: number) => Promise<T>,
   ctx: { task: string; log?: typeof log } = { task: "llm" },
 ): Promise<ChainOutcome<T>> {
   if (!chain.length) throw new Error(`${ctx.task}: keine Modellangabe`);
   const l = ctx.log ?? log;
   let last: unknown;
   for (let stage = 0; stage < chain.length; stage++) {
-    const model = chain[stage] as string;
+    const current = chain[stage] as ModelStage;
+    const model = current.model;
     try {
-      const value = await attempt(model, stage);
+      const value = await attempt(current, stage);
       if (stage > 0) {
         l.warn("Ausweichstufe hat geantwortet", {
           task: ctx.task,
           model,
           stage: stage + 1,
-          von: chain[0],
+          von: chain[0]?.model,
         });
       }
       return { value, model, stage };
@@ -69,7 +91,7 @@ export async function runOverChain<T>(
         task: ctx.task,
         model,
         stage: stage + 1,
-        next: chain[stage + 1],
+        next: chain[stage + 1]?.model,
         err: String(err),
       });
     }

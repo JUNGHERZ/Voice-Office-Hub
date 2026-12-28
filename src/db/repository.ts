@@ -233,6 +233,8 @@ export interface CallMetrics {
   /** Neu in den Prompt-Cache geschrieben (0.18.2) — Teilmenge von llmPromptTokens wie die Treffer. */
   llmCacheWriteTokens?: number;
   llmCompletionTokens?: number;
+  /** Davon zum Nachdenken (0.21.8) — Teilmenge von llmCompletionTokens. */
+  llmReasoningTokens?: number;
   llmRequests?: number;
   /** Vor ihrem Ergebnis abgebrochene Streams (0.18.2) — angefallen, aber in keinem Token-Feld. */
   llmAbortedRequests?: number;

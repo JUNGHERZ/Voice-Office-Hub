@@ -224,3 +224,15 @@ test("buildSettings: eleven_labs übernimmt die konfigurierte Basis-URL", () => 
     config.elevenlabs.baseUrl = prevUrl;
   }
 });
+
+// Den Request an das Modell baut hier Deepgram: Ein Anhang am Namen darf nicht mit hinaus
+// (der Router kennt „…?reasoning=none“ nicht), und einstellen lässt sich damit nichts (0.21.8).
+test("buildSettings: Anhang am Modellnamen fällt weg, auch bei einer Kette", () => {
+  for (const source of ["requesty", "deepgram"] as const) {
+    const s = buildSettings(agent({ think: { source, model: "openai/gpt-4o?reasoning=none,x/y", temperature: 0.5 } }), []);
+    const provider = s.agent.think.provider as Record<string, unknown>;
+    assert.equal(provider.model, "openai/gpt-4o", source);
+    assert.equal(provider.temperature, 0.5);
+    assert.equal(JSON.stringify(s).includes("reasoning"), false, source);
+  }
+});

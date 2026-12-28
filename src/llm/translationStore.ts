@@ -28,6 +28,7 @@ import { logger } from "../util/logger.js";
 
 import { buildLocalizationCatalog } from "./callLocalizer.js";
 import { translateCatalog } from "./localize.js";
+import { modelNames } from "./models.js";
 
 const log = logger.child({ mod: "translations" });
 
@@ -166,7 +167,7 @@ export async function ensureTranslations(agent: ResolvedAgent, lang: string): Pr
 
     await AgentTranslation.updateOne(
       { agentId: agent.id, lang },
-      { $set: { entries: toEntryRows(next), model: config.localize.model } },
+      { $set: { entries: toEntryRows(next), model: modelNames(config.localize.model) } },
       { upsert: true },
     );
     log.info("Ansagen vorübersetzt", {

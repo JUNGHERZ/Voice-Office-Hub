@@ -4,6 +4,17 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.8] – 2026-12-28
+
+### Added
+
+- **Nachdenken je Stufe der Modellkette: `?reasoning=none|low|medium|high` hinter dem Modellnamen.** Neuere Modelle denken von sich aus nach, bevor sie antworten. Am Telefon ist das Stille, und der Wächter für das erste Token ließ die nächste Stufe einspringen, obwohl das Modell gesund war. Jetzt geht der Wert als `reasoning_effort` an den Router, nur bei der Stufe, an der er steht: `azure/gpt-6.1-terra@germanywestcentral?reasoning=none,bedrock/claude-haiku-4-5@eu-central-1`. Das gilt für `LLM_MODEL`, `SUMMARY_MODEL`, `LOCALIZE_MODEL`, `agent.think.model` (auch im Overlay) und `agent.summary.model`. Überall sonst zählt der reine Modellname, auch in `metrics.llmModel`. Ohne Angabe ist jede Anfrage dieselbe wie vorher. Einen Anhang, den sie nicht versteht, meldet die Engine im Log, bei den ENV-Variablen schon beim Start, und die Stufe läuft ohne ihn. Bei Claude gehört `none` nicht hin: Der Router macht daraus ein Denkbudget und schaltet das Nachdenken damit erst ein. Der Deepgram-Pfad kann die Angabe nicht nutzen und warnt.
+- **`metrics.llmReasoningTokens`**: Token, die das Modell zum Nachdenken brauchte, am Request und im Ereignis `call.ended`. Sie sind in `llmCompletionTokens` schon enthalten. Ohne diese Zahl war ein nachdenkendes Modell in den Messwerten nur ein langsames. Das Feld steht nur dort, wo der Wert größer null ist.
+
+### Changed
+
+- Hat eine Stufe in `LOCALIZE_MODEL` eine Angabe zum Nachdenken, entfällt für sie die feste Grenze von 1000 Ausgabe-Token. Denk-Token zählten darin mit, und Claude-Modelle lehnten die Anfrage mit HTTP 400 ab.
+
 ## [0.21.7] – 2026-12-28
 
 ### Added

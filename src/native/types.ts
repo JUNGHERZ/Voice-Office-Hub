@@ -115,13 +115,16 @@ export type WireChatMessage = Omit<ChatMessage, "content"> & {
 /**
  * Token-Verbrauch einer Completion. `cachedTokens` sind Cache-TREFFER (zu ~10 %
  * des Inputpreises), `cacheWriteTokens` das erstmalige Anlegen (~125 %) — beide
- * zaehlen bereits in promptTokens mit und duerfen nicht addiert werden.
+ * zaehlen bereits in promptTokens mit und duerfen nicht addiert werden. Ebenso
+ * `reasoningTokens` (0.21.8): Sie stecken schon in completionTokens. Das Feld fehlt, wenn
+ * das Modell nicht nachgedacht hat oder der Anbieter nichts dazu meldet.
  */
 export interface LlmStreamUsage {
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;
   cacheWriteTokens: number;
+  reasoningTokens?: number;
 }
 
 /** Ein SSE-Chunk (`data: {…}`) des Chat-Completions-Streams. */
@@ -143,6 +146,8 @@ export interface ChatStreamChunk {
     prompt_tokens?: number;
     completion_tokens?: number;
     prompt_tokens_details?: { cached_tokens?: number; caching_tokens?: number };
+    /** Denk-Token, Teil von completion_tokens (verifiziert 2026-12-28); Claude ohne Nachdenken laesst es weg. */
+    completion_tokens_details?: { reasoning_tokens?: number } | null;
   };
 }
 

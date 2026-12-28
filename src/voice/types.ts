@@ -102,6 +102,12 @@ export interface VoiceSessionUsage {
    */
   llmCacheWriteTokens?: number;
   llmCompletionTokens?: number;
+  /**
+   * Anteil der Ausgabe-Token, den das Modell zum Nachdenken brauchte (0.21.8). Eine TEILMENGE
+   * von `llmCompletionTokens`, nicht zusätzlich. Ohne diese Zahl ist ein nachdenkendes Modell in
+   * den Messwerten nur ein langsames. Nur gesetzt, wenn > 0.
+   */
+  llmReasoningTokens?: number;
   /** Anzahl LLM-Aufrufe: Turns UND Tool-Runden. */
   llmRequests?: number;
   /**

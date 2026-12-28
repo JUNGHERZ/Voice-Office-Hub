@@ -5,7 +5,7 @@
  * 2026-07-21). Abbruch über AbortSignal (Barge-in) — wirft dann einen
  * AbortError, den der Orchestrator fängt und verwirft.
  */
-import { promptCacheMinTokens, supportsPromptCache } from "../llm/models.js";
+import { promptCacheMinTokens, supportsPromptCache, type ReasoningEffort } from "../llm/models.js";
 import type {
   ChatMessage,
   ChatStreamChunk,
@@ -36,6 +36,11 @@ export interface ChatStreamRequest {
   messages: ChatMessage[];
   tools?: OpenAiTool[];
   temperature?: number;
+  /**
+   * Nachdenken dieser Stufe (0.21.8), geht als `reasoning_effort` auf die Leitung. Fehlt es,
+   * steht nichts im Request, und das Modell entscheidet selbst.
+   */
+  reasoningEffort?: ReasoningEffort;
   /** Prompt-Caching-Breakpoint setzen (nur Claude-Modelle, siehe withPromptCache). */
   promptCache?: boolean;
   /**
@@ -193,6 +198,7 @@ export async function streamChatCompletion(
         messages: withPromptCache(req.messages, req.model, req.promptCache ?? false),
         ...(req.tools?.length ? { tools: req.tools } : {}),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
+        ...(req.reasoningEffort ? { reasoning_effort: req.reasoningEffort } : {}),
       }),
       signal,
     }).catch((err) => {
@@ -226,11 +232,13 @@ export async function streamChatCompletion(
       // leeres delta — und bei anderen Anbietern gar keine choices.
       if (chunk.usage) {
         const d = chunk.usage.prompt_tokens_details;
+        const reasoning = chunk.usage.completion_tokens_details?.reasoning_tokens;
         usage = {
           promptTokens: chunk.usage.prompt_tokens ?? 0,
           completionTokens: chunk.usage.completion_tokens ?? 0,
           cachedTokens: d?.cached_tokens ?? 0,
           cacheWriteTokens: d?.caching_tokens ?? 0,
+          ...(reasoning ? { reasoningTokens: reasoning } : {}),
         };
       }
       const choice = chunk.choices?.[0];

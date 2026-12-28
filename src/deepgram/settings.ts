@@ -8,7 +8,8 @@
  * audio.* und flags kommen systemweit aus der Config (Telefonie: linear16/8000).
  */
 import { config } from "../config.js";
-import { modelSupportsTemperature, parseModelChain } from "../llm/models.js";
+import { readModelChain } from "../llm/chain.js";
+import { modelSupportsTemperature } from "../llm/models.js";
 import { findTtsProvider } from "../tts/catalog.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
@@ -73,13 +74,22 @@ function buildThink(agent: ResolvedAgent, functions: FunctionDefinition[]): Sett
   // erste Stufe reduziert — und das laut, damit niemand eine Absicherung annimmt, die
   // hier nicht existiert. Wer auch diesen Pfad absichern will, hinterlegt eine
   // Requesty-Routing-Policy (`policy/<name>`); die wirkt router-seitig.
-  const chain = parseModelChain(agent.think.model || config.llm.model);
-  const model = chain[0] ?? "";
+  const chain = readModelChain(agent.think.model || config.llm.model, log, { agent: agent.name });
+  const model = chain[0]?.model ?? "";
   if (chain.length > 1) {
     log.warn("Deepgram-Pfad kennt keine Modellkette — nur die erste Stufe gilt", {
       agent: agent.name,
       model,
-      ignoriert: chain.slice(1),
+      ignoriert: chain.slice(1).map((stage) => stage.model),
+    });
+  }
+  // Dasselbe gilt für das Nachdenken (0.21.8): Den Request baut Deepgram, `reasoning_effort`
+  // kommt dort nicht hinein. Der reine Modellname läuft weiter.
+  if (chain[0]?.reasoning) {
+    log.warn("Deepgram-Pfad kann das Nachdenken nicht je Stufe einstellen — die Angabe bleibt ohne Wirkung", {
+      agent: agent.name,
+      model,
+      reasoning: chain[0].reasoning,
     });
   }
 

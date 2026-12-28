@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test, before, after } from "node:test";
 
-import { runOverChain, isAbort } from "../src/llm/chain.js";
-import { parseModelChain, primaryModel } from "../src/llm/models.js";
+import { readModelChain, runOverChain, isAbort } from "../src/llm/chain.js";
+import { modelNames, parseModelChain, primaryModel, type ModelStage } from "../src/llm/models.js";
 import { LlmFirstTokenTimeout, streamChatCompletion } from "../src/native/llmStream.js";
 
 // Ephemeral-Port (listen(0)) wie in toolset/webhookNotifier & Co. — feste Ports haben
@@ -77,19 +77,22 @@ after(async () => {
   await new Promise<void>((r) => server.close(() => r()));
 });
 
+/** Kette aus reinen Namen, ohne Angaben je Stufe. */
+const stages = (...models: string[]): ModelStage[] => models.map((model) => ({ model }));
+
 // ── Kettenparser ────────────────────────────────────────────────────────────
 
 test("parseModelChain: einzelnes Modell bleibt eine Kette der Länge 1", () => {
-  assert.deepEqual(parseModelChain("a/b"), ["a/b"]);
+  assert.deepEqual(parseModelChain("a/b"), [{ model: "a/b" }]);
 });
 
 test("parseModelChain: trennt an Kommas und trimmt Leerraum", () => {
-  assert.deepEqual(parseModelChain(" a/b , c/d ,e/f "), ["a/b", "c/d", "e/f"]);
+  assert.deepEqual(parseModelChain(" a/b , c/d ,e/f "), stages("a/b", "c/d", "e/f"));
 });
 
 test("parseModelChain: leere Einträge und Dubletten fallen raus", () => {
   // Eine Dublette wäre keine Ausweichstufe, sondern ein zweiter Versuch beim selben Anbieter.
-  assert.deepEqual(parseModelChain("a/b, ,a/b,,c/d"), ["a/b", "c/d"]);
+  assert.deepEqual(parseModelChain("a/b, ,a/b,,c/d"), stages("a/b", "c/d"));
 });
 
 test("parseModelChain: leere/fehlende Angabe ergibt eine leere Kette", () => {
@@ -102,11 +105,64 @@ test("primaryModel: liefert die erste Stufe — der Deepgram-Pfad kann nur die",
   assert.equal(primaryModel(""), "");
 });
 
+// ── Nachdenken je Stufe (0.21.8) ────────────────────────────────────────────
+
+test("parseModelChain: ?reasoning gilt nur für seine Stufe, der Name bleibt rein", () => {
+  assert.deepEqual(parseModelChain("azure/gpt@germanywestcentral?reasoning=none,bedrock/claude@eu-central-1"), [
+    { model: "azure/gpt@germanywestcentral", reasoning: "none" },
+    { model: "bedrock/claude@eu-central-1" },
+  ]);
+  for (const effort of ["none", "low", "medium", "high"] as const) {
+    assert.deepEqual(parseModelChain(`a/b?reasoning=${effort}`), [{ model: "a/b", reasoning: effort }]);
+  }
+  assert.deepEqual(parseModelChain(" a/b ?reasoning=None , c/d? reasoning = low "), [
+    { model: "a/b", reasoning: "none" },
+    { model: "c/d", reasoning: "low" },
+  ], "Leerraum und Großschreibung stören nicht");
+});
+
+test("parseModelChain: Dubletten zählen nach dem reinen Namen, die erste Stufe gilt", () => {
+  assert.deepEqual(parseModelChain("a/b?reasoning=none,a/b,c/d,c/d?reasoning=high"), [
+    { model: "a/b", reasoning: "none" },
+    { model: "c/d" },
+  ]);
+});
+
+test("parseModelChain: Unverstandenes wird gemeldet, die Stufe läuft ohne Angabe", () => {
+  for (const suffix of ["?reasoning=turbo", "?reasoning=", "?reasoning", "?", "?resoning=none", "?reasoning=none&x=1", "?reasoning=1024"]) {
+    const issues: unknown[] = [];
+    assert.deepEqual(parseModelChain(`a/b${suffix},c/d`, (i) => issues.push(i)), stages("a/b", "c/d"), suffix);
+    assert.deepEqual(issues, [{ model: "a/b", suffix }], suffix);
+  }
+  const issues: unknown[] = [];
+  assert.deepEqual(parseModelChain("?reasoning=none,c/d", (i) => issues.push(i)), stages("c/d"), "ohne Namen keine Stufe");
+  assert.deepEqual(issues, [{ model: "", suffix: "?reasoning=none" }]);
+  assert.deepEqual(parseModelChain("a/b?reasoning=low,c/d", () => assert.fail("nichts zu melden")).length, 2);
+});
+
+test("readModelChain: Der unbekannte Wert steht im Log, mit Modell und den erlaubten Werten", () => {
+  const warnings: Array<[string, Record<string, unknown> | undefined]> = [];
+  const chain = readModelChain("a/b?reasoning=turbo,c/d?reasoning=none", { warn: (msg, meta) => warnings.push([msg, meta]) }, { variable: "LLM_MODEL" });
+  assert.deepEqual(chain, [{ model: "a/b" }, { model: "c/d", reasoning: "none" }]);
+  assert.equal(warnings.length, 1, "nur die Stufe mit dem Fehler");
+  assert.equal(warnings[0]![1]?.variable, "LLM_MODEL");
+  assert.equal(warnings[0]![1]?.model, "a/b");
+  assert.equal(warnings[0]![1]?.anhang, "?reasoning=turbo");
+  assert.match(String(warnings[0]![1]?.erlaubt), /\?reasoning=none .*\?reasoning=high/);
+});
+
+test("primaryModel und modelNames nennen reine Namen", () => {
+  assert.equal(primaryModel("a/b?reasoning=none,c/d"), "a/b");
+  assert.equal(modelNames("a/b?reasoning=none,c/d"), "a/b,c/d");
+  assert.equal(modelNames("a/b,c/d"), "a/b,c/d");
+  assert.equal(modelNames(undefined), "");
+});
+
 // ── One-Shot-Kette ──────────────────────────────────────────────────────────
 
 test("runOverChain: die erste Stufe gewinnt, spätere werden nicht angefasst", async () => {
   const versuche: string[] = [];
-  const r = await runOverChain(["a", "b"], async (m) => {
+  const r = await runOverChain(stages("a", "b"), async ({ model: m }) => {
     versuche.push(m);
     return `ok ${m}`;
   });
@@ -118,7 +174,7 @@ test("runOverChain: die erste Stufe gewinnt, spätere werden nicht angefasst", a
 
 test("runOverChain: fällt der Reihe nach durch und meldet die tragende Stufe", async () => {
   const versuche: string[] = [];
-  const r = await runOverChain(["a", "b", "c"], async (m) => {
+  const r = await runOverChain(stages("a", "b", "c"), async ({ model: m }) => {
     versuche.push(m);
     if (m !== "c") throw new Error(`${m} kaputt`);
     return "endlich";
@@ -130,7 +186,7 @@ test("runOverChain: fällt der Reihe nach durch und meldet die tragende Stufe", 
 
 test("runOverChain: scheitern alle, wirft der Fehler der LETZTEN Stufe", async () => {
   await assert.rejects(
-    runOverChain(["a", "b"], async (m) => {
+    runOverChain(stages("a", "b"), async ({ model: m }) => {
       throw new Error(`${m} kaputt`);
     }),
     /b kaputt/,
@@ -142,7 +198,7 @@ test("runOverChain: ein Abbruch beendet die Kette sofort", async () => {
   // mehr hören will, wäre reine Geldverbrennung.
   const versuche: string[] = [];
   await assert.rejects(
-    runOverChain(["a", "b"], async (m) => {
+    runOverChain(stages("a", "b"), async ({ model: m }) => {
       versuche.push(m);
       throw new DOMException("weg", "AbortError");
     }),
@@ -234,7 +290,7 @@ test("Wächter: ein Barge-in bleibt AbortError und wird nicht zum Ausfall", asyn
 test("Kette + Stream: nach einem 502 antwortet die nächste Stufe", async () => {
   seen = [];
   const ctl = new AbortController();
-  const r = await runOverChain(["szenario/kaputt", "szenario/gut"], (m) =>
+  const r = await runOverChain(stages("szenario/kaputt", "szenario/gut"), ({ model: m }) =>
     streamChatCompletion(
       {
         baseUrl: BASE,
@@ -254,7 +310,7 @@ test("Kette + Stream: nach einem 502 antwortet die nächste Stufe", async () => 
 test("Kette + Wächter: ein stummer Primäranbieter wird von der Ausweichstufe aufgefangen", async () => {
   seen = [];
   const ctl = new AbortController();
-  const r = await runOverChain(["szenario/stumm", "szenario/gut"], (m) =>
+  const r = await runOverChain(stages("szenario/stumm", "szenario/gut"), ({ model: m }) =>
     streamChatCompletion(
       {
         baseUrl: BASE,
