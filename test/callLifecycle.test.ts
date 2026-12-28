@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { handleStasisStart, resetCallDedup, type CallHandlerDeps } from "../src/ari/callHandler.js";
 import { config } from "../src/config.js";
-import { registerAllTools, type ToolContext } from "../src/tools/index.js";
+import { buildCallToolset, registerAllTools, type ToolContext } from "../src/tools/index.js";
 import type { ResolvedAgent } from "../src/types.js";
 import {
   channelGoneError,
@@ -1373,6 +1373,67 @@ test("Echter Aufbaufehler bleibt failed", async () => {
   });
   await s.start();
   assert.deepEqual(s.repo.finalized, [{ id: "req-1", status: "failed", endedReason: "failed" }]);
+});
+
+// Der eigene Medienkanal (0.21.10): Asterisk legt ihn asynchron an und antwortet, bevor er in
+// Stasis ist. Ein zu früher Anlauf scheitert mit demselben Text wie bei einem aufgelegten
+// Anrufer. Gegen ein echtes Asterisk gemessen traf das 2 von 200 Aufbauten: Die Engine legte
+// auf, obwohl der Anrufer in der Leitung war.
+test("Medienkanal braucht einen Moment: Der Aufbau wartet, der Anrufer bleibt dran", async () => {
+  const s = makeCall({ deps: { mediaJoinRetryMs: [1, 1, 1] } });
+  s.client.bridge.notReadyYet.set("ext-1", 2);
+  await s.start();
+  assert.deepEqual(s.client.bridge.attempts, ["chan-1", "ext-1", "ext-1", "ext-1"]);
+  assert.deepEqual(s.client.bridge.channels, ["chan-1", "ext-1"]);
+  assert.deepEqual(s.repo.finalized, [], "das Gespräch läuft");
+  assert.equal(s.channel.hangups.length, 0, "niemand legt den Anrufer auf");
+  assert.equal(s.session.started, true);
+});
+
+test("Medienkanal kommt gar nicht: Das ist eine Störung und kein aufgelegter Anrufer", async () => {
+  const s = makeCall({ deps: { mediaJoinRetryMs: [1, 1] } });
+  s.client.bridge.notReadyYet.set("ext-1", Number.POSITIVE_INFINITY);
+  await s.start();
+  assert.deepEqual(s.client.bridge.attempts, ["chan-1", "ext-1", "ext-1", "ext-1"], "drei Anläufe, dann Schluss");
+  assert.deepEqual(s.repo.finalized, [{ id: "req-1", status: "failed", endedReason: "failed" }]);
+  assert.ok(s.channel.hangups.length > 0, "der Anrufer hängt nicht in einer stummen Leitung");
+});
+
+test("Medienkanal ist schon wieder weg: kein zweiter Anlauf", async () => {
+  const s = makeCall({ deps: { mediaJoinRetryMs: [1, 1] } });
+  s.client.bridge.joinError.set("ext-1", new Error('{\n  "message": "Channel not found"\n}'));
+  await s.start();
+  assert.deepEqual(s.client.bridge.attempts, ["chan-1", "ext-1"]);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-1", status: "failed", endedReason: "failed" }]);
+});
+
+test("Anrufer legt auf, während der Medienkanal noch fehlt: regulärer Abschluss, kein weiterer Anlauf", async () => {
+  const s = makeCall({ deps: { mediaJoinRetryMs: [1, 1, 1] } });
+  s.client.bridge.notReadyYet.set("ext-1", Number.POSITIVE_INFINITY);
+  s.client.bridge.onAttempt = (id) => {
+    if (id === "ext-1") s.client.emitStasisEnd(s.channel);
+  };
+  await s.start();
+  assert.deepEqual(s.client.bridge.attempts, ["chan-1", "ext-1"]);
+  assert.deepEqual(s.repo.finalized, [{ id: "req-1", status: "abandoned", endedReason: "abandoned" }]);
+});
+
+// Zwischen dem Abheben und der fertigen Verdrahtung hängt noch kein Handler am Kanal, und kein
+// weiterer ARI-Aufruf betrifft den Anrufer. Ohne eigene Prüfung liefe das Gespräch ohne ihn an.
+test("Anrufer legt auf, während die Werkzeuge vorbereitet werden: Es startet kein Gespräch ohne Anrufer", async () => {
+  const s = makeCall({
+    deps: {
+      buildCallToolset: async (...args) => {
+        s.client.emitStasisEnd(s.channel);
+        return buildCallToolset(...args);
+      },
+    },
+  });
+  await s.start();
+  assert.equal(s.session.started, false, "keine Verbindung zur Spracherkennung");
+  assert.deepEqual(s.repo.finalized, [{ id: "req-1", status: "abandoned", endedReason: "abandoned" }]);
+  assert.equal(s.client.bridge.destroyed, 1);
+  assert.equal(s.client.externalChannel.hangups.length, 1);
 });
 
 // Vor dem Answer schickt der Dialplan keine Antwort — ohne dieses Ringing hört der

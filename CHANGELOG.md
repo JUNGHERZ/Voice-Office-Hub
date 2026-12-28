@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.10] – 2026-12-28
+
+### Fixed
+
+- **Ein Anruf konnte gleich nach dem Abheben abbrechen, obwohl der Anrufer in der Leitung war.** Asterisk legt den Medienkanal der Engine asynchron an. Hängte die Engine ihn in die Bridge, bevor er in Stasis angekommen war, antwortete Asterisk mit „Channel not in Stasis application“, demselben Text wie bei einem aufgelegten Anrufer. Die Engine legte daraufhin auf und verbuchte das Gespräch als `abandoned`. Jetzt wartet sie auf den Kanal, üblich ist ein zweiter Anlauf nach 5 ms. Gemessen mit je 450 Anrufaufbauten unter Last: vorher 14 abgebrochen, jetzt keiner. Kommt der Medienkanal gar nicht zustande, endet der Anruf als `failed` mit einer Fehlermeldung im Log statt als aufgelegt. Gilt eingehend wie ausgehend.
+- **Legte der Anrufer nach dem Abheben auf, während der Anruf noch aufgebaut wurde, konnte das Gespräch ohne ihn starten.** Möglich war das vor allem bei Agenten mit MCP-Servern, deren Verbindung einen Moment dauert. Die Engine prüft es jetzt, bevor sie die Spracherkennung verbindet.
+
 ## [0.21.9] – 2026-12-28
 
 ### Fixed

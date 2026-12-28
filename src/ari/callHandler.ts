@@ -33,6 +33,7 @@ import { findAgent, defaultAgent } from "./agentResolver.js";
 import { isChannelGone } from "./ariErrors.js";
 import { resolveOverlay, type FieldError, type TestFailReason } from "./callResolver.js";
 import { IdleWatcher } from "./idleWatcher.js";
+import { joinMediaChannel } from "./mediaChannel.js";
 import { MediaBridge } from "./media.js";
 import { audioSocketServer } from "./audiosocketServer.js";
 import { startBridgeRecording, wavDurationSec, type ActiveRecording } from "./recording.js";
@@ -145,6 +146,8 @@ export interface CallHandlerDeps {
   ensureTranslations: typeof ensureTranslations;
   /** Abstände, in denen ein gescheiterter Abschluss-Schreibvorgang nachgeholt wird (0.20.5). */
   endWriteRetryMs: readonly number[];
+  /** Pausen zwischen den Anläufen, den Medienkanal in die Bridge zu hängen (0.21.10). */
+  mediaJoinRetryMs?: readonly number[];
 }
 
 export const defaultDeps: CallHandlerDeps = {
@@ -523,7 +526,7 @@ async function runEchoTest(
     await media.start();
 
     externalChannel = await createExternalMedia(client, uuid);
-    await bridge.addChannel({ channel: externalChannel.id });
+    await joinMediaChannel(bridge, externalChannel.id, { callerGone: () => cleaned, log });
 
     client.on("StasisEnd", onStasisEnd);
     log.info("Echo-Test bereit — sprich ins Telefon, du solltest dich selbst hören");
@@ -1133,7 +1136,11 @@ async function runAgentCall(
     await media.start();
 
     externalChannel = await createExternalMedia(client, uuid);
-    await bridge.addChannel({ channel: externalChannel.id });
+    await joinMediaChannel(bridge, externalChannel.id, {
+      callerGone: () => channelGone,
+      log,
+      retryMs: deps.mediaJoinRetryMs,
+    });
 
     // Toolset für diesen Anruf: eingebaute Tools (agent.tools) + Custom-HTTP-Tools des Agenten.
     // Ausgehend steht es schon (vor dem Wählen, ohne übersprungene MCP-Server).
@@ -1477,6 +1484,10 @@ async function runAgentCall(
     // ── Hangup-Handling ──────────────────────────────────────────────────────
     client.on("StasisEnd", onEnd);
     channel.on("ChannelDestroyed", onChannelDestroyed);
+
+    // Hat der Anrufer während des Aufbaus aufgelegt, kam sein Ereignis VOR diesen Handlern und
+    // kommt nicht noch einmal. Ohne die Prüfung liefe ab hier ein Gespräch ohne Anrufer (0.21.10).
+    if (channelGone) throw new Error("Anrufer hat während des Aufbaus aufgelegt");
 
     // Verbindung zum Voice-Provider erst NACH kompletter Verdrahtung aufbauen — so gehen keine
     // frühen Events verloren, und ein Connect-Fehler läuft in den catch → cleanup("failed")

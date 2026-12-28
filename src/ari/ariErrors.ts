@@ -16,9 +16,26 @@
  * JSON-Körper der Antwort in `err.message`, deshalb wird auf den Text geprüft.
  */
 
-/** Meldet der Fehler einen Kanal, den es nicht mehr gibt (bzw. der Stasis verlassen hat)? */
+/**
+ * Meldet der Fehler einen Kanal, den es nicht mehr gibt (bzw. der Stasis verlassen hat)? Der
+ * eigene Medienkanal zählt nicht: Er sagt nichts darüber, ob der Anrufer noch da ist.
+ */
 export function isChannelGone(err: unknown): boolean {
-  return /not in Stasis application|Channel not found/i.test(errorText(err));
+  if (err instanceof MediaChannelError) return false;
+  return isNotInStasis(err) || /Channel not found/i.test(errorText(err));
+}
+
+/** Der Kanal ist nicht in Stasis: nicht mehr — oder, gleich nach dem Anlegen, noch nicht. */
+export function isNotInStasis(err: unknown): boolean {
+  return /not in Stasis application/i.test(errorText(err));
+}
+
+/** Der eigene Medienkanal kam nicht in die Bridge. Eine Störung, kein aufgelegter Anrufer. */
+export class MediaChannelError extends Error {
+  constructor(cause: unknown) {
+    super(`Medienkanal nicht bereit: ${errorText(cause)}`, { cause });
+    this.name = "MediaChannelError";
+  }
 }
 
 /**

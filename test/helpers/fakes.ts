@@ -176,9 +176,25 @@ export class FakeBridge {
   destroyed = 0;
   /** Vom Client gestellt: Ist dieser Kanal noch in Stasis? */
   isGone: (id: string) => boolean = () => false;
+  /** Je Kanal: so viele Anläufe scheitern noch, weil er erst in Stasis ankommen muss. */
+  notReadyYet = new Map<string, number>();
+  /** Je Kanal: dieser Fehler statt der Aufnahme in die Bridge. */
+  joinError = new Map<string, Error>();
+  /** Alle Anläufe, auch die gescheiterten. */
+  attempts: string[] = [];
+  onAttempt?: (id: string) => void;
 
   async addChannel(opts: { channel: string }): Promise<void> {
+    this.attempts.push(opts.channel);
+    this.onAttempt?.(opts.channel);
     if (this.isGone(opts.channel)) throw channelGoneError();
+    const error = this.joinError.get(opts.channel);
+    if (error) throw error;
+    const left = this.notReadyYet.get(opts.channel) ?? 0;
+    if (left > 0) {
+      this.notReadyYet.set(opts.channel, left - 1);
+      throw channelGoneError();
+    }
     this.channels.push(opts.channel);
   }
   async destroy(): Promise<void> {
