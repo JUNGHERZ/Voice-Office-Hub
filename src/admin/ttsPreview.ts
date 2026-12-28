@@ -8,6 +8,7 @@
  * statt der Ersatzstimme: Eine Probe, die anders klingt als eingestellt, wäre irreführend.
  */
 import { config } from "../config.js";
+import { textLanguage } from "../native/spokenLanguage.js";
 import { buildNativeTts } from "../native/ttsFactory.js";
 import type { TtsStreamLike } from "../native/types.js";
 import type { ResolvedAgent, ResolvedSpeak } from "../types.js";
@@ -98,7 +99,8 @@ export function collectPreview(tts: TtsStreamLike, text: string, opts: CollectOp
     tts.on("flushed", (() => (bytes ? finish() : undefined)) as never);
     tts.on("error", ((e: string) => finish(new PreviewError(502, `Sprachdienst: ${e}`))) as never);
 
-    tts.sendText(text);
+    // Wie im Anruf: Zahlen in der Sprache des Satzes vorlesen, nicht in der der Stimme.
+    tts.sendText(text, textLanguage(text));
     tts.flush();
   });
 }

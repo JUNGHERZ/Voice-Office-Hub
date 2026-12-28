@@ -267,7 +267,8 @@ test("ttsFactory: kugelaudio mit Key und Stimme", () => {
   });
 });
 
-// Sprache: speak.language schlägt die STT-Sprache; "multi" lässt den Server je Satz erkennen.
+// Sprache zu Beginn: speak.language schlägt die STT-Sprache; "multi" beginnt in der Sprache von
+// Begrüßung und Prompt. Danach nennt die Session sie zu jedem Text (0.21.11).
 test("ttsFactory: kugelaudio leitet die Sprache ab", () => {
   withKugelKey("kugel-test", () => {
     const explicit = buildNativeTts(
@@ -285,7 +286,7 @@ test("ttsFactory: kugelaudio leitet die Sprache ab", () => {
       testAgent({ language: "multi", speak: { provider: "kugelaudio", model: "kugel-3.5", voice: "2836" } as never }),
       "call-kugel-4",
     ) as KugelTtsStream;
-    assert.equal(multi.configMessage().language, undefined);
+    assert.equal(multi.configMessage().language, "de");
     for (const t of [explicit, regional, multi]) t.close();
   });
 });

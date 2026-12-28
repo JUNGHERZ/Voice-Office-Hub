@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 
-import { kugelCanServe, kugelRestBase, kugelVoiceId, KugelTtsStream, type KugelTtsOptions } from "../src/native/ttsKugel.js";
+import { kugelCanServe, kugelLanguage, kugelRestBase, kugelVoiceId, KugelTtsStream, type KugelTtsOptions } from "../src/native/ttsKugel.js";
 import type { Logger } from "../src/util/logger.js";
 import { waitFor } from "./helpers/fakes.js";
 
@@ -155,21 +155,48 @@ test("KugelTtsStream: clear() ohne laufenden Turn sendet kein Cancel", async () 
   await srv.close();
 });
 
-// 5 ─ Filler-Fall: Der Server beendet Turn A, während Turn B schon gesendet ist. Ein
-//     Barge-in danach MUSS noch abbrechen — Turn B läuft ja.
-test("KugelTtsStream: final des Fillers lässt den laufenden Folgeturn abbrechbar", async () => {
+// 5 ─ Ein Cancel trifft beim Server nur den laufenden Turn; ein zweiter, der schon dort liegt,
+//     würde danach gesprochen (gemessen am 28.12.2026). Turn B wartet deshalb hier auf das
+//     `final` von Turn A, und ein Barge-in in der Zwischenzeit verwirft ihn ganz.
+test("KugelTtsStream: es liegt nie mehr als ein Turn beim Server", async () => {
   const srv = startServer();
   const tts = new KugelTtsStream(makeOpts(), "call-5");
+  let flushed = 0;
+  tts.on("flushed", () => flushed++);
   await tts.start();
-  tts.sendText("Einen Moment bitte."); // Filler (Turn A)
+  tts.sendText("Einen Moment bitte."); // Warteansage (Turn A)
   tts.flush();
   tts.sendText("Ich habe nachgesehen."); // Fortsetzung (Turn B), noch ohne Flush
-  await waitFor(() => srv.state.msgs.length === 4);
-  srv.send({ final: true }); // Turn A fertig
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => srv.state.msgs.length === 3);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(kinds(srv.state.msgs), ["config", "text", "flush"], "Turn B wartet");
 
+  srv.send({ final: true }); // Turn A fertig → Turn B geht hinaus
+  await waitFor(() => srv.state.msgs.length === 4);
+  assert.deepEqual(srv.state.msgs[3], { text: "Ich habe nachgesehen. " });
+  assert.equal(flushed, 1);
+
+  tts.clear(); // Turn B läuft → abbrechbar
+  await waitFor(() => srv.state.msgs.some((m) => m.cancel === true));
+  tts.close();
+  await srv.close();
+});
+
+test("KugelTtsStream: Barge-in in die Warteansage verwirft auch die wartende Fortsetzung", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-5b");
+  await tts.start();
+  tts.sendText("Einen Moment bitte.");
+  tts.flush();
+  tts.sendText("Ich habe nachgesehen.");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
   tts.clear();
   await waitFor(() => srv.state.msgs.some((m) => m.cancel === true));
+  srv.send({ interrupted: true });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(kinds(srv.state.msgs), ["config", "text", "flush", "cancel"], "die Fortsetzung wird nie gesprochen");
+  assert.equal(tts.usage().characters, "Einen Moment bitte.".length, "und nicht gezählt");
   tts.close();
   await srv.close();
 });
@@ -256,7 +283,145 @@ test("KugelTtsStream: usage() meldet die abgerechnete Audiozeit, gleich der Prot
   await srv.close();
 });
 
-// 8 ─ Hilfsfunktionen: speed geklemmt, ohne Sprache keine language, IDs und Raten.
+// 8 ─ Sprache je Text (0.21.11): Der Server liest Zahlen in der eingestellten Sprache vor, und
+//     sie gilt für einen ganzen Turn.
+test("KugelTtsStream: Sprache wechselt vor dem ersten Text der nächsten Antwort", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-9");
+  await tts.start();
+  tts.sendText("Guten Tag.", "de");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
+  srv.send({ final: true });
+  tts.sendText("We are open from 8:30.", "en");
+  tts.sendText("See you then.", "en");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 7);
+  assert.deepEqual(srv.state.msgs.slice(3), [
+    { update_settings: { language: "en" } },
+    { text: "We are open from 8:30. " },
+    { text: "See you then. " },
+    { flush: true },
+  ], "einmal umgestellt, dieselbe Sprache nicht noch einmal");
+  tts.close();
+  await srv.close();
+});
+
+test("KugelTtsStream: Sprachwechsel mitten in der Antwort teilt den Turn, gemeldet wird nur das echte Ende", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-10");
+  let flushed = 0;
+  tts.on("flushed", () => flushed++);
+  await tts.start();
+  tts.sendText("Sure, happy to help.", "de"); // verrät die Sprache noch nicht
+  tts.sendText("We are open from 8:30 to 14:30.", "en");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(kinds(srv.state.msgs), ["config", "text", "flush"], "erst den ersten Teil zu Ende bringen");
+  srv.send({ final: true });
+  await waitFor(() => srv.state.msgs.length === 6);
+  assert.equal(flushed, 0, "die Teilung bleibt nach außen unsichtbar");
+  assert.deepEqual(srv.state.msgs.slice(3), [
+    { update_settings: { language: "en" } },
+    { text: "We are open from 8:30 to 14:30. " },
+    { flush: true },
+  ]);
+  srv.send({ final: true });
+  await waitFor(() => flushed === 1);
+  tts.close();
+  await srv.close();
+});
+
+test("KugelTtsStream: unbekannte Sprachen ändern nichts, verwandte Codes werden übersetzt", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-11");
+  await tts.start();
+  tts.sendText("Mirëdita.", "sq"); // Albanisch kennt KugelAudio nicht; der Code wäre ein Fehler
+  tts.sendText("Ohne Angabe.");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 4);
+  assert.deepEqual(kinds(srv.state.msgs), ["config", "text", "text", "flush"]);
+  tts.close();
+  await srv.close();
+  assert.equal(kugelLanguage("en-US"), "en");
+  assert.equal(kugelLanguage("nb"), "no");
+  assert.equal(kugelLanguage("bs"), "hr");
+  assert.equal(kugelLanguage("yue"), "yue");
+  for (const none of ["multi", "sq", "xx", "", undefined]) assert.equal(kugelLanguage(none), undefined);
+});
+
+test("KugelTtsStream: nach einem Verbindungsabbruch spricht die neue Verbindung gleich die richtige Sprache", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-12");
+  await tts.start();
+  srv.state.socket!.close();
+  await new Promise((r) => setTimeout(r, 50));
+  tts.sendText("We are open from 8:30.", "en");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 4);
+  assert.deepEqual(kinds(srv.state.msgs), ["config", "config", "text", "flush"], "keine Umstellung hinterher");
+  assert.equal(srv.state.msgs[1]!.language, "en");
+  tts.close();
+  await srv.close();
+});
+
+// 9 ─ Fällt die Verbindung weg, während ein Teil auf das Ende des vorigen wartet, geht er über
+//      eine neue hinaus. Ohne das bliebe die Antwort mitten im Satz stehen.
+test("KugelTtsStream: wartender Text übersteht einen Verbindungsabbruch", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-13");
+  await tts.start();
+  tts.sendText("Sure, happy to help.", "de");
+  tts.sendText("We are open from 8:30.", "en");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
+  srv.state.socket!.close();
+  await waitFor(() => srv.state.connections === 2 && srv.state.msgs.length === 6);
+  assert.deepEqual(srv.state.msgs.slice(4), [{ text: "We are open from 8:30. " }, { flush: true }]);
+  assert.equal(srv.state.msgs[3]!.language, "en");
+  tts.close();
+  await srv.close();
+});
+
+test("KugelTtsStream: bleibt das Turn-Ende aus, verbindet der Adapter neu statt zu verstummen", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-14", 150);
+  await tts.start();
+  tts.sendText("Sure, happy to help.", "de");
+  tts.sendText("We are open from 8:30.", "en");
+  tts.flush();
+  await waitFor(() => srv.state.msgs.length === 3);
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 60));
+    srv.audio([1, 1]); // der Server spricht noch: Jede Nachricht verlängert die Frist
+  }
+  assert.equal(srv.state.connections, 1, "solange etwas kommt, wird gewartet");
+  await waitFor(() => srv.state.connections === 2 && srv.state.msgs.length === 6);
+  assert.deepEqual(srv.state.msgs.slice(4), [{ text: "We are open from 8:30. " }, { flush: true }]);
+  tts.close();
+  await srv.close();
+});
+
+test("KugelTtsStream: ein nicht erreichbarer Anbieter löst keine Verbindungsschleife aus", async () => {
+  const srv = startServer();
+  const tts = new KugelTtsStream(makeOpts(), "call-15");
+  const errors: string[] = [];
+  tts.on("error", (e) => errors.push(e));
+  await tts.start();
+  for (const c of srv.wss.clients) c.terminate();
+  await srv.close();
+  await new Promise((r) => setTimeout(r, 30));
+  tts.sendText("Hallo.");
+  tts.flush();
+  await waitFor(() => errors.length > 0);
+  await new Promise((r) => setTimeout(r, 250));
+  const attempts = errors.filter((e) => e.includes("Verbindung fehlgeschlagen")).length;
+  assert.equal(attempts, 1, "ein Versuch je Text, nicht endlos viele");
+  tts.close();
+});
+
+// 10 ─ Hilfsfunktionen: speed geklemmt, ohne Sprache keine language, IDs und Raten.
 test("KugelTtsStream: Config-Details und Hilfsfunktionen", () => {
   const slow = new KugelTtsStream(makeOpts({ speed: 0.5, language: undefined }), "call-8");
   assert.deepEqual(slow.configMessage(), { voice_id: 2835, model_id: "kugel-3.5", sample_rate: 8000, speed: 0.8 });

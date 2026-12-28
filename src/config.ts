@@ -196,6 +196,12 @@ export interface Config {
      * nachgezogen. Not-Aus für den Fall, dass die Umschaltung im Feld flattert.
      */
     sttLanguageLock: boolean;
+    /**
+     * Sprache der Sprachausgabe nachführen (0.21.11, Default an): Jeder Text geht mit der
+     * Sprache in die Synthese, in der er geschrieben ist (native/spokenLanguage.ts). Not-Aus;
+     * danach bleibt es bei der Sprache des Agenten.
+     */
+    ttsLanguageFollow: boolean;
   };
   /** WebRTC-Web-Widget (0.6.9): Browser-Softphone über Asterisk chan_pjsip/WS. */
   widget: {
@@ -493,6 +499,7 @@ export const config: Config = {
     logTurnUpdates: bool("NATIVE_LOG_TURN_UPDATES", false),
     duplexEnabled: bool("NATIVE_DUPLEX_ENABLED", true),
     sttLanguageLock: bool("NATIVE_STT_LANGUAGE_LOCK", true),
+    ttsLanguageFollow: bool("NATIVE_TTS_LANGUAGE_FOLLOW", true),
   },
   widget: {
     enabled: bool("WEBRTC_ENABLED", false),

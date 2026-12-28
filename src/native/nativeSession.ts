@@ -53,6 +53,7 @@ import {
 import { isFluxLanguage } from "./fluxLanguages.js";
 import { createSentenceChunker } from "./sentences.js";
 import { SpeechClock } from "./speechClock.js";
+import { homeLanguage, SpokenLanguage } from "./spokenLanguage.js";
 import { createBreakNormalizer, sanitizeForSpeech } from "./speechText.js";
 import { FluxSttStream, type SttStreamOptions, type TurnUpdate } from "./sttStream.js";
 import { buildNativeTts } from "./ttsFactory.js";
@@ -239,6 +240,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
 
   // Sprechuhr (0.12.0): Wie weit war die Sprachausgabe, als der Anrufer ins Wort fiel?
   private readonly clock: SpeechClock;
+  /** In welcher Sprache der Agent gerade spricht (0.21.11). Fehlt, wenn sie fest bleiben soll. */
+  private readonly spokenLanguage?: SpokenLanguage;
   /**
    * Existiert für diese Sprecheinheit bereits ein Assistenten-Eintrag? Dann KORRIGIERT
    * die Sprechuhr ihn beim Barge-in, statt einen zweiten anzuhängen.
@@ -416,6 +419,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     // speak.speed skaliert die geschätzte Sprechrate; gemessen wird sie ohnehin
     // nach dem ersten ungestörten Turn (meist schon am Greeting).
     this.clock = new SpeechClock(agent.speak.speed ?? 1);
+    if (config.native.ttsLanguageFollow) this.spokenLanguage = new SpokenLanguage(homeLanguage(agent));
     this.activeHint = agent.listen.language_hints[0] ?? "";
 
     // Konstruktion bleibt inert: die Clients verbinden erst in start().
@@ -1083,11 +1087,17 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    */
   private llmInFlight = 0;
 
+  /** Der Localizer hat die Gesprächssprache bestimmt: Erkennung und Sprachausgabe folgen ihr. */
+  setConversationLanguage(lang: string): void {
+    if (this.closed) return;
+    this.followRecognition(lang);
+    this.spokenLanguage?.expect(lang);
+  }
+
   /**
-   * Der Localizer hat die Gesprächssprache bestimmt → den Hinweis der Erkennung
-   * nachziehen (0.17.0). Verifiziert gegen die echte API: Der Server quittiert mit
-   * `ConfigureSuccess`, das nächste `TurnInfo` trägt bereits den neuen Hinweis —
-   * kein Neuaufbau, kein taubes Fenster.
+   * Den Sprach-Hinweis der Erkennung nachziehen (0.17.0). Verifiziert gegen die echte API: Der
+   * Server quittiert mit `ConfigureSuccess`, das nächste `TurnInfo` trägt bereits den neuen
+   * Hinweis — kein Neuaufbau, kein taubes Fenster.
    *
    * Warum von hier und nicht aus dem Audiostrom: Ein gesetzter Hinweis verbiegt die
    * Spracherkennung selbst. Am 26.08.2026 gemessen — mit `["de"]` meldete Flux auch
@@ -1095,8 +1105,8 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    * bestätigt nur seine eigene Vorgabe. Der Localizer urteilt dagegen per LLM über
    * das ganze Gesprächsfenster und ist vom Hinweis unbeeinflusst.
    */
-  setRecognitionLanguage(lang: string): void {
-    if (!config.native.sttLanguageLock || this.closed) return;
+  private followRecognition(lang: string): void {
+    if (!config.native.sttLanguageLock) return;
     const next = (lang ?? "").trim().toLowerCase().split(/[-_]/)[0];
     // Hinweise gelten nur beim mehrsprachigen Modell; einsprachige kennen keine.
     if (!next || next === this.activeHint || !this.agent.listen.model.includes("multi")) return;
@@ -1401,7 +1411,13 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     this.ttsGen = gen;
     this.clock.queued(spoken);
     this.textSinceFlush = true;
-    this.tts.sendText(spoken);
+    // Eine eingespielte Ansage sagt nichts über die Sprache der nächsten Antwort: Sie kann noch
+    // in der Standardsprache stehen. Die Begrüßung schon, auf sie antwortet der Anrufer.
+    const announcement = this.scriptedUnit && !this.greetingUnit;
+    this.tts.sendText(
+      spoken,
+      announcement ? this.spokenLanguage?.ofPhrase(spoken) : this.spokenLanguage?.ofAnswer(spoken),
+    );
   }
 
   /**
@@ -1506,7 +1522,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
     const spoken = this.agent.speak.sanitize ? sanitizeForSpeech(text) : text;
     this.clock.queued(spoken);
     this.textSinceFlush = true;
-    this.tts.sendText(spoken);
+    this.tts.sendText(spoken, this.spokenLanguage?.ofPhrase(spoken));
     this.flushTts();
     this.emit("conversationText", { role: "assistant", content: text });
   }
@@ -1548,6 +1564,7 @@ export class NativeSession extends EventEmitter implements VoiceAgentSession {
    * laufenden Einheit, und sein Audio zählt für die Position mit.
    */
   private startSpeechUnit(): void {
+    this.spokenLanguage?.startAnswer();
     this.clock.reset();
     this.flushMarks = [];
     this.textSinceFlush = false;

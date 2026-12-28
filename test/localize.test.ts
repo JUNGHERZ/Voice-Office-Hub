@@ -64,6 +64,13 @@ test("parse: formality-Zwischenentscheidung wird übernommen (nur gültige Werte
   assert.equal(parseLocalizeResponse('{"language":"de"}', CATALOG).formality, undefined);
 });
 
+test("parse: „unknown“ ist keine Sprache", () => {
+  for (const language of ["unknown", "und", "mixed", ""]) {
+    assert.throws(() => parseLocalizeResponse(JSON.stringify({ language, phrases: {} }), {}), /language-Feld/, language);
+  }
+  assert.equal(parseLocalizeResponse('{"language":"pt-BR"}', {}).language, "pt-br");
+});
+
 test("parse: Müll / fehlendes language → wirft", () => {
   assert.throws(() => parseLocalizeResponse("kein json hier", CATALOG));
   assert.throws(() => parseLocalizeResponse('{"phrases":{}}', CATALOG));

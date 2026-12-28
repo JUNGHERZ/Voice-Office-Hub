@@ -527,3 +527,126 @@ test("estimateLanguage: zu wenig Text ergibt keine Schätzung", () => {
   loc.observeTurn("caller", "Ja.");
   assert.equal(loc.estimateLanguage(), undefined);
 });
+
+// ── Andere Schriften (0.21.11) ───────────────────────────────────────────────
+// Der Scorer kennt nur lateinisch geschriebene Sprachen. Wer erst auf Deutsch fragt und dann ins
+// Russische wechselt, blieb deshalb als „de“ am Gespräch stehen.
+
+test("Re-Detection: ein Wechsel in eine andere Schrift wird bemerkt", async () => {
+  const { loc, localizeCalls, langs } = makeLocalizer(
+    {},
+    {
+      scoreLanguage: (text) => scoreLanguage(text),
+      localize: async (sample) => ({ language: /[а-я]/i.test(sample) ? "ru" : "de" }),
+    },
+  );
+  loc.observeTurn("caller", "Guten Tag, sprechen Sie auch Russisch?");
+  await settle();
+  assert.deepEqual(langs, ["de"]);
+  loc.observeTurn("caller", "Я хотел бы записаться на приём.");
+  loc.observeTurn("caller", "Можно в пятницу утром?");
+  await settle();
+  assert.deepEqual(langs, ["de", "ru"], "zwei Turns in Folge, dann urteilt das Modell neu");
+  assert.equal(loc.getLanguage(), "ru");
+  assert.ok(localizeCalls.length <= 2);
+});
+
+// ── Anrufer und Antwort stimmen überein (0.21.11) ───────────────────────────
+// Ausschnitte aus Testanrufen vom 28.12.2026, geschrieben wie von der Spracherkennung geliefert.
+
+const PT_ASKED = "A qué horas estão abertos na sextafeira e quanto custa uma consulta?";
+const PT_ANSWERED = "À sexta-feira estamos abertos das 8:30 às 14:30. Uma consulta custa 49,90 euros.";
+
+test("Übereinstimmung: sie gilt gegen das Urteil des One-Shots, in beiden Reihenfolgen", async () => {
+  for (const answerFirst of [true, false]) {
+    const result = deferred<LocalizeResult>();
+    const translated: string[] = [];
+    const { loc, langs } = makeLocalizer(
+      {},
+      {
+        localize: () => result.promise,
+        translate: async (_c, _from, to) => {
+          translated.push(to);
+          return { transferFailed: "Não consegui falar com ninguém." };
+        },
+      },
+    );
+    loc.observeTurn("agent", "Praxis Beispiel, guten Tag.");
+    loc.observeTurn("caller", PT_ASKED);
+    if (answerFirst) loc.observeTurn("agent", PT_ANSWERED);
+    result.resolve({ language: "es", phrases: { transferFailed: "No pude localizar a nadie." } });
+    await settle();
+    if (!answerFirst) loc.observeTurn("agent", PT_ANSWERED);
+    await settle();
+    assert.equal(loc.getLanguage(), "pt");
+    assert.equal(langs.at(-1), "pt", "steht so am Gespräch");
+    assert.deepEqual(translated, ["pt"]);
+    assert.equal(loc.resolve("transferFailed"), "Não consegui falar com ninguém.");
+    assert.equal(loc.getLanguageState().confirmed, true);
+  }
+});
+
+test("Übereinstimmung: wer erst auf Deutsch fragt und dann wechselt, wird sofort umgestellt", async () => {
+  const translated: string[] = [];
+  const { loc, langs } = makeLocalizer(
+    {},
+    {
+      localize: async () => ({ language: "de" }),
+      translate: async (_c, from, to) => {
+        translated.push(`${from}>${to}`);
+        return {};
+      },
+    },
+  );
+  loc.observeTurn("caller", "Guten Tag, können wir auch Englisch sprechen?");
+  await settle();
+  loc.observeTurn("agent", "Ja, wir können gerne auf Englisch weitersprechen.");
+  assert.equal(loc.getLanguage(), "de", "beide sprechen noch deutsch");
+  loc.observeTurn("caller", "Und how much does a check-up cost?");
+  loc.observeTurn("agent", "A check-up costs 49.90 euros. Would you like to book an appointment?");
+  assert.equal(loc.getLanguage(), "en", "nach einem Wechsel hin und zurück, ohne neues Modellurteil");
+  await settle();
+  assert.deepEqual(langs, ["de", "en"]);
+  assert.deepEqual(translated, ["de>en"]);
+});
+
+test("Übereinstimmung: ein Zeuge allein genügt nicht", async () => {
+  const { loc } = makeLocalizer({}, { localize: async () => ({ language: "de" }) });
+  loc.observeTurn("caller", "Hallo, ich möchte heute ein bisschen Englisch üben.");
+  await settle();
+  // Sprachlehrer: Der Assistent spricht Englisch, der Anrufer weiter Deutsch.
+  loc.observeTurn("agent", "Great! Let's start. What did you do on Friday?");
+  loc.observeTurn("caller", "Das habe ich nicht ganz verstanden, was heißt das?");
+  loc.observeTurn("agent", "It means: What did you do on Friday?");
+  assert.equal(loc.getLanguage(), "de");
+  // Hörfehler: zwei englische Wörter aus einer deutschen Äußerung, das Modell fällt darauf herein.
+  loc.observeTurn("caller", "You all good customer?");
+  loc.observeTurn("agent", "I'm sorry, I did not get that. How can I help you?");
+  assert.equal(loc.getLanguage(), "de");
+});
+
+// Fest deutscher Agent, die Erkennung hört mit deutschem Hinweis: Vom Englischen bleibt ein
+// Gemisch, in dem deutsche Wörter überwiegen. Die Antwort des Assistenten klärt es.
+test("estimateLanguage: ein verhörter Satz zählt zusammen mit der Antwort darauf", () => {
+  const { loc, langs } = makeLocalizer({ language: "de" }, { scoreLanguage: (t) => scoreLanguage(t) });
+  loc.observeTurn("agent", "Praxis Beispiel, guten Tag.");
+  loc.observeTurn("caller", "Und");
+  loc.observeTurn("agent", "Entschuldigung, ich habe Sie nicht ganz verstanden, wie kann ich Ihnen helfen?");
+  loc.observeTurn("caller", "Danke. Und wenn are you open on Monday?");
+  assert.equal(loc.estimateLanguage(), "de", "allein sieht der Satz deutsch aus");
+  loc.observeTurn("agent", "We're open on Monday from 8:30 to 17:00.");
+  assert.equal(loc.estimateLanguage(), "en");
+  assert.equal(loc.getLanguage(), undefined, "ruhend bleibt ruhend");
+  assert.deepEqual(langs, []);
+});
+
+test("estimateLanguage: auch Sprachen, die der Scorer nicht kennt", () => {
+  for (const [text, lang] of [
+    ["Добрый день, во сколько вы открыты в пятницу?", "ru"],
+    ["Bună ziua, la ce oră sunteți deschiși vineri?", "ro"],
+  ] as const) {
+    const { loc } = makeLocalizer({ language: "de" }, { scoreLanguage: (t) => scoreLanguage(t) });
+    loc.observeTurn("caller", text);
+    assert.equal(loc.estimateLanguage(), lang);
+  }
+});

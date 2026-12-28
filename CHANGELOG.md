@@ -4,6 +4,25 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.11] – 2026-12-28
+
+### Fixed
+
+- **KugelAudio las Uhrzeiten, Daten und Preise in fremdsprachigen Antworten auf Deutsch vor.** Aus „We're open from 8:30“ wurde „We're open from acht Uhr dreißig“. Der Anbieter liest Zahlen in der Sprache vor, die man ihm nennt, und die Engine nannte ihm immer die des Agenten oder bei `language: "multi"` gar keine. Jetzt geht jeder Text mit seiner eigenen Sprache in die Synthese, schon in der ersten Antwort und auch bei Agenten, die fest auf eine Sprache gestellt sind. Erkannt wird sie am Wortlaut, sonst gilt die Gesprächssprache. Geprüft in 13 Fremdsprachen am echten Dienst und in ganzen Anrufen auf Englisch, Französisch, Spanisch, Italienisch, Niederländisch, Portugiesisch und Russisch. Der erste Ton kommt nicht später. Deutsche Gespräche ändern sich nicht: Alle 1.573 deutschen Testsätze mit Ziffern blieben deutsch, auch die mit fremden Firmen- und Straßennamen.
+- **Bei mehrsprachigen Agenten stand manchmal die falsche Sprache am Gespräch.** Portugiesisch wurde als `es` gespeichert, und wer erst auf Deutsch nach einer anderen Sprache fragte und dann wechselte, blieb `de`. Dieselbe Angabe steuert die Ansagen und den Hinweis der Spracherkennung, die den Anrufer dadurch auch schlechter verstand. Sprechen Anrufer und Assistent erkennbar dieselbe Sprache, gilt sie jetzt sofort: für `language` am Gespräch und in `call.ended`, für Ansagen, Erkennung und Sprachausgabe.
+- **`language` fehlte bei einsprachigen Agenten, wenn der Anrufer Russisch, Ukrainisch, Arabisch, Griechisch oder Rumänisch sprach.** Die Schätzung am Gesprächsende kannte diese Sprachen nicht. `unknown` steht dort nicht mehr.
+- **Fiel der Anrufer bei KugelAudio einer Warteansage ins Wort, hinter der schon die Antwort wartete, konnte die alte Antwort danach trotzdem noch zu hören sein.** Ein Abbruch trifft beim Anbieter nur den laufenden Teil. Jetzt liegt dort nie mehr als einer, was wartet, entfällt mit dem Abbruch.
+
+### Added
+
+- **`NATIVE_TTS_LANGUAGE_FOLLOW`** (Default `true`) als Not-Aus für die Sprachausgabe.
+
+### Changed
+
+- `speak.language` ist bei KugelAudio nur noch die Sprache zu Beginn, danach entscheidet der Text. Einen Code, den der Anbieter nicht kennt, übersetzt die Engine (`en-US` → `en`, `nb` → `no`) oder lässt ihn weg, statt damit einen Fehler auszulösen.
+- Die KugelAudio-Stimmen heißen im Katalog (`GET /api/tts/providers`) jetzt „mehrsprachig“: Jede spricht die 39 Sprachen des Modells. Welche davon ein Anrufer heute nutzen kann, steht mit Messwerten in [docs/tts-provider.md](docs/tts-provider.md#kugelaudio-in-anderen-sprachen).
+- Die Hörprobe im Agent-Formular liest Zahlen in der Sprache des Probetextes vor.
+
 ## [0.21.10] – 2026-12-28
 
 ### Fixed

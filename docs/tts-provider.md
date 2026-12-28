@@ -17,7 +17,7 @@ Die maßgebliche Quelle im Code ist das Manifest **`src/tts/catalog.ts`**. Darau
 | **Speechify Simba** | nur native | HTTP chunked `/audio/stream` | 3.0 (Default): de, en, es, fr, it, pt · 3.2: nur en | **$0,006–0,010** | 667 ms | 🟡 USA |
 | **Fish Audio S2** | nur native | WebSocket + MessagePack | 80+ | $0,015 / 1k **Bytes** (`s2.1-pro-free`: $0) | 324 ms | 🔴 **Drittland** |
 | **ElevenLabs** | native + Voice-Agent | WebSocket `stream-input` | 30+ | ≈ $0,11 | **146 ms** | 🟡 USA |
-| **KugelAudio (elbic)** | nur native | WebSocket `/ws/tts/stream` | de, en u. a. (Sprache je Satz erkannt oder fest) | ≈ $0,056 — abgerechnet wird **Audiozeit**: 0,0525 €/min | **149 ms** ¹ | 🟢 **EU** (Berlin, EU-Host als Default) |
+| **KugelAudio (elbic)** | nur native | WebSocket `/ws/tts/stream` | 39, jede Stimme spricht alle ([gemessen in zwölf](#kugelaudio-in-anderen-sprachen)) | ≈ $0,056 — abgerechnet wird **Audiozeit**: 0,0525 €/min | **149 ms** ¹ | 🟢 **EU** (Berlin, EU-Host als Default) |
 
 TTFA = Zeit bis zum ersten Audio-Byte, Median über drei deutsche Sätze mit je frischer Verbindung (`npm run tts-bench`, gemessen 2026-08-18 von einem Entwicklerrechner in Deutschland). Auf Kosten pro gesprochener Minute umgerechnet: ElevenLabs $0,126 · Aura $0,028 · **Voxtral $0,015** · KugelAudio 0,0525 € (≈ $0,061).
 
@@ -252,9 +252,32 @@ KugelAudio bietet eine ElevenLabs-kompatible Schicht an, die der vorhandene Elev
 - **Eine Verbindung je Anruf.** Die Config (`voice_id`, `model_id`, `sample_rate`, `language`, `speed`) geht einmal je Verbindung raus und gilt für alle folgenden Turns. Die Verbindung übersteht 70 s Leerlauf; schließt der Server trotzdem, verbindet der nächste Satz neu und schickt die Config erneut.
 - **Turn-Ende ist verlässlich**, anders als bei ElevenLabs: Auf `{"flush":true}` folgen das restliche Audio, `final` und `session_closed` mit dem Verbrauch des Turns.
 - **Barge-in ohne Reconnect.** `{"cancel":true}` bestätigt der Server rund 40 ms später mit `interrupted`. Dazwischen kann noch ein Audio-Frame des alten Turns eintreffen; der Adapter verwirft deshalb alles bis zur Bestätigung (dieselbe Quarantäne wie bei Auras `Cleared`). Bleibt die Bestätigung 2 s aus, hebt er die Quarantäne mit einer Warnung auf, damit der Agent nicht verstummt.
-- **Sprache:** `speak.language`, sonst der Sprachteil der STT-Sprache (`de-DE` → `de`). Bei `multi` bleibt das Feld leer, und der Server erkennt die Sprache je Satz.
+- **Sprache** *(seit 0.21.11)*: Uhrzeiten, Daten und Preise liest der Server in der Sprache vor, die man ihm nennt. Die Engine nennt sie zu jedem Text neu, siehe [KugelAudio in anderen Sprachen](#kugelaudio-in-anderen-sprachen). `speak.language` ist nur noch der Startwert; ohne ihn beginnt der Agent in seiner STT-Sprache, bei `multi` in der Sprache von Begrüßung und Prompt (`contentLanguage`).
+- **Nie mehr als ein Turn beim Server** *(seit 0.21.11)*: Ein Cancel trifft dort nur den laufenden Turn. Lag ein zweiter schon in der Warteschlange, etwa die Antwort hinter einer Warteansage, sprach ihn der Server nach dem Abbruch trotzdem (gemessen am 28.12.2026). Der Adapter schickt den nächsten Turn deshalb erst nach dem `final` des vorigen; hörbar ist das nicht, weil der Server dem Abspielen voraus ist. Bleibt ein `final` aus, verbindet er nach 3 Sekunden ohne jede Nachricht neu.
 - **Abrechnung nach Audiozeit:** 0,0525 € je erzeugter Minute. `metrics.ttsCharacters` zählt wie bei allen Anbietern die gesendeten Zeichen. Die vom Anbieter gemeldete Audiozeit steht seit 0.19.5 in `metrics.ttsAudioSeconds` (Sekunden, zwei Nachkommastellen) und damit auch im Ereignis `call.ended`; dieselbe Zahl schreibt der Adapter am Anrufende ins Log (`KugelAudio-Verbrauch laut Anbieter`, dort zusätzlich die Cent). Ein abgebrochener Turn meldet keinen Verbrauch: Mit Barge-ins oder Auflegen mitten in einer Antwort ist der Wert eine Untergrenze. Ein Gespräch mit `ttsAudioSeconds: 0` bei `ttsCharacters` über null hatte keinen einzigen vollständig gesprochenen Turn.
 - `speed` ist auf 0,8–1,2 begrenzt; der Server liefert 8000, 16000, 22050, 24000 und 44100 Hz, ohne Resampling auf unserer Seite.
+
+### KugelAudio in anderen Sprachen
+
+Jede KugelAudio-Stimme spricht die 39 Sprachen des Modells mit derselben Klangfarbe. Eine deutsche Stimme behält dabei einen Akzent. Gemessen am 28.12.2026 mit Sandra Kessler (`kugel-3.5`, 8 kHz): dieselben zwei Sätze je Sprache, einer mit Datum, Uhrzeit und Preis, das Audio danach von zwei Spracherkennungen beurteilt.
+
+| Sprache | Stimme verständlich | Zahlen und Uhrzeiten | Anrufer wird verstanden (`flux-general-multi`) |
+|---|---|---|---|
+| Englisch, Französisch, Spanisch, Italienisch, Niederländisch, Portugiesisch, Russisch | ja | in der Sprache der Antwort | ja |
+| Türkisch, Polnisch, Rumänisch | ja | in der Sprache der Antwort | nein |
+| Ukrainisch | starker Akzent | in der Sprache der Antwort | nein |
+| Arabisch | mäßig | in der Sprache der Antwort | nein |
+
+Die letzte Spalte ist eine Grenze der Spracherkennung, nicht der Stimme: `flux-general-multi` kennt zehn Sprachen (de, en, es, fr, hi, it, ja, nl, pt, ru). Der Nachfolger `flux-general-multi-v1.5` verstand im Test auch Türkisch, Polnisch, Rumänisch und Ukrainisch, war am 28.12.2026 aber noch nicht auf dem EU-Endpoint verfügbar.
+
+**Zahlen in der richtigen Sprache (0.21.11).** Der Server liest „8:30“ in der Sprache vor, die ihm die Config nennt. Ohne Angabe rät er je Satz und bleibt oft beim Deutschen, mit fest eingestelltem Deutsch immer: „We're open from acht Uhr dreißig“. Die Engine nennt ihm deshalb zu jedem Text dessen Sprache ([spokenLanguage.ts](../src/native/spokenLanguage.ts)):
+
+1. **Am Wortlaut.** Die Antwort schreibt das Sprachmodell, sie enthält also keine Hörfehler. Funktionswörter, Wochentage und Monate verraten ihre Sprache, bei Kyrillisch, Arabisch, Griechisch und anderen schon die Schrift. Das wirkt ab der ersten Antwort und auch bei Agenten, die fest auf eine Sprache gestellt sind. Eine andere als die erwartete Sprache muss zwei Wörter Vorsprung haben, und Namen zählen für sie nicht: „The Barber Shop hat von 9 bis 18 Uhr geöffnet“ bleibt deutsch.
+2. **Aus dem Gespräch.** Verrät der Satz nichts („14:30.“), gilt die [Gesprächssprache](configuration.md#ansagen-lokalisierung-0626-erweitert-in-0627), sonst die zuletzt gesprochene.
+
+Die Sprache gilt beim Server für einen ganzen Turn. Zeigt sich mitten in einer Antwort, dass sie eine andere ist, beendet der Adapter den Turn, stellt um und beginnt einen neuen. Der erste Ton kommt dadurch nicht später, und eine Lücke entsteht nicht. Gemessen an 4.545 Sätzen mit Ziffern aus erfundenen Antworten: Alle 1.573 deutschen blieben deutsch, darunter 1.087 mit fremden Firmen-, Straßen- und Personennamen. In der ersten fremdsprachigen Antwort eines deutschen Agenten stimmte die Sprache je nach Sprache in 95 bis 100 % der Sätze, danach immer. In 14 Sprachen ohne Wortliste, etwa Dänisch oder Kroatisch, setzte sich nur in einem von 725 Sätzen eine falsche durch. Abschalten lässt sich das mit `NATIVE_TTS_LANGUAGE_FOLLOW=false`.
+
+Grenzen: Russisch und Ukrainisch beugt der Anbieter Zahlen nicht („с восемь тридцать“), verständlich ist es trotzdem. Sprachen ohne Wortliste (etwa Tschechisch oder Kroatisch) stimmen ab der zweiten Antwort, sobald der Localizer sie erkannt hat, und nur bei Agenten mit `language: "multi"`. Sprachen, die KugelAudio nicht kennt (etwa Albanisch), ändern nichts.
 
 ### Wie genau die Sprechuhr je Anbieter arbeitet
 

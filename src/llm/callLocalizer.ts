@@ -7,6 +7,8 @@
  *    (so bekommt JEDER Agent die Transfer-Ansage in der Standardsprache, null LLM-Kosten).
  *  - Erkennung: ein LLM-One-Shot (localize.ts), eager nach dem ersten inhaltlichen Anrufer-Turn,
  *    im Hintergrund; adaptive Re-Detection über den Stopwort-Scorer bei anhaltendem Sprachwechsel.
+ *  - Sprechen Anrufer und Assistent erkennbar dieselbe Sprache, gilt sie sofort, auch gegen das
+ *    Urteil des One-Shots (0.21.11).
  *  - `resolve(key, index?)` liefert immer synchron eine Ansage (Übersetzung → Default → ""), wirft nie.
  *  - Eigentümer ist der callHandler (beide Provider); die NativeSession bekommt ihn injiziert (Filler).
  *
@@ -19,11 +21,14 @@ import * as repo from "../db/repository.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
 
-import { detectAndLocalize, type LocalizeResult } from "./localize.js";
-import { scoreLanguage } from "./languageScorer.js";
+import { detectAndLocalize, translateCatalog, type LocalizeResult } from "./localize.js";
+import { textLanguage } from "../native/spokenLanguage.js";
+import { scoreLanguage, scriptLanguage } from "./languageScorer.js";
 
 export interface LocalizerDeps {
   localize: typeof detectAndLocalize;
+  /** Ansagen in eine Sprache übersetzen, die schon feststeht (0.21.11). */
+  translate: typeof translateCatalog;
   scoreLanguage: typeof scoreLanguage;
   setLanguage: (id: string, language: string) => Promise<void>;
 }
@@ -47,7 +52,7 @@ export interface CallLocalizerLike {
   preload(lang: string, phrases: Record<string, string>): void;
   getLanguageState(): LanguageState;
   /**
-   * Stopwort-Schätzung über alles, was der Anrufer gesagt hat (0.18.3) — auch bei ruhendem
+   * Schätzung über alles, was der Anrufer gesagt hat (0.18.3) — auch bei ruhendem
    * Localizer. Nur fürs Protokoll: Eine Schätzung steuert weder Ansagen noch Begrüßung.
    */
   estimateLanguage(): string | undefined;
@@ -107,6 +112,12 @@ export function buildLocalizationCatalog(
 }
 
 const DETECT_MIN_WORDS = 3;
+/**
+ * So deutlich müssen die Worte des Anrufers ihre Sprache verraten, damit sie zusammen mit der
+ * Antwort des Assistenten gelten (0.21.11). Mehr als bei der Sprachausgabe, denn sie kommen aus
+ * der Spracherkennung: Aus kurzen deutschen Äußerungen wurde dort schon „You all good customer?“.
+ */
+const CALLER_LANGUAGE_LEAD = 3;
 const REDETECT_STREAK = 2;
 const SAMPLE_MAX_CHARS = 1200;
 /** Für die Schätzung genügt der Gesprächsanfang; der Puffer wächst nicht mit dem Anruf. */
@@ -134,6 +145,13 @@ export class CallLocalizer implements CallLocalizerLike {
   private closed = false;
   private lastWritten?: string;
   private abortCtrl?: AbortController;
+  /** Bricht laufende Übersetzungen ab, wenn der Anruf endet. */
+  private readonly closeCtrl = new AbortController();
+
+  /** Sprache des letzten Anrufer-Turns, soweit der Wortlaut sie verrät. */
+  private callerLang?: string;
+  /** Darin stimmten Anrufer und Antwort zuletzt überein. Gilt, bis der One-Shot neu urteilen soll. */
+  private agreedLang?: string;
 
   // Vorbelegung aus dem Anrufer-Profil: Ansagen sind ab Sekunde 0 da, die Erkennung steht aber
   // noch aus. Solange das gilt, wird der Detect trotzdem ausgelöst (Bestätigung + Anredeform)
@@ -151,7 +169,13 @@ export class CallLocalizer implements CallLocalizerLike {
     private readonly requestId: string,
     depsOverride?: Partial<LocalizerDeps>,
   ) {
-    this.deps = { localize: detectAndLocalize, scoreLanguage, setLanguage: repo.setLanguage, ...depsOverride };
+    this.deps = {
+      localize: detectAndLocalize,
+      translate: translateCatalog,
+      scoreLanguage,
+      setLanguage: repo.setLanguage,
+      ...depsOverride,
+    };
     const catalog = buildLocalizationCatalog(agent);
     this.defaults = catalog.defaults;
     this.pools = catalog.pools;
@@ -170,8 +194,11 @@ export class CallLocalizer implements CallLocalizerLike {
     // Vor der Aktiv-Prüfung: Die Gesprächssprache soll bei JEDEM Anruf erfasst werden, auch
     // bei einsprachigen Agenten — ohne diese Datenbasis lässt sich nie beurteilen, ob eine
     // Vorbelegung dort tragen würde (0.18.3).
-    if (speaker === "caller" && this.callerText.length < ESTIMATE_MAX_CHARS) {
-      this.callerText += ` ${text}`;
+    if (speaker === "caller") {
+      if (this.callerText.length < ESTIMATE_MAX_CHARS) this.callerText += ` ${text}`;
+      this.callerLang = textLanguage(text, this.currentLang, CALLER_LANGUAGE_LEAD);
+    } else {
+      this.observeAnswer(text);
     }
     if (!this.active) return;
     this.window.push(`${speaker === "caller" ? "caller" : "agent"}: ${text}`);
@@ -191,29 +218,28 @@ export class CallLocalizer implements CallLocalizerLike {
       // Vorbelegt und der Anrufer spricht hörbar anders: nicht auf das LLM warten. Ein einzelner
       // klarer Widerspruch reicht, weil die Vorbelegung selbst nur eine Vermutung ist.
       if (this.provisional) {
-        const guess = this.deps.scoreLanguage(text);
-        if (guess && guess.lang !== this.currentLang && this.deviationTrusted(guess.lang, sttLanguage))
-          this.switchTo(guess.lang);
+        const guess = this.guessLanguage(text);
+        if (guess && guess !== this.currentLang && this.deviationTrusted(guess, sttLanguage)) this.switchTo(guess);
       }
       return;
     }
 
     // Re-Detection: der Scorer beobachtet nur; das LLM bleibt autoritativ.
-    const guess = this.deps.scoreLanguage(text);
+    const guess = this.guessLanguage(text);
     if (!guess) return;
-    if (!this.deviationTrusted(guess.lang, sttLanguage)) {
+    if (!this.deviationTrusted(guess, sttLanguage)) {
       // Text und Erkennung sind uneins → die Serie bricht, statt weiterzuzählen.
       this.deviationStreak = 0;
       this.deviationLang = undefined;
       return;
     }
-    if (guess.lang === this.currentLang) {
+    if (guess === this.currentLang) {
       this.deviationStreak = 0;
       this.deviationLang = undefined;
       return;
     }
-    this.deviationStreak = guess.lang === this.deviationLang ? this.deviationStreak + 1 : 1;
-    this.deviationLang = guess.lang;
+    this.deviationStreak = guess === this.deviationLang ? this.deviationStreak + 1 : 1;
+    this.deviationLang = guess;
     if (this.deviationStreak >= REDETECT_STREAK) {
       const candidate = this.deviationLang;
       this.deviationStreak = 0;
@@ -259,7 +285,10 @@ export class CallLocalizer implements CallLocalizerLike {
   }
 
   estimateLanguage(): string | undefined {
-    return this.deps.scoreLanguage(this.callerText)?.lang;
+    // Worin Anrufer und Assistent übereinstimmten, ist mehr als eine Schätzung (0.21.11). Der
+    // Scorer kennt neun Sprachen; für die übrigen (Russisch, Arabisch, Rumänisch …) genügt fürs
+    // Protokoll dieselbe Bestimmung wie bei der Sprachausgabe.
+    return this.agreedLang ?? this.deps.scoreLanguage(this.callerText)?.lang ?? textLanguage(this.callerText);
   }
 
   close(): void {
@@ -267,9 +296,63 @@ export class CallLocalizer implements CallLocalizerLike {
     this.gen++;
     this.abortCtrl?.abort();
     this.abortCtrl = undefined;
+    this.closeCtrl.abort();
   }
 
   // — intern —
+
+  /**
+   * Antwortet der Assistent in der Sprache, die auch der Anrufer spricht? Dann ist sie die
+   * Gesprächssprache (0.21.11). Zwei Zeugen, die sich nicht gegenseitig nachreden: die Worte des
+   * Anrufers und das Sprachmodell, das sie verstanden hat. Allein genügt keiner. Ein Hörfehler
+   * steht nur beim Anrufer, und ein Sprachlehrer-Agent spricht die fremde Sprache nur selbst.
+   *
+   * Der One-Shot urteilt schwächer: Er sieht wenige, oft verhörte Zeilen. In ganzen Anrufen hielt
+   * er Portugiesisch für Spanisch und blieb nach einem Wechsel ins Russische bei Deutsch
+   * (gemessen am 28.12.2026).
+   */
+  private observeAnswer(text: string): void {
+    const lang = this.callerLang; // fehlt vor dem ersten Anrufer-Turn, also bei der Begrüßung
+    if (!lang || textLanguage(text, lang) !== lang) return;
+    this.agreedLang = lang;
+    // Ein ruhender Localizer schätzt damit nur die Sprache fürs Protokoll. Und bevor der One-Shot
+    // läuft (spätestens beim zweiten Turn), fehlte den Ansagen die Anredeform des Anrufers.
+    if (!this.active || lang === this.currentLang || (!this.currentLang && !this.detecting)) return;
+    this.log.info("Gesprächssprache aus Anrufer und Antwort", { von: this.currentLang ?? "(offen)", nach: lang });
+    this.provisional = false;
+    this.confirmed = true;
+    this.deviationStreak = 0;
+    this.deviationLang = undefined;
+    this.switchTo(lang);
+    // Läuft der One-Shot noch, bringt er die Ansagen mit, oder applyResult holt sie nach.
+    if (!this.detecting) this.translateFor(lang);
+  }
+
+  /** Ansagen für eine Sprache nachladen, die schon feststeht. Bis dahin gelten die Standard-Sätze. */
+  private translateFor(lang: string): void {
+    if (this.cache.has(lang)) return;
+    this.cache.set(lang, {});
+    if (lang === this.agent.contentLanguage) return;
+    void this.deps
+      .translate(this.defaults, this.agent.contentLanguage, lang, { signal: this.closeCtrl.signal })
+      .then((phrases) => {
+        if (this.closed) return;
+        this.cache.set(lang, phrases);
+        this.log.info("Ansagen übersetzt", { language: lang, phrases: Object.keys(phrases).length });
+      })
+      .catch((err) => {
+        if (!this.closed) this.log.warn("Ansagen nicht übersetzt — Defaults bleiben", { err: String(err) });
+      });
+  }
+
+  /**
+   * Spricht der Anrufer gerade anders als bisher? Am Wortlaut (Scorer), sonst an der Schrift
+   * (0.21.11): Wer erst „Sprechen Sie Russisch?“ fragt und dann wechselt, fiel dem Scorer nicht
+   * auf, und am Gespräch blieb „de“ stehen.
+   */
+  private guessLanguage(text: string): string | undefined {
+    return this.deps.scoreLanguage(text)?.lang ?? scriptLanguage(text, this.currentLang);
+  }
 
   /**
    * Darf eine Abweichung des Stopwort-Scorers die Gesprächssprache bewegen? (0.16.0)
@@ -315,6 +398,7 @@ export class CallLocalizer implements CallLocalizerLike {
       return;
     }
     this.detecting = true;
+    this.agreedLang = undefined;
     const myGen = ++this.gen;
     const sample = this.window.join("\n");
     const ctrl = new AbortController();
@@ -333,7 +417,7 @@ export class CallLocalizer implements CallLocalizerLike {
         this.detecting = false;
         if (this.rerunPending && !this.closed) {
           this.rerunPending = false;
-          this.triggerDetect();
+          if (!this.agreedLang) this.triggerDetect();
         }
       });
   }
@@ -369,7 +453,8 @@ export class CallLocalizer implements CallLocalizerLike {
       // Anrufer = Katalogsprache → keine Übersetzung; leerer Eintrag markiert „geprüft".
       this.cache.set(lang, {});
     }
-    this.switchTo(lang);
+    this.switchTo(this.agreedLang ?? lang);
+    if (this.agreedLang) this.translateFor(this.agreedLang);
   }
 
   private switchTo(lang: string): void {

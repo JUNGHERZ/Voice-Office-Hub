@@ -10,6 +10,7 @@
  *
  *   Config  einmal je Verbindung (voice_id, model_id, sample_rate, language, speed); sie gilt
  *           für alle folgenden Turns
+ *   Sprache {"update_settings":{"language":"en"}}  gilt ab dem nächsten Turn (0.21.11)
  *   Text    {"text":"… "}   der Server puffert und synthetisiert jeden Satz, sobald er endet
  *   Flush   {"flush":true}  beendet den Turn: Audio … {"final":true} → {"session_closed":true,usage}
  *   Cancel  {"cancel":true} → {"interrupted":true}; der Socket bleibt offen (Barge-in ohne Reconnect)
@@ -27,6 +28,14 @@
  *    des Modells (dieselbe Regel wie bei ElevenLabs' `alignment`). Der Adapter meldet deshalb
  *    keine `segment`-Events; die Uhr zählt wie bei Aura über die Sprechrate und kalibriert sich
  *    am `final` des ersten ungestörten Turns.
+ *  - Uhrzeiten, Daten und Preise liest der Server in der Sprache vor, die man ihm nennt. Ohne
+ *    Angabe rät er je Satz und bleibt gern beim Deutschen („sieben января в vierzehn Uhr
+ *    dreißig“). Die Session nennt deshalb zu jedem Text seine Sprache (spokenLanguage.ts). Weil
+ *    sie für einen ganzen Turn gilt, beendet der Adapter ihn bei einem Wechsel und beginnt einen
+ *    neuen; hörbar ist das nicht, der Server ist dem Abspielen voraus (gemessen am 28.12.2026).
+ *  - Ein Cancel trifft nur den laufenden Turn. Ein zweiter, der schon beim Server liegt, wird
+ *    danach trotzdem gesprochen (gemessen am 28.12.2026). Es liegt deshalb nie mehr als ein Turn
+ *    dort, der nächste wartet hier auf das `final` des vorigen.
  *  - Abgerechnet wird erzeugte Audiozeit (session_closed.usage: 1,39 ct für 15,9 s, also
  *    0,0525 €/min), nicht Zeichen. `usage()` meldet wie alle Adapter die gesendeten Zeichen und
  *    dazu die gemeldete Audiozeit (`metrics.ttsAudioSeconds`, 0.19.5); dieselbe Zahl steht beim
@@ -37,6 +46,7 @@ import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 
 import { logger } from "../util/logger.js";
+import { baseLanguage } from "./spokenLanguage.js";
 import type { TtsStreamEvents } from "./ttsStream.js";
 import type { TtsUsage } from "./types.js";
 
@@ -54,6 +64,31 @@ const SPEED_MAX = 1.2;
  * Quarantäne aufgehoben, damit ein Protokollfehler nicht den Rest des Anrufs stummschaltet.
  */
 const CANCEL_ACK_TIMEOUT_MS = 2_000;
+
+/**
+ * Sicherheitsnetz, falls das `final` eines Turns ausbleibt, auf das der nächste wartet: So lange
+ * ohne jede Nachricht, dann neu verbinden. Sonst bliebe der Agent für den Rest des Anrufs stumm.
+ */
+const DEFAULT_TURN_STALL_MS = 3_000;
+
+/** Sprachen, die der Server annimmt. Jeden anderen Code weist er mit einem Fehler ab, auch „en-US“. */
+const KUGEL_LANGUAGES = new Set(
+  (
+    "ar bg bn cs da de el en es fa fi fr he hi hr hu id it ja ko ms nl no pl pt ro ru sk sl sr sv ta th tr uk ur vi " +
+    "yue zh"
+  ).split(" "),
+);
+
+/** Gleichbedeutende oder nächstverwandte Codes: Norwegisch, Hebräisch (alt), Bosnisch. */
+const LANGUAGE_ALIASES: Record<string, string> = { nb: "no", nn: "no", iw: "he", bs: "hr" };
+
+/** Sprachcode, wie KugelAudio ihn versteht, oder undefined, wenn es die Sprache dort nicht gibt. */
+export function kugelLanguage(code: string | undefined): string | undefined {
+  const base = baseLanguage(code);
+  if (!base) return undefined;
+  const lang = LANGUAGE_ALIASES[base] ?? base;
+  return KUGEL_LANGUAGES.has(lang) ? lang : undefined;
+}
 
 export function kugelCanServe(sampleRate: number): boolean {
   return KUGEL_SAMPLE_RATES.includes(sampleRate);
@@ -77,10 +112,21 @@ export interface KugelTtsOptions {
   modelId: string;
   /** Muss zur System-Sample-Rate passen; das Format ist immer PCM16 little-endian. */
   sampleRate: number;
-  /** ISO-639-1. Ohne Angabe erkennt der Server die Sprache je Satz (mehrsprachige Agenten). */
+  /** Sprache zu Beginn (ISO-639-1). `sendText` kann sie ändern; ohne Angabe rät der Server je Satz. */
   language?: string;
   /** 0.8–1.2; Werte außerhalb werden geklemmt (warn-Log). */
   speed?: number;
+}
+
+/** Auftrag an den Server, in Reihenfolge: ein Textstück mit seiner Sprache oder ein Turn-Ende. */
+type KugelOp = { text: string; language?: string } | { flush: true };
+
+/** Der Turn, der beim Server liegt: Text gesendet, `final` noch nicht da. */
+interface KugelTurn {
+  /** Flush gesendet (oder vom Server selbst beendet). Weiterer Text gehört in den nächsten Turn. */
+  ended: boolean;
+  /** Das `final` nach außen melden? Nicht, wenn der Adapter nur wegen der Sprache geteilt hat. */
+  report: boolean;
 }
 
 interface KugelMessage {
@@ -106,18 +152,15 @@ export class KugelTtsStream extends EventEmitter {
   private closed = false;
   /** Erst nach dem ersten erfolgreichen open emittet wire() error/close. */
   private everOpened = false;
-  /** Texte und ein ausstehendes Flush, die während eines (Re-)Connects ankamen. */
-  private pending: string[] = [];
-  private pendingFlush = false;
-  /**
-   * Turns, die auf dem Server laufen (Text gesendet, `final` noch nicht da). Mehr als einer,
-   * wenn z. B. ein Filler noch erklingt, während schon die Fortsetzung gesendet wird — ein
-   * einfaches Flag hielte den Server nach dem `final` des Fillers für still, und ein
-   * Barge-in danach bliebe ohne Cancel.
-   */
-  private openTurns = 0;
-  /** Der jüngste Turn hat Text, aber noch kein Flush. */
-  private textSinceFlush = false;
+  /** Was noch nicht gesendet ist: Die Verbindung steht noch nicht, oder der vorige Turn läuft. */
+  private queue: KugelOp[] = [];
+  /** Höchstens einer: Nur so trifft ein Cancel alles, was noch zu hören wäre. */
+  private turn?: KugelTurn;
+  /** Sprache, die der Server für den nächsten Turn eingestellt hat. */
+  private language?: string;
+  /** Seit wann der Server schweigt: letzte Nachricht oder, wenn es später war, unser Turn-Ende. */
+  private quietSince = 0;
+  private stallTimer?: NodeJS.Timeout;
   /** Cancel gesendet, `interrupted` noch nicht da → Audio-Frames verwerfen. */
   private cancelling = false;
   private cancelTimer?: NodeJS.Timeout;
@@ -133,9 +176,12 @@ export class KugelTtsStream extends EventEmitter {
   constructor(
     private readonly opts: KugelTtsOptions,
     callId: string,
+    /** Nur Tests setzen eine kürzere Frist. */
+    private readonly stallMs: number = DEFAULT_TURN_STALL_MS,
   ) {
     super();
     this.log = logger.child({ mod: "native-tts-kugel", callId });
+    this.language = kugelLanguage(opts.language);
     if (opts.speed !== undefined) {
       const clamped = Math.min(SPEED_MAX, Math.max(SPEED_MIN, opts.speed));
       if (clamped !== opts.speed) {
@@ -149,13 +195,13 @@ export class KugelTtsStream extends EventEmitter {
     return `${this.opts.baseUrl.replace(/\/$/, "")}/ws/tts/stream`;
   }
 
-  /** Config-Nachricht; gilt für alle Turns dieser Verbindung. */
+  /** Config-Nachricht; gilt für alle Turns dieser Verbindung, die Sprache bis zum nächsten Wechsel. */
   configMessage(): Record<string, unknown> {
     return {
       voice_id: kugelVoiceId(this.opts.voiceId),
       model_id: this.opts.modelId,
       sample_rate: this.opts.sampleRate,
-      ...(this.opts.language ? { language: this.opts.language } : {}),
+      ...(this.language ? { language: this.language } : {}),
       ...(this.speed !== undefined ? { speed: this.speed } : {}),
     };
   }
@@ -178,15 +224,16 @@ export class KugelTtsStream extends EventEmitter {
         this.connecting = undefined;
         this.everOpened = true;
         // Neue Verbindung = frischer Zustand: kein Turn, keine offene Bestätigung.
-        this.openTurns = 0;
-        this.textSinceFlush = false;
+        this.dropTurn();
         this.endQuarantine();
-        ws.send(JSON.stringify(this.configMessage()));
-        for (const text of this.pending.splice(0)) this.sendTextRaw(text);
-        if (this.pendingFlush) {
-          this.pendingFlush = false;
-          this.sendFlushRaw();
+        // Wartet schon Text, gilt gleich seine Sprache; das spart die Umstellung danach.
+        for (const op of this.queue) {
+          if (!("text" in op)) continue;
+          this.language = op.language ?? this.language;
+          break;
         }
+        this.send(this.configMessage());
+        this.pump();
         resolve();
       };
       const onError = (err: Error) => {
@@ -212,8 +259,11 @@ export class KugelTtsStream extends EventEmitter {
   }
 
   private wire(ws: WebSocket): void {
+    let opened = false;
+    ws.on("open", () => (opened = true));
     ws.on("message", (data: Buffer) => {
       if (this.ws !== ws) return; // Nachzügler einer ersetzten Verbindung
+      this.quietSince = Date.now();
       let msg: KugelMessage;
       try {
         msg = JSON.parse(data.toString()) as KugelMessage;
@@ -233,7 +283,7 @@ export class KugelTtsStream extends EventEmitter {
         return;
       }
       if (msg.interrupted === true) {
-        // Die Zähler hat clear() schon zurückgesetzt; Text danach zählt bereits zum neuen Turn.
+        // Den Turn hat clear() schon vergessen; Text danach gehört bereits zum neuen.
         this.endQuarantine();
         return;
       }
@@ -242,8 +292,10 @@ export class KugelTtsStream extends EventEmitter {
         // als das Cancel ankam) — weder zählen noch als Turn-Ende melden.
         if (this.cancelling) return;
         // Letztes Audio-Frame des Turns ist da — das verlässliche Turn-Ende.
-        this.openTurns = Math.max(0, this.openTurns - 1);
-        this.emit("flushed", undefined);
+        const report = this.turn?.report ?? true;
+        this.dropTurn();
+        if (report) this.emit("flushed", undefined);
+        this.pump();
         return;
       }
       if (msg.session_closed === true) {
@@ -253,7 +305,7 @@ export class KugelTtsStream extends EventEmitter {
       if (msg.warning) {
         // Heute nur das Auto-Flush nach 5 s ohne Text (z. B. lange Tool-Pause mitten im Turn):
         // Der Server hat den Turn selbst beendet, weiterer Text eröffnet einen neuen.
-        this.textSinceFlush = false;
+        if (this.turn) this.turn.ended = true;
         this.log.warn("KugelAudio-Hinweis", { warning: msg.warning });
         return;
       }
@@ -267,11 +319,13 @@ export class KugelTtsStream extends EventEmitter {
     ws.on("close", (code) => {
       if (this.ws === ws) {
         this.ws = undefined;
-        this.openTurns = 0;
-        this.textSinceFlush = false;
+        this.dropTurn();
         this.endQuarantine();
       }
       if (this.everOpened && !this.closed) this.emit("close", code);
+      // Was auf das Ende des verlorenen Turns wartete, geht über eine neue Verbindung hinaus. Nur,
+      // wenn diese stand: Ist der Anbieter nicht zu erreichen, würde daraus eine Dauerschleife.
+      if (opened) this.pump();
     });
   }
 
@@ -283,56 +337,112 @@ export class KugelTtsStream extends EventEmitter {
     else this.billed.costUnavailable += 1;
   }
 
-  private sendTextRaw(text: string): void {
-    if (this.ws?.readyState !== WebSocket.OPEN) return;
-    // Trailing Space: der Server setzt die Stücke aneinander; ohne Leerzeichen klebten
-    // Satzende und nächster Satz zusammen ("…frei.Passt").
-    const wire = text.endsWith(" ") ? text : `${text} `;
-    this.charactersSent += text.length;
-    if (!this.textSinceFlush) {
-      this.openTurns += 1;
-      this.textSinceFlush = true;
-    }
-    this.ws.send(JSON.stringify({ text: wire }));
+  private send(msg: Record<string, unknown>): void {
+    this.ws?.send(JSON.stringify(msg));
   }
 
-  private sendFlushRaw(): void {
-    if (this.ws?.readyState !== WebSocket.OPEN || !this.textSinceFlush) return;
-    this.textSinceFlush = false;
-    this.ws.send(JSON.stringify({ flush: true }));
-  }
-
-  sendText(text: string): void {
-    if (this.closed || !text) return;
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.sendTextRaw(text);
+  /**
+   * Aufträge der Reihe nach senden, soweit es geht. Hält an, solange der vorige Turn beim Server
+   * noch läuft (weiter geht es mit seinem `final`) oder die Verbindung fehlt (weiter mit `open`).
+   */
+  private pump(): void {
+    if (this.closed || !this.queue.length) return;
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      // Läuft schon ein Aufbau, meldet ihn der, der ihn begonnen hat.
+      if (!this.connecting) this.connect().catch((err) => this.emit("error", String(err)));
       return;
     }
-    this.pending.push(text);
-    this.connect().catch((err) => this.emit("error", String(err)));
+    while (this.queue.length) {
+      if (this.turn?.ended) {
+        this.watchTurn();
+        return;
+      }
+      const op = this.queue[0]!;
+      if ("flush" in op) {
+        this.queue.shift();
+        if (this.turn) this.endTurn(true);
+        continue;
+      }
+      if (op.language && op.language !== this.language) {
+        if (this.turn) {
+          // Die Sprache gilt je Turn: den laufenden erst beenden, der Rest wartet auf sein Ende.
+          this.endTurn(false);
+          continue;
+        }
+        this.log.info("KugelAudio: Sprache umgestellt", { von: this.language ?? "(keine)", nach: op.language });
+        this.language = op.language;
+        this.send({ update_settings: { language: op.language } });
+      }
+      this.queue.shift();
+      this.turn ??= { ended: false, report: true };
+      this.charactersSent += op.text.length;
+      // Trailing Space: der Server setzt die Stücke aneinander; ohne Leerzeichen klebten
+      // Satzende und nächster Satz zusammen ("…frei.Passt").
+      this.send({ text: op.text.endsWith(" ") ? op.text : `${op.text} ` });
+    }
+  }
+
+  private endTurn(report: boolean): void {
+    if (!this.turn) return;
+    this.turn.ended = true;
+    this.turn.report = report;
+    this.quietSince = Date.now();
+    this.send({ flush: true });
+  }
+
+  private dropTurn(): void {
+    this.turn = undefined;
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+    this.stallTimer = undefined;
+  }
+
+  /** Text wartet auf das Ende des laufenden Turns. Bleibt es aus, neu verbinden statt verstummen. */
+  private watchTurn(): void {
+    if (this.stallTimer) return;
+    const restMs = this.quietSince + this.stallMs - Date.now();
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = undefined;
+      if (this.closed || !this.turn?.ended || !this.queue.length) return;
+      if (Date.now() - this.quietSince < this.stallMs) {
+        this.watchTurn();
+        return;
+      }
+      this.log.warn("KugelAudio meldet das Turn-Ende nicht — neue Verbindung", { afterMs: this.stallMs });
+      const stale = this.ws;
+      this.ws = undefined;
+      this.dropTurn();
+      this.endQuarantine();
+      stale?.close();
+      this.pump();
+    }, Math.max(0, restMs));
+    this.stallTimer.unref?.();
+  }
+
+  /** `language`: Sprache dieses Textes. Kennt der Server sie nicht, bleibt die bisherige. */
+  sendText(text: string, language?: string): void {
+    if (this.closed || !text) return;
+    this.queue.push({ text, language: kugelLanguage(language) });
+    this.pump();
   }
 
   /** Turn-Ende. Ohne gesendeten Text gibt es nichts zu beenden (der Server bliebe stumm). */
   flush(): void {
     if (this.closed) return;
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.sendFlushRaw();
-      return;
-    }
-    if (this.pending.length) this.pendingFlush = true;
+    if (!this.queue.length && (!this.turn || this.turn.ended)) return;
+    this.queue.push({ flush: true });
+    this.pump();
   }
 
   /**
    * Barge-in: serverseitig abbrechen, die Verbindung bleibt offen. Frames, die schon
-   * unterwegs sind, verwirft die Quarantäne bis zur Bestätigung.
+   * unterwegs sind, verwirft die Quarantäne bis zur Bestätigung. Was hier noch wartet, hat
+   * niemand gehört und entfällt.
    */
   clear(): void {
-    this.pending = [];
-    this.pendingFlush = false;
-    if (this.ws?.readyState !== WebSocket.OPEN || (!this.openTurns && !this.textSinceFlush)) return;
-    this.ws.send(JSON.stringify({ cancel: true }));
-    this.openTurns = 0;
-    this.textSinceFlush = false;
+    this.queue = [];
+    if (this.ws?.readyState !== WebSocket.OPEN || !this.turn) return;
+    this.send({ cancel: true });
+    this.dropTurn();
     this.cancelling = true;
     if (this.cancelTimer) clearTimeout(this.cancelTimer);
     this.cancelTimer = setTimeout(() => {
@@ -378,6 +488,8 @@ export class KugelTtsStream extends EventEmitter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.queue = [];
+    this.dropTurn();
     this.endQuarantine();
     if (this.billed.turns || this.charactersSent) {
       this.log.info("KugelAudio-Verbrauch laut Anbieter", {
@@ -390,7 +502,7 @@ export class KugelTtsStream extends EventEmitter {
       });
     }
     try {
-      if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ close_socket: true }));
+      if (this.ws?.readyState === WebSocket.OPEN) this.send({ close_socket: true });
       this.ws?.close();
     } catch {
       /* ignore */

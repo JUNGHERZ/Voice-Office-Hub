@@ -223,7 +223,11 @@ export interface TtsStreamLike {
    */
   readonly reportsSpokenText?: boolean;
   start(): Promise<void>;
-  sendText(text: string): void;
+  /**
+   * @param language Sprache dieses Textes (Basiscode, 0.21.11), soweit bekannt. Nur Anbieter,
+   *   die Zahlen in einer genannten Sprache vorlesen, werten sie aus (KugelAudio).
+   */
+  sendText(text: string, language?: string): void;
   flush(): void;
   /**
    * Barge-in.

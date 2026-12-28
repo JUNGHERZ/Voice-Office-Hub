@@ -20,6 +20,7 @@ import { logger } from "../util/logger.js";
 import { ElevenLabsTtsStream } from "./ttsElevenLabs.js";
 import { AzureTtsStream, azureCanServe, azureEndpointFor } from "./ttsAzure.js";
 import { FishTtsStream } from "./ttsFish.js";
+import { baseLanguage, homeLanguage } from "./spokenLanguage.js";
 import { FluxTtsStream } from "./ttsFlux.js";
 import { KugelTtsStream, kugelCanServe, KUGEL_DEFAULT_MODEL } from "./ttsKugel.js";
 import { MistralTtsStream, MISTRAL_DEFAULT_MODEL, MISTRAL_SAMPLE_RATE } from "./ttsMistral.js";
@@ -258,10 +259,11 @@ const buildKugel: TtsBuilder = (agent, callId, log) => {
     log.warn("KugelAudio-TTS: Sample-Rate nicht bedienbar", { rate: config.audio.sampleRate });
     return undefined;
   }
-  // Sprache fest vorgeben, sonst rät der Server je Satz. Ausnahme: mehrsprachige Agenten
-  // ("multi") — dort ist genau diese Erkennung je Satz erwünscht.
-  const sttLang = agent.language && agent.language !== "multi" ? agent.language.split("-")[0] : undefined;
-  const language = agent.speak.language?.trim() || sttLang;
+  // Sprache zu Beginn; danach nennt die Session sie zu jedem Text (spokenLanguage.ts). Ist das
+  // abgeschaltet, bleibt sie bei mehrsprachigen Agenten offen, und der Server rät je Satz.
+  const language = config.native.ttsLanguageFollow
+    ? homeLanguage(agent)
+    : (baseLanguage(agent.speak.language) ?? baseLanguage(agent.language));
   return new KugelTtsStream(
     {
       baseUrl: config.kugelaudio.baseUrl,

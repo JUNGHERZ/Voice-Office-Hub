@@ -207,6 +207,15 @@ export async function detectAndLocalize(
 }
 
 /**
+ * Sprachcode wie „en“, „yue“ oder „pt-BR“. Kann das Modell nichts erkennen, schreibt es auch mal
+ * „unknown“; das stand bis 0.21.10 als Sprache am Gespräch (0.21.11).
+ */
+function isLanguageCode(value: string): boolean {
+  const code = value.trim().toLowerCase();
+  return /^[a-z]{2,3}([-_][a-z0-9]{2,8})?$/.test(code) && !["und", "mul", "zxx"].includes(code);
+}
+
+/**
  * Robustes Parsen + Validierung gegen den Katalog (exportiert für Tests). Wirft bei
  * Unbrauchbarem — der CallLocalizer fängt das und behält die Default-Sätze.
  */
@@ -219,7 +228,7 @@ export function parseLocalizeResponse(raw: string, catalog: Record<string, strin
     formality?: unknown;
     phrases?: unknown;
   };
-  if (typeof obj.language !== "string" || !obj.language.trim() || obj.language.length > 8) {
+  if (typeof obj.language !== "string" || !isLanguageCode(obj.language)) {
     throw new Error("localize: ungültiges language-Feld");
   }
   const result: LocalizeResult = { language: obj.language.toLowerCase().trim() };

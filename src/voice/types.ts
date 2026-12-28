@@ -179,7 +179,8 @@ export interface VoiceAgentSession {
   /** Den Agenten eine vorgegebene Nachricht sprechen lassen (z. B. Transfer-Fehlschlag). */
   injectMessage(message: string): void;
   /**
-   * Der Erkennung sagen, welche Sprache im Gespräch gesprochen wird (0.17.0).
+   * Der Session sagen, welche Sprache im Gespräch gesprochen wird (0.17.0). Danach richten sich
+   * die Erkennung und seit 0.21.11 die Sprachausgabe (Zahlen, Daten, Preise).
    *
    * Aufgerufen wird das vom callHandler, sobald der Localizer die Sprache
    * AUTORITATIV bestimmt hat (LLM über das Gesprächsfenster). Bewusst diese
@@ -188,7 +189,7 @@ export interface VoiceAgentSession {
    *
    * Optional: Der gebündelte Voice-Agent-Pfad kennt keinen solchen Schalter.
    */
-  setRecognitionLanguage?(lang: string): void;
+  setConversationLanguage?(lang: string): void;
   /** Verbrauch der Session (TTS-Zeichen/Credits), sofern der Adapter ihn kennt. */
   getUsage?(): VoiceSessionUsage | undefined;
   close(): void;

@@ -68,14 +68,17 @@ class FakeTts extends EventEmitter {
   started = false;
   closed = false;
   texts: string[] = [];
+  /** Sprache zu jedem Text (0.21.11), gleicher Index wie `texts`. */
+  languages: Array<string | undefined> = [];
   flushes = 0;
   clears = 0;
   usageResult = { provider: "fake", model: "fake-model", characters: 0 as number, credits: undefined as number | undefined };
   async start(): Promise<void> {
     this.started = true;
   }
-  sendText(text: string): void {
+  sendText(text: string, language?: string): void {
     this.texts.push(text);
+    this.languages.push(language);
   }
   flush(): void {
     this.flushes += 1;
@@ -1736,10 +1739,10 @@ test("Erkennungssprache: der Localizer-Befund zieht den Flux-Hinweis nach", asyn
   const s = makeSession([], "Hallo!", { agent: multiListen });
   await s.session.start();
 
-  s.session.setRecognitionLanguage("en");
+  s.session.setConversationLanguage("en");
   assert.deepEqual(s.stt.configured, [["en"]]);
 
-  s.session.setRecognitionLanguage("en");
+  s.session.setConversationLanguage("en");
   assert.deepEqual(s.stt.configured, [["en"]], "derselbe Wert schickt nicht erneut");
   s.session.close();
 });
@@ -1747,7 +1750,7 @@ test("Erkennungssprache: der Localizer-Befund zieht den Flux-Hinweis nach", asyn
 test("Erkennungssprache: der bereits gesetzte Hinweis löst nichts aus", async () => {
   const s = makeSession([], "Hallo!", { agent: multiListen });
   await s.session.start();
-  s.session.setRecognitionLanguage("de"); // entspricht dem Start-Hinweis
+  s.session.setConversationLanguage("de"); // entspricht dem Start-Hinweis
   assert.deepEqual(s.stt.configured, []);
   s.session.close();
 });
@@ -1757,15 +1760,78 @@ test("Erkennungssprache: einsprachiges Modell und unbekannte Sprachen bleiben un
     agent: { listen: { model: "flux-general-en", language_hints: [], keyterms: [], smart_format: true } },
   });
   await mono.session.start();
-  mono.session.setRecognitionLanguage("en");
+  mono.session.setConversationLanguage("en");
   assert.deepEqual(mono.stt.configured, [], "einsprachige Modelle kennen keine Hinweise");
   mono.session.close();
 
   const multi = makeSession([], "Hallo!", { agent: multiListen });
   await multi.session.start();
-  multi.session.setRecognitionLanguage("pl"); // kennt flux-general-multi nicht
+  multi.session.setConversationLanguage("pl"); // kennt flux-general-multi nicht
   assert.deepEqual(multi.stt.configured, []);
   multi.session.close();
+});
+
+// ── Sprache der Ausgabe (0.21.11) ───────────────────────────────────────────
+// KugelAudio liest Zahlen in der Sprache vor, die man ihm nennt. Die Session nennt sie zu jedem
+// Text: am Wortlaut erkannt, sonst die des Gesprächs.
+
+test("Sprache der Ausgabe: schon die erste Antwort geht mit ihrer eigenen Sprache hinaus", async () => {
+  // Agent fest auf Deutsch, der Localizer ruht: Es zählt allein die Antwort.
+  const s = makeSession([echoLlm("Sure thing. We're open on Friday from 8:30 to 14:30.")], "Praxis Beispiel, guten Tag.");
+  await s.session.start();
+  s.stt.turn("When are you open on Friday?");
+  await settle();
+  assert.deepEqual(s.tts.texts[0], "Praxis Beispiel, guten Tag.");
+  assert.equal(s.tts.languages[0], "de");
+  assert.equal(s.tts.languages.at(-1), "en");
+  s.session.close();
+});
+
+test("Sprache der Ausgabe: das Urteil des Localizers gilt, wo die Antwort nichts verrät", async () => {
+  const s = makeSession([echoLlm("14:30."), echoLlm("15:45.")], "Praxis Beispiel, guten Tag.", {
+    agent: { ...multiListen, language: "multi" },
+  });
+  await s.session.start();
+  s.stt.turn("Во сколько вы открыты?");
+  await settle();
+  assert.equal(s.tts.languages.at(-1), "de", "noch weiß es niemand besser");
+
+  s.session.setConversationLanguage("ru");
+  assert.deepEqual(s.stt.configured, [["ru"]], "dieselbe Meldung zieht die Erkennung nach");
+  s.stt.turn("А в понедельник?");
+  await settle();
+  assert.equal(s.tts.languages.at(-1), "ru");
+  s.session.close();
+});
+
+test("Sprache der Ausgabe: eine Ansage in Standardsprache färbt nicht auf die Antwort danach ab", async () => {
+  const s = makeSession([echoLlm("We're open from 8:30 to 14:30."), echoLlm("15:45.")], "Hallo!");
+  await s.session.start();
+  s.stt.turn("When are you open?");
+  await settle();
+  assert.equal(s.tts.languages.at(-1), "en");
+
+  s.session.injectMessage("Sind Sie noch da? Ich habe Sie nicht verstanden.");
+  assert.equal(s.tts.languages.at(-1), "de", "deutsch geschrieben, also deutsch vorgelesen");
+  s.stt.turn("And on Monday?");
+  await settle();
+  assert.equal(s.tts.languages.at(-1), "en");
+  s.session.close();
+});
+
+test("Sprache der Ausgabe: abgeschaltet geht kein Text mit Sprache hinaus", async () => {
+  const before = config.native.ttsLanguageFollow;
+  config.native.ttsLanguageFollow = false;
+  try {
+    const s = makeSession([echoLlm("We're open from 8:30 to 14:30.")], "Hallo!");
+    await s.session.start();
+    s.stt.turn("When are you open?");
+    await settle();
+    assert.deepEqual([...new Set(s.tts.languages)], [undefined]);
+    s.session.close();
+  } finally {
+    config.native.ttsLanguageFollow = before;
+  }
 });
 
 // Der Grund für die Einengung aus 0.17.0: Stimmt die erkannte Sprache mit dem eigenen

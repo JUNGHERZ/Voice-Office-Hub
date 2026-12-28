@@ -1076,6 +1076,25 @@ test("Gesprächssprache: ohne bestätigte Sprache landet die Schätzung vor dem 
   assert.equal(s.repo.metrics?.languageSource, "scorer");
 });
 
+// Eine Quelle für alles (0.21.11): Was der Localizer feststellt, steht am Gespräch und geht an
+// die Session, die Erkennung und Sprachausgabe danach richtet. Je Sprache einmal, nicht je Turn.
+test("Gesprächssprache: das Urteil des Localizers erreicht die Session", async () => {
+  const s = capturingCall();
+  await s.start();
+  const said = (content: string) => s.session.emit("conversationText", { role: "user", content });
+  said("Guten Tag.");
+  assert.deepEqual(s.session.conversationLanguages, [], "noch kein Urteil");
+  s.localizer.language = "ru";
+  said("Во сколько вы открыты?");
+  said("А в понедельник?");
+  assert.deepEqual(s.session.conversationLanguages, ["ru"]);
+  s.localizer.language = "de";
+  said("Vielen Dank.");
+  assert.deepEqual(s.session.conversationLanguages, ["ru", "de"]);
+  s.client.emitStasisEnd(s.channel);
+  await settle(6);
+});
+
 test("Gesprächssprache: eine bestätigte Sprache bleibt, die Schätzung schreibt nicht", async () => {
   const s = capturingCall();
   await s.start();

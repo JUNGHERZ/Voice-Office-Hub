@@ -230,18 +230,22 @@ const AZURE_VOICES: TtsModelEntry[] = [
  * erreichbar. Die ID ist numerisch. Sandra Kessler und Markus Brenner sind gemessen (TTFA bei
  * warmer Verbindung 111–126 ms); Markus spricht mit ~21 Zeichen/s deutlich schneller als Sandra
  * (~18). Die volle Liste holt `GET /api/tts/voices?provider=kugelaudio`.
+ *
+ * `languages` nennt wie bei Azure nur die Hauptsprache. Jede Stimme spricht die 39 Sprachen des
+ * Modells mit derselben Klangfarbe; gemessen am 28.12.2026 mit Sandra Kessler in zwölf davon
+ * (docs/tts-provider.md). Das Wort „mehrsprachig“ im Label sagt es dort, wo ausgewählt wird.
  */
 const KUGEL_VOICES: TtsVoiceEntry[] = [
-  { id: "2835", label: "Sandra Kessler (deutsch, weiblich)", languages: ["de"] },
-  { id: "2836", label: "Markus Brenner (deutsch, männlich)", languages: ["de"] },
-  { id: "2798", label: "Nicole Pfeiffer (deutsch, weiblich, klar)", languages: ["de"] },
-  { id: "2222", label: "Julia Ziegler (deutsch, weiblich, ruhig)", languages: ["de"] },
-  { id: "1930", label: "Antonia Meier (deutsch, weiblich, ruhig)", languages: ["de"] },
-  { id: "979", label: "Sara Wagner (deutsch, weiblich, Kundenservice)", languages: ["de"] },
-  { id: "2220", label: "Daniel Krüger (deutsch, männlich)", languages: ["de"] },
-  { id: "1885", label: "Thomas Brandt (deutsch, männlich, warm)", languages: ["de"] },
-  { id: "980", label: "Marius Behnke (deutsch, männlich, Kundenservice)", languages: ["de"] },
-  { id: "972", label: "Tim Schröder (deutsch, männlich, ruhig)", languages: ["de"] },
+  { id: "2835", label: "Sandra Kessler (deutsch, weiblich, mehrsprachig)", languages: ["de"] },
+  { id: "2836", label: "Markus Brenner (deutsch, männlich, mehrsprachig)", languages: ["de"] },
+  { id: "2798", label: "Nicole Pfeiffer (deutsch, weiblich, mehrsprachig, klar)", languages: ["de"] },
+  { id: "2222", label: "Julia Ziegler (deutsch, weiblich, mehrsprachig, ruhig)", languages: ["de"] },
+  { id: "1930", label: "Antonia Meier (deutsch, weiblich, mehrsprachig, ruhig)", languages: ["de"] },
+  { id: "979", label: "Sara Wagner (deutsch, weiblich, mehrsprachig, Kundenservice)", languages: ["de"] },
+  { id: "2220", label: "Daniel Krüger (deutsch, männlich, mehrsprachig)", languages: ["de"] },
+  { id: "1885", label: "Thomas Brandt (deutsch, männlich, mehrsprachig, warm)", languages: ["de"] },
+  { id: "980", label: "Marius Behnke (deutsch, männlich, mehrsprachig, Kundenservice)", languages: ["de"] },
+  { id: "972", label: "Tim Schröder (deutsch, männlich, mehrsprachig, ruhig)", languages: ["de"] },
 ];
 
 export const TTS_PROVIDERS: readonly TtsProviderEntry[] = [

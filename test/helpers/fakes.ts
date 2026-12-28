@@ -43,6 +43,8 @@ export class FakeVoiceAgentSession extends EventEmitter implements VoiceAgentSes
   sentAudio: Buffer[] = [];
   functionResponses: Array<{ id: string; name: string; result: unknown }> = [];
   injectedMessages: string[] = [];
+  /** Vom callHandler gemeldete Gesprächssprachen, in Reihenfolge. */
+  conversationLanguages: string[] = [];
   /** Wenn gesetzt, liefert getUsage() diesen Verbrauch (TTS-Kostenmetrik testen). */
   usage?: import("../../src/voice/types.js").VoiceSessionUsage;
 
@@ -58,6 +60,9 @@ export class FakeVoiceAgentSession extends EventEmitter implements VoiceAgentSes
   }
   injectMessage(message: string): void {
     this.injectedMessages.push(message);
+  }
+  setConversationLanguage(lang: string): void {
+    this.conversationLanguages.push(lang);
   }
   getUsage(): import("../../src/voice/types.js").VoiceSessionUsage | undefined {
     return this.usage;
