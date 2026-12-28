@@ -38,14 +38,18 @@ afterEach(() => {
 });
 
 /** ToolContext mit protokolliertem requestTransfer. */
-function ctxWith(transferTargets?: ResolvedTransferTarget[], connected = true) {
+function ctxWith(
+  transferTargets?: ResolvedTransferTarget[],
+  connected = true,
+  extra: { failure?: "invalid_target"; retry?: boolean } = {},
+) {
   const dialed: string[] = [];
   const ctx: ToolContext = {
     callId: "req-1",
     ...(transferTargets ? { transferTargets } : {}),
     requestTransfer: async (target) => {
       dialed.push(target);
-      return { connected };
+      return { connected, ...extra };
     },
   };
   return { ctx, dialed };
@@ -223,6 +227,53 @@ test("transfer_call ohne Liste: unverändert — gewählt wird, was das Modell n
   config.transfer.passthroughTarget = "199";
   assert.deepEqual(await transferCall.handler({}, ctx), { connected: true, target: "199" });
   assert.deepEqual(dialed, ["+49 151 99999999", "199"]);
+});
+
+// ── Ziel gibt es nicht (0.21.9) ──────────────────────────────────────────────
+// Vorn der Grund fürs Protokoll, dahinter der nächste Schritt fürs Modell. Der Wortlaut ist gegen
+// die Modellkette gemessen; steht der Verzicht zuletzt allein, versucht es Haiku nicht noch einmal.
+
+const INVALID = { failure: "invalid_target" as const, retry: true };
+
+test("Ziel gibt es nicht, keines genannt: Der Grund nennt die Standard-Durchwahl, dann die Nummer aus dem Prompt", async () => {
+  config.transfer.passthroughTarget = "101";
+  const res = (await transferCall.handler({}, ctxWith(undefined, false, INVALID).ctx)) as Record<string, unknown>;
+  assert.equal(res.connected, false);
+  assert.equal(res.target, "101");
+  assert.equal(
+    res.error,
+    "Ziel gibt es nicht: Es war keines angegeben, und die Standard-Durchwahl 101 ist nicht eingerichtet. Es hat nirgends geklingelt. " +
+      "Nächster Schritt: Ruf jetzt transfer_call mit der Nummer in 'target' auf, die in deinen Anweisungen für dieses Anliegen steht, ohne etwas zu sagen. " +
+      "Nur wenn dort keine steht, erfinde keine und sag, dass du gerade nicht verbinden kannst, und hilf selbst weiter.",
+  );
+});
+
+test("Ziel gibt es nicht, vom Modell genannt: Es soll eine andere Nummer nehmen", async () => {
+  const res = (await transferCall.handler({ target: "300" }, ctxWith(undefined, false, INVALID).ctx)) as Record<string, unknown>;
+  assert.match(String(res.error), /^Ziel gibt es nicht: 300\. /);
+  assert.match(String(res.error), /mit einer anderen Nummer in 'target'.*Nur wenn dort keine andere passende steht, erfinde keine/);
+});
+
+test("Ziel gibt es nicht, mit Liste: genannt werden nur die übrigen freigegebenen Ziele", async () => {
+  const res = (await transferCall.handler({ target: "Technik" }, ctxWith(LIST, false, INVALID).ctx)) as Record<string, unknown>;
+  assert.equal(res.label, "Technik");
+  assert.match(String(res.error), /^Ziel gibt es nicht: Technik\. .*Es gibt noch: Vertrieb, \+49 221 9876543\. Nur wenn davon keines passt, sag,/);
+  const only = (await transferCall.handler({ target: "Technik" }, ctxWith([LIST[1]!], false, INVALID).ctx)) as Record<string, unknown>;
+  assert.match(String(only.error), /Ein anderes Ziel ist nicht freigegeben\. Bitte sag, dass du gerade nicht verbinden kannst/);
+  assert.doesNotMatch(String(only.error), /Ruf jetzt/);
+});
+
+test("Ziel gibt es nicht, zweiter Versuch: nur noch der Grund, die Engine hat schon gesprochen", async () => {
+  const again = { failure: "invalid_target" as const, retry: false };
+  const free = await transferCall.handler({ target: "300" }, ctxWith(undefined, false, again).ctx);
+  assert.deepEqual(free, { connected: false, target: "300", message: "Ziel gibt es nicht: 300. Es hat nirgends geklingelt — zurück beim Assistenten." });
+  const listed = await transferCall.handler({ target: "Technik" }, ctxWith(LIST, false, again).ctx);
+  assert.deepEqual(listed, {
+    connected: false,
+    target: "101",
+    label: "Technik",
+    message: "Ziel gibt es nicht: Technik. Es hat nirgends geklingelt — zurück beim Assistenten.",
+  });
 });
 
 // ── Werkzeug-Definition ──────────────────────────────────────────────────────

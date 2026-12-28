@@ -21,6 +21,14 @@ export function isChannelGone(err: unknown): boolean {
   return /not in Stasis application|Channel not found/i.test(errorText(err));
 }
 
+/**
+ * Meldet der Fehler eine Durchwahl, die es in Asterisk nicht gibt? So antwortet nur die
+ * Abfrage des Endpunkts (404). Das Wählen selbst sagt in jedem Fall „Allocation failed“.
+ */
+export function isEndpointMissing(err: unknown): boolean {
+  return /Endpoint not found/i.test(errorText(err));
+}
+
 function errorText(err: unknown): string {
   if (!err) return "";
   if (typeof err === "string") return err;

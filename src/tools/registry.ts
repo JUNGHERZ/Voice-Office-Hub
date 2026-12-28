@@ -6,6 +6,18 @@
  */
 import type { ResolvedAgent, ResolvedTransferTarget } from "../types.js";
 
+/** Ausgang einer Weiterleitung, wie der ARI-Layer ihn meldet. */
+export interface TransferRequestResult {
+  connected: boolean;
+  /** `invalid_target` (0.21.9): Das Ziel gibt es nicht, es hat nirgends geklingelt. */
+  failure?: "invalid_target";
+  /**
+   * Nur mit `failure`: Der Anrufer hat noch nichts gehört, das Modell führt das Gespräch weiter
+   * und darf ein anderes Ziel nennen. Fehlt es, hat die Engine die Fehlschlag-Ansage gesprochen.
+   */
+  retry?: boolean;
+}
+
 /** Transportneutraler Anruf-Kontext für Tool-Handler (keine ARI-Objekte). */
 export interface ToolContext {
   /** Anruf-ID = Mongo-requestId (bewusst NIE die ARI-channelId — gilt auch für künftige Ingress-Wege). */
@@ -37,7 +49,7 @@ export interface ToolContext {
    */
   transferTargets?: ResolvedTransferTarget[];
   /** Weiterleitung anstoßen (vom ARI-Layer implementiert). */
-  requestTransfer?: (target: string) => Promise<{ connected: boolean }>;
+  requestTransfer?: (target: string) => Promise<TransferRequestResult>;
   /** Gespräch beenden/auflegen (vom ARI-Layer implementiert; legt nach Verabschiedung auf). */
   requestHangup?: () => Promise<void>;
 }

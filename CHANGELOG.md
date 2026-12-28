@@ -4,6 +4,16 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.9] – 2026-12-28
+
+### Fixed
+
+- **Eine Weiterleitung an ein Ziel, das es nicht gibt, sah aus wie „Niemand erreichbar“.** Nannte das Modell bei `transfer_call` keine Nummer, wählte die Engine die Standard-Durchwahl `PASSTHROUGH_TARGET`. War sie auf der Installation nicht eingerichtet, klingelte nirgends etwas. Der Anrufer hörte trotzdem „Ich konnte leider niemanden erreichen“, und so stand es auch am Gespräch, obwohl die richtige Nummer im Prompt stehen konnte. Jetzt erkennt die Engine das an einer Durchwahl, die Asterisk nicht kennt, oder an einer Rufnummer, die der Trunk als nicht vergeben oder ungültig zurückweist. Das Modell erfährt den Grund und nennt einmal je Anruf die passende Nummer aus seinem Prompt oder ein anderes freigegebenes Ziel, der Anrufer merkt davon nichts. Gibt es auch dieses Ziel nicht, kommt die Ansage wie bisher. Ein Telefon, das nur gerade nicht angemeldet ist, gilt weiter als nicht erreichbar.
+
+### Added
+
+- **`transfer.failure: "invalid_target"`** am Gespräch und im Ereignis `call.ended`. Die Verwaltung zeigt damit „→ 101 gibt es nicht“ statt „nicht erreicht“, und der Eintrag unter den Funktionsaufrufen beginnt mit „Ziel gibt es nicht“.
+
 ## [0.21.8] – 2026-12-28
 
 ### Added

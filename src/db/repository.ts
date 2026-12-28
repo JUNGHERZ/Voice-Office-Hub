@@ -177,7 +177,7 @@ export async function setRecording(
 
 export async function setTransfer(
   id: string,
-  transfer: { attempted: boolean; target?: string; connected?: boolean },
+  transfer: { attempted: boolean; target?: string; connected?: boolean; failure?: string },
 ): Promise<void> {
   await RequestModel.updateOne({ _id: id }, { $set: { transfer } });
 }

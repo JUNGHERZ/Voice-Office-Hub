@@ -108,6 +108,21 @@ function pickListed(
   };
 }
 
+/**
+ * Das Ziel gibt es nicht (0.21.9). Vorn steht der Grund für das Protokoll. Darf das Modell noch
+ * einmal, folgt, was es tun soll: Die Engine hat dann nichts gesagt, es spricht selbst weiter.
+ * Der Wortlaut ist gegen die Modellkette gemessen, Änderungen daran gehören wieder gemessen.
+ */
+function invalidTargetResult(
+  what: string,
+  retry: boolean | undefined,
+  next: string,
+): { error: string } | { message: string } {
+  const reason = `Ziel gibt es nicht: ${what} Es hat nirgends geklingelt`;
+  if (!retry) return { message: `${reason} — zurück beim Assistenten.` };
+  return { error: `${reason}. ${next} sag, dass du gerade nicht verbinden kannst, und hilf selbst weiter.` };
+}
+
 export const transferCall: Tool = {
   name: "transfer_call",
   description: WHEN + FREE_TARGET + RETURNS,
@@ -132,19 +147,35 @@ export const transferCall: Tool = {
       }
       if (!ctx.requestTransfer) return { connected: false, error: "Transfer in diesem Kontext nicht verfügbar." };
       const shown = { target: pick.target.number, ...(pick.target.label ? { label: pick.target.label } : {}) };
-      const { connected } = await ctx.requestTransfer(transferDialString(pick.target));
-      return connected
-        ? { connected: true, ...shown }
-        : { connected: false, ...shown, message: "Niemand erreichbar — zurück beim Assistenten." };
+      const { connected, failure, retry } = await ctx.requestTransfer(transferDialString(pick.target));
+      if (connected) return { connected: true, ...shown };
+      if (failure === "invalid_target") {
+        const others = ctx.transferTargets.filter((t) => t !== pick.target);
+        const next = others.length
+          ? "Nächster Schritt: Ruf jetzt transfer_call mit einem anderen freigegebenen Ziel auf, das zu diesem " +
+            `Anliegen passt, ohne etwas zu sagen. Es gibt noch: ${targetNames(others)}. Nur wenn davon keines passt,`
+          : "Ein anderes Ziel ist nicht freigegeben. Bitte";
+        return { connected: false, ...shown, ...invalidTargetResult(`${transferTargetName(pick.target)}.`, retry, next) };
+      }
+      return { connected: false, ...shown, message: "Niemand erreichbar — zurück beim Assistenten." };
     }
 
     const target = requested || config.transfer.passthroughTarget;
     if (!target) return { connected: false, error: "Keine Zielrufnummer konfiguriert." };
     if (!ctx.requestTransfer) return { connected: false, error: "Transfer in diesem Kontext nicht verfügbar." };
 
-    const { connected } = await ctx.requestTransfer(target);
-    return connected
-      ? { connected: true, target }
-      : { connected: false, target, message: "Niemand erreichbar — zurück beim Assistenten." };
+    const { connected, failure, retry } = await ctx.requestTransfer(target);
+    if (connected) return { connected: true, target };
+    if (failure === "invalid_target") {
+      const what = requested
+        ? `${target}.`
+        : `Es war keines angegeben, und die Standard-Durchwahl ${target} ist nicht eingerichtet.`;
+      const next =
+        `Nächster Schritt: Ruf jetzt transfer_call mit ${requested ? "einer anderen" : "der"} Nummer in 'target' auf, ` +
+        "die in deinen Anweisungen für dieses Anliegen steht, ohne etwas zu sagen. Nur wenn dort keine " +
+        `${requested ? "andere passende " : ""}steht, erfinde keine und`;
+      return { connected: false, target, ...invalidTargetResult(what, retry, next) };
+    }
+    return { connected: false, target, message: "Niemand erreichbar — zurück beim Assistenten." };
   },
 };

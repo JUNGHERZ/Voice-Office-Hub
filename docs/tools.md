@@ -28,6 +28,17 @@ Der Voice-Agent kann während des Gesprächs Funktionen aufrufen (Function Calli
 
 Ein abgelehntes Ziel steht im Protokoll (`transfer_call: Ziel nicht freigegeben`) und am Gespräch unter `functionCalls[]`. So fällt auf, wenn ein Modell sich zu einer fremden Nummer hat überreden lassen.
 
+### Wenn es das Ziel nicht gibt
+
+*Seit 0.21.9.* Nimmt am Ziel niemand ab, kehrt das Gespräch mit der Ansage „Ich konnte leider niemanden erreichen“ zum Assistenten zurück. Gibt es das Ziel gar nicht, hat nirgends etwas geklingelt, und die Engine behandelt das eigens:
+
+- **Woran sie es erkennt:** an einer Durchwahl, die Asterisk nicht kennt, oder an einer Rufnummer, die der Trunk als nicht vergeben oder ungültig zurückweist (Q.850-Codes 1 und 28). Ein Telefon, das nur gerade nicht angemeldet ist, zählt nicht dazu. Lässt es sich nicht klären, gilt das Ziel als vorhanden.
+- **Häufigster Fall:** Das Modell nennt keine Nummer, und die Standard-Durchwahl `PASSTHROUGH_TARGET` ist auf dieser Installation nicht eingerichtet.
+- **Was dann geschieht:** Es kommt keine Ansage. Das Modell bekommt den Grund und nennt die passende Nummer aus seinem Prompt oder ein anderes freigegebenes Ziel; steht dort keines, sagt es selbst, dass es nicht verbinden kann. Das geht einmal je Anruf. Gibt es auch das nächste Ziel nicht, kommt die Ansage wie sonst.
+- **Zu sehen** ist es am Gespräch: `functionCalls[]` beginnt mit „Ziel gibt es nicht“, `transfer.failure` ist `invalid_target`, die Verwaltung zeigt „→ 101 gibt es nicht“, und im Log steht eine Warnung.
+
+Der Text an das Modell ist gegen drei Modelle in sieben Situationen gemessen (28.12.2026, 125 von 126 Antworten richtig). Wer ihn ändert, misst wieder: In einer früheren Fassung versuchte es Haiku 4.5 fast nie noch einmal.
+
 ## customTools — Felder
 
 ```jsonc

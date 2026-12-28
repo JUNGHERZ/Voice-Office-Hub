@@ -131,13 +131,13 @@ export async function handlePassthrough(
       target.includes("@") || target.startsWith("PJSIP/")
         ? { target }
         : resolveOutboundTransfer(agent, target, meta.callerNumber);
-    const { connected, channel: callee } = await transferIntoBridge(
+    const { connected, channel: callee, failure } = await transferIntoBridge(
       client,
       bridge,
       dial.target,
       dial.callerId ? { callerId: dial.callerId } : {},
     );
-    await repo.setTransfer(requestId, { attempted: true, target, connected });
+    await repo.setTransfer(requestId, { attempted: true, target, connected, ...(failure ? { failure } : {}) });
     if (!connected) {
       log.info("Passthrough-Ziel nicht erreichbar", { target });
       await cleanup("completed");

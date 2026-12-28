@@ -289,6 +289,53 @@ test("Transfer failed: Agent übernimmt wieder (injectMessage, Gates offen)", as
   assert.equal(s.session.sentAudio.length, 1, "Anrufer-Audio fließt wieder zur Session");
 });
 
+// 10a ─ Das Ziel gibt es nicht (0.21.9): Niemand hat geklingelt, der Anrufer hört nichts davon, und
+//       das Modell darf einmal die richtige Nummer nennen. Vorher sagte die Engine „Ich konnte
+//       niemanden erreichen“, obwohl nirgends ein Telefon geläutet hatte.
+test("Weiterleitungsziel gibt es nicht: keine Ansage, das Modell bekommt den Grund und nennt die richtige Nummer", async () => {
+  const dialed: string[] = [];
+  const callee = new FakeChannel("callee-1");
+  const s = makeCall({
+    deps: {
+      transferIntoBridge: async (_client, _bridge, target) => {
+        dialed.push(target);
+        return dialed.length === 1
+          ? { connected: false, failure: "invalid_target" as const }
+          : { connected: true, channel: callee.asAri() };
+      },
+    },
+  });
+  await s.start();
+  await s.session.emitFunctionCall([{ id: "t1", name: "transfer_call", argumentsJson: JSON.stringify({ target: "101" }) }]);
+
+  assert.deepEqual(s.session.injectedMessages, [], "keine Ansage, das Modell spricht weiter");
+  const first = s.session.functionResponses[0]?.result as { connected?: boolean; error?: string };
+  assert.equal(first.connected, false);
+  assert.match(String(first.error), /^Ziel gibt es nicht: 101\. Es hat nirgends geklingelt\. .*transfer_call/);
+  assert.deepEqual(s.repo.transfers[1], { attempted: true, target: "101", connected: false, failure: "invalid_target" });
+  s.media.pushCallerAudio();
+  assert.equal(s.session.sentAudio.length, 1, "der Agent hört wieder zu");
+
+  await s.session.emitFunctionCall([{ id: "t2", name: "transfer_call", argumentsJson: JSON.stringify({ target: "0234 5557788" }) }]);
+  assert.equal(dialed.length, 2);
+  assert.equal((s.session.functionResponses[1]?.result as { connected?: boolean }).connected, true);
+  assert.deepEqual(s.repo.transfers.at(-1), { attempted: true, target: "0234 5557788", connected: true }, "der alte Grund bleibt nicht stehen");
+  assert.deepEqual(s.session.injectedMessages, []);
+});
+
+test("Weiterleitungsziel gibt es zweimal nicht: Dann kommt die Ansage, kein Kreislauf", async () => {
+  const s = makeCall({ deps: { transferIntoBridge: async () => ({ connected: false, failure: "invalid_target" as const }) } });
+  await s.start();
+  for (const [i, target] of ["101", "102", "103"].entries()) {
+    await s.session.emitFunctionCall([{ id: `t${i}`, name: "transfer_call", argumentsJson: JSON.stringify({ target }) }]);
+    assert.equal(s.session.injectedMessages.length, i, `Versuch ${i + 1}`);
+  }
+  assert.match(s.session.injectedMessages[0] ?? "", /niemanden erreichen/);
+  const second = s.session.functionResponses[1]?.result as Record<string, unknown>;
+  assert.equal(second.error, undefined, "keine weitere Aufforderung");
+  assert.equal(second.message, "Ziel gibt es nicht: 102. Es hat nirgends geklingelt — zurück beim Assistenten.");
+});
+
 // 10b ─ Erlaubte Weiterleitungsziele (0.19.7), echter Dispatch von der Agent-Konfiguration bis
 //       zum Wählen: Das Modell sieht die Bezeichnungen, ein Ziel außerhalb der Liste klingelt
 //       nirgends, und der Agent bleibt am Gespräch.

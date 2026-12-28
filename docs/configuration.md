@@ -75,7 +75,7 @@ Die gesamte Komponente wird über **ENV-Variablen** gesteuert (siehe [.env.examp
 | `DEFAULT_LANGUAGE` | `multi` | STT-Sprache im listen-Provider (`multi`, `de`, `en` …; **nicht** das deprecatete `agent.language`). Wird auch der Batch-Transkription (Passthrough) als feste Sprache vorgegeben. |
 | `DEFAULT_AGENT_PROMPT` / `DEFAULT_AGENT_GREETING` | s. Beispiel | Fallback-Agent: System-Prompt + Begrüßung. |
 | `DEFAULT_LISTEN_MODEL` / `DEFAULT_SPEAK_MODEL` | `nova-3` / `aura-2-thalia-en` | STT-/TTS-Modell des Default-Agenten (für DE z. B. `aura-2-viktoria-de`). |
-| `PASSTHROUGH_TARGET` | — | Standard-Durchwahl für `transfer_call` (ohne `target`) bzw. Passthrough-Ziel. |
+| `PASSTHROUGH_TARGET` | — | Standard-Durchwahl für `transfer_call` (ohne `target`) bzw. Passthrough-Ziel. Nur setzen, wenn es sie auf dieser Installation gibt; sonst muss das Modell es ein zweites Mal versuchen ([Details](tools.md#wenn-es-das-ziel-nicht-gibt)). |
 | `TRANSFER_TIMEOUT` | `30` | Sekunden bis zur Auto-Rückkehr bei Weiterleitung. |
 | `CALL_DEDUP_WINDOW_MS` | `4000` | Zeitfenster gegen Doppel-INVITEs mancher Trunks (z. B. sipgate stellt einen Anruf als zwei parallele Dialoge zu). Zweiter Anruf gleicher Anrufer→Ziel-Kombination innerhalb des Fensters wird verworfen. `0` = aus. |
 | `RECORDING_TTL_DAYS` *(0.10.0)* | `0` | Aufbewahrungs- **und Abholfrist** für Aufnahmen in Tagen; `0` = aus (unbefristet, Verhalten bis 0.9.x). Siehe [Aufbewahrung von Aufnahmen](#aufbewahrung-von-aufnahmen-0100). |
@@ -262,7 +262,7 @@ Nach Ablauf wird das Gespräch **geleert, nicht gelöscht**:
 | Transkript (leere Liste), Zusammenfassung (`summary.text`), Begrüßungstext (`greetingText`) | Kennungen: `_id`, `agentId`, `agentRef`, `externalRef`, `outbound.idempotencyKey`, `dgRequestId` |
 | Rufnummern: `callerNumber`, `targetNumber`, `remoteNumber`, `forwardedTo`, `transfer.target` | Zeiten, `durationSec`, `ringSec`, `status`, `endedReason`, `direction`, `mode`, `language`, `test` |
 | Argumente und Ergebnisse der Werkzeugaufrufe (`functionCalls[].arguments`, `functionCalls[].result`) | je Werkzeugaufruf Name, Status und Zeiten, der Verbrauch in `metrics` |
-| eine noch vorhandene Aufnahme samt GridFS-Chunks, Overlay und Mailbox-Nachricht eines Auftrags | Modell und Status der Zusammenfassung, `transfer.attempted` und `transfer.connected`, `fieldErrors` |
+| eine noch vorhandene Aufnahme samt GridFS-Chunks, Overlay und Mailbox-Nachricht eines Auftrags | Modell und Status der Zusammenfassung, `transfer.attempted`, `transfer.connected` und `transfer.failure`, `fieldErrors` |
 
 So stimmen Abrechnung und Auswertung weiter. `contentExpiredAt` sagt, seit wann der Inhalt gelöscht ist. `GET /api/requests/:id` liefert den Rest wie gewohnt, `GET /api/calls/:id` ohne `to` und `callerId`, dafür mit `contentExpiredAt`. Ein neuer Auftrag mit dem `idempotencyKey` eines geleerten Auftrags bekommt weiter `409 idempotency_conflict`: Das Ziel ist nicht mehr vergleichbar, ein zweiter Anruf unter dem Schlüssel bleibt ausgeschlossen. Die Verwaltung zeigt bei einem geleerten Gespräch „Frist abgelaufen“ und „Nummer gelöscht“ statt leerer Felder.
 
@@ -415,6 +415,8 @@ Mit 0.21.0 kamen Testsitzungen dazu:
 - **`call.test`** — `true` in **jedem** Ereignis einer Testsitzung, sonst fehlt das Feld. Der Empfänger sollte daraus nichts Echtes ableiten (keine Rechnung, keine Nachricht an Kunden).
 - **`call.errors`** — im Abschluss-Ereignis einer abgebrochenen Testsitzung die betroffenen Felder als `[{field, reason}]`, nur Namen, nie Werte.
 - **Neue Werte für `endedReason`** — `resolver_unavailable`, `resolver_rejected` und `invalid_overlay`, alle nur in Testsitzungen und immer als `call.failed`.
+
+Mit 0.21.9 kam **`transfer.failure`** dazu: `invalid_target` heißt, dass es das Weiterleitungsziel nicht gibt und nirgends etwas geklingelt hat ([Details](tools.md#wenn-es-das-ziel-nicht-gibt)). Nahm nur niemand ab, fehlt das Feld. Auch diese Liste ist offen.
 
 Mit 0.21.2 kam `endedReason: "voicemail"` dazu: Ein ausgehender Auftrag mit `voicemail` hat eine Mailbox erreicht und die Nachricht hinterlassen oder ohne Nachricht aufgelegt, immer als `call.ended` ([Mailbox](#mailbox-seit-0212)).
 

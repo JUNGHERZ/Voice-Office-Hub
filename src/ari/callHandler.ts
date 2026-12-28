@@ -52,6 +52,8 @@ const recentCalls = new Map<string, number>();
  * die Lücken zwischen TTS-Chunks. Gilt für die Barge-in-Zählung und den Stille-Wächter.
  */
 const AGENT_AUDIBLE_GRACE_MS = 1500;
+/** So oft je Anruf darf das Modell nach einem Ziel, das es nicht gibt, ein anderes nennen (0.21.9). */
+const MAX_INVALID_TARGET_RETRIES = 1;
 /** Takt des Stille-Wächters. Feiner als nötig, aber vernachlässigbar billig. */
 const IDLE_TICK_MS = 250;
 /** Grobe Sprechgeschwindigkeit (Zeichen/s) — dieselbe Schätzung wie beim Timer-Filler. */
@@ -829,6 +831,7 @@ async function runAgentCall(
   let transferActive = false; // voller Mute (beide Richtungen) — nach erfolgreichem Connect
   let transferRinging = false; // während des Klingelns: Agent hört nicht zu, Ansage darf noch raus
   let calleeChannel: any; // bei erfolgreichem Transfer: der durchverbundene Ziel-Kanal
+  let invalidTransferTargets = 0; // Weiterleitungen an ein Ziel, das es nicht gibt (0.21.9)
   let endRequested = false;
   // Warum der Anruf endet. Gesetzt wird er dort, wo die Engine selbst auflegt; bleibt er
   // leer, hat der Anrufer aufgelegt (oder ein durchgestelltes Gespräch endete, s. u.).
@@ -1237,7 +1240,18 @@ async function runAgentCall(
           callerId: dial.callerId,
           signal: transferAbort.signal,
         });
-        await store.setTransfer(requestId, { attempted: true, target, connected: result.connected });
+        // Das Ziel gibt es nicht (0.21.9): Es hat nirgends geklingelt, und die richtige Nummer
+        // steht womöglich im Prompt. Einmal je Anruf bekommt das Modell nur den Grund und führt das
+        // Gespräch ohne Ansage weiter. Beim nächsten Mal gilt die Ansage, sonst liefe es im Kreis.
+        const failure = result.connected ? undefined : result.failure;
+        if (failure === "invalid_target") invalidTransferTargets += 1;
+        const retry = failure === "invalid_target" && invalidTransferTargets <= MAX_INVALID_TARGET_RETRIES;
+        await store.setTransfer(requestId, {
+          attempted: true,
+          target,
+          connected: result.connected,
+          ...(failure ? { failure } : {}),
+        });
         transferRinging = false;
         if (result.connected) {
           // Mensch hat übernommen → Agent voll stumm, hört NICHT mit. Anruf läuft Anrufer ↔ Mitarbeiter.
@@ -1250,14 +1264,14 @@ async function runAgentCall(
           calleeChannel = result.channel;
           // Legt der Mitarbeiter auf, endet der ganze Anruf (Caller-Hangup deckt cleanup ohnehin ab).
           client.on("ChannelDestroyed", onCalleeGone);
-        } else if (!cleaned) {
+        } else if (!cleaned && !retry) {
           // Niemand erreichbar → Agent ist wieder voll aktiv und setzt den Kontext fort.
           // Ansage in der Anrufersprache (Fallback: Config-Default in der Standardsprache).
           // Nicht, wenn der Anrufer während des Klingelns aufgelegt hat: Dann ist die Session
           // schon geschlossen, und die Ansage hätte niemanden mehr.
           session?.injectMessage(localizer.resolve("transferFailed"));
         }
-        return result;
+        return { connected: result.connected, ...(failure ? { failure, retry } : {}) };
       },
       requestHangup: () => requestHangup("end_call"),
     };

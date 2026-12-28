@@ -226,7 +226,7 @@ export class FakeRepo implements CallRepo {
   requests: NewRequestInput[] = [];
   transcript: TranscriptTurn[] = [];
   functionCalls: FunctionCallRecord[] = [];
-  transfers: Array<{ attempted: boolean; target?: string; connected?: boolean }> = [];
+  transfers: Array<{ attempted: boolean; target?: string; connected?: boolean; failure?: string }> = [];
   finalized: Array<{ id: string; status: CallEndStatus; endedReason?: string }> = [];
   metrics: CallMetrics | undefined;
   languages: Array<{ id: string; language: string }> = [];

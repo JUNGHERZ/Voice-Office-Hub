@@ -13,8 +13,41 @@ import { config } from "../config.js";
 import type { ResolvedAgent } from "../types.js";
 import { logger } from "../util/logger.js";
 import { looksExternal, toSipgateCli } from "../util/phone.js";
+import { isEndpointMissing } from "./ariErrors.js";
 
 const log = logger.child({ mod: "transfer" });
+
+/**
+ * Warum eine Weiterleitung nicht zustande kam, wenn es mehr ist als „niemand nahm ab“ (0.21.9).
+ * `invalid_target`: Das Ziel gibt es nicht, es hat nirgends geklingelt.
+ */
+export type TransferFailure = "invalid_target";
+
+export interface TransferResult {
+  connected: boolean;
+  channel?: any;
+  failure?: TransferFailure;
+}
+
+/** Q.850-Codes des Trunks für eine Nummer, die es nicht gibt: nicht vergeben, falsches Format. */
+const INVALID_NUMBER_CAUSES: ReadonlySet<number> = new Set([1, 28]);
+
+/**
+ * Gibt es die Durchwahl nicht? Gefragt wird erst nach einem gescheiterten Wählversuch, denn der
+ * sagt es nicht: Asterisk meldet „Allocation failed“, ob die Durchwahl fehlt oder ihr Telefon nur
+ * gerade nicht angemeldet ist (geprüft mit 20.6). Über den Trunk scheitert das Wählen nicht am
+ * Ziel, sondern an der eigenen Leitung. Im Zweifel gibt es das Ziel.
+ */
+async function extensionMissing(client: AriClient, endpoint: string): Promise<boolean> {
+  const resource = endpoint.replace(/^PJSIP\//, "");
+  if (resource.includes("@")) return false;
+  try {
+    await client.endpoints.get({ tech: "PJSIP", resource });
+    return false;
+  } catch (err) {
+    return isEndpointMissing(err);
+  }
+}
 
 export interface TransferOptions {
   /** Absender-CLI (sipgate-Format `49…`) für externe Wahl über den Trunk → P-Preferred-Identity. */
@@ -66,7 +99,7 @@ export async function transferIntoBridge(
   bridge: AriBridge,
   target: string,
   opts: TransferOptions = {},
-): Promise<{ connected: boolean; channel?: any }> {
+): Promise<TransferResult> {
   const appArgs = opts.appArgs ?? "transfer";
   const endpoint = target.startsWith("PJSIP/") ? target : `PJSIP/${target}`;
   let outbound: any;
@@ -81,10 +114,10 @@ export async function transferIntoBridge(
   // Der Anrufer ist schon weg, bevor überhaupt gewählt wurde: gar nicht erst klingeln lassen.
   if (opts.signal?.aborted) return { connected: false };
 
-  return new Promise<{ connected: boolean; channel?: any }>((resolve) => {
+  return new Promise<TransferResult>((resolve) => {
     let settled = false;
     let connectedOutcome = false;
-    const done = (connected: boolean) => {
+    const done = (connected: boolean, failure?: TransferFailure) => {
       if (settled) return;
       settled = true;
       connectedOutcome = connected;
@@ -94,7 +127,12 @@ export async function transferIntoBridge(
       opts.signal?.removeEventListener("abort", onAbort);
       // Bei Erfolg den Ziel-Kanal zurückgeben, damit der callHandler die durchgeschaltete
       // Beendigung verdrahten kann (legt eine Seite auf → ganzer Anruf endet).
-      resolve({ connected, channel: connected ? outbound : undefined });
+      resolve({ connected, channel: connected ? outbound : undefined, ...(failure ? { failure } : {}) });
+    };
+
+    const invalidTarget = () => {
+      log.warn("Weiterleitungsziel gibt es nicht — es hat nirgends geklingelt", { target });
+      done(false, "invalid_target");
     };
 
     const timer = setTimeout(async () => {
@@ -145,9 +183,13 @@ export async function transferIntoBridge(
       }
     };
 
-    const onDestroyed = (_ev: unknown, ch: any) => {
+    const onDestroyed = (ev: { cause?: number } | undefined, ch: any) => {
       if (outbound && ch?.id === outbound.id && !settled) {
-        log.info("Ziel-Kanal beendet (abgelehnt/besetzt)", { target });
+        if (ev?.cause !== undefined && INVALID_NUMBER_CAUSES.has(ev.cause)) {
+          invalidTarget();
+          return;
+        }
+        log.info("Ziel-Kanal beendet (abgelehnt/besetzt)", { target, cause: ev?.cause });
         done(false);
       }
     };
@@ -175,8 +217,12 @@ export async function transferIntoBridge(
         if (settled && !connectedOutcome) await cleanup();
       })
       .catch(async (err: unknown) => {
-        log.error("Originate fehlgeschlagen", { err: String(err) });
         await cleanup();
+        if (await extensionMissing(client, endpoint)) {
+          invalidTarget();
+          return;
+        }
+        log.error("Originate fehlgeschlagen", { target, err: String(err) });
         done(false);
       });
   });

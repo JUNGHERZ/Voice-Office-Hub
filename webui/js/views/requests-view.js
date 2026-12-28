@@ -655,7 +655,9 @@ function sheet(host) {
               transfer.target &&
               (transfer.connected
                 ? html`<span class="glass-badge glass-badge--primary" title="Weitergeleitet">→ ${transfer.target}</span>`
-                : html`<span class="glass-badge glass-badge--warning" title="Weiterleitung nicht zustande gekommen">→ ${transfer.target} nicht erreicht</span>`)}
+                : transfer.failure === "invalid_target"
+                  ? html`<span class="glass-badge glass-badge--error" title="Dieses Weiterleitungsziel gibt es nicht, es hat nirgends geklingelt. Bitte die Nummer im Agenten prüfen.">→ ${transfer.target} gibt es nicht</span>`
+                  : html`<span class="glass-badge glass-badge--warning" title="Weiterleitung nicht zustande gekommen">→ ${transfer.target} nicht erreicht</span>`)}
               ${!transfer.attempted && r.forwardedTo && html`<span class="glass-badge glass-badge--primary">→ ${r.forwardedTo}</span>`}
             </div>
             ${(summary.text || summary.status) &&

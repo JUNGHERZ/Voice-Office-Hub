@@ -120,6 +120,10 @@ const TransferSchema = new Schema(
     attempted: { type: Boolean, default: false },
     target: { type: String },
     connected: { type: Boolean },
+    // Warum sie nicht zustande kam (0.21.9), wenn es mehr ist als „niemand nahm ab“. Bekannter
+    // Wert: `invalid_target` = das Ziel gibt es nicht, es hat nirgends geklingelt. Ohne enum aus
+    // demselben Grund wie `endedReason`.
+    failure: { type: String },
   },
   { _id: false },
 );
