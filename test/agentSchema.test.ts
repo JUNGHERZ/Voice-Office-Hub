@@ -69,4 +69,10 @@ test("transferTargets: ohne Angabe kein Feld, gültige Einträge ja, ungültige 
   assert.match(reason([{ label: "Vertrieb" }]), /Nummer fehlt/);
   assert.match(reason([{ number: "101", label: "x".repeat(81) }]), /höchstens 80 Zeichen/);
   assert.match(reason(Array.from({ length: 21 }, (_, i) => ({ number: String(200 + i) }))), /höchstens 20 Ziele/);
+
+  // Anlass je Ziel (0.21.12): gespeichert, wie eingegeben; bereinigt wird beim Auflösen.
+  const when = new Agent({ name: "Stub", transferTargets: [{ number: "101", when: "  Wenn jemand auf dem Weg ist. " }] });
+  assert.equal(when.validateSync(), undefined);
+  assert.deepEqual(when.toObject().transferTargets, [{ number: "101", when: "Wenn jemand auf dem Weg ist." }]);
+  assert.match(reason([{ number: "101", when: "x".repeat(201) }]), /Anlass höchstens 200 Zeichen/);
 });

@@ -11,7 +11,7 @@ import { Schema, model, type InferSchemaType } from "mongoose";
 import { AMBIENCE_PRESET_IDS } from "../../audio/ambiencePresets.js";
 import { IMPLEMENTED_TTS_PROVIDER_IDS } from "../../tts/catalog.js";
 import { BUILTIN_TOOL_NAMES } from "../../tools/names.js";
-import { MAX_TRANSFER_LABEL, MAX_TRANSFER_TARGETS } from "../../tools/transferTargets.js";
+import { MAX_TRANSFER_LABEL, MAX_TRANSFER_TARGETS, MAX_TRANSFER_WHEN } from "../../tools/transferTargets.js";
 import { isPhoneLike } from "../../util/phone.js";
 import { IMPLEMENTED_VOICE_PROVIDERS } from "../../voice/types.js";
 
@@ -132,6 +132,13 @@ const TransferTargetSchema = new Schema(
       type: String,
       trim: true,
       maxlength: [MAX_TRANSFER_LABEL, `transferTargets: Bezeichnung höchstens ${MAX_TRANSFER_LABEL} Zeichen`],
+    },
+    // Anlass, bei dem verbunden wird (0.21.12). Hat mindestens ein Ziel einen, ersetzen die
+    // Anlässe die festen Auslöser in der Beschreibung von transfer_call.
+    when: {
+      type: String,
+      trim: true,
+      maxlength: [MAX_TRANSFER_WHEN, `transferTargets: Anlass höchstens ${MAX_TRANSFER_WHEN} Zeichen`],
     },
   },
   { _id: false },

@@ -154,6 +154,12 @@ export interface ResolvedTransferTarget {
   number: string;
   /** Bezeichnung, unter der das Modell das Ziel sieht und nennt (z. B. „Vertrieb“). */
   label?: string;
+  /**
+   * Anlass, bei dem verbunden wird (0.21.12), als Nebensatz ohne „wenn“: „jemand gerade auf dem
+   * Weg in die Praxis ist“. Hat mindestens ein Ziel einen, ersetzen diese Anlässe die festen
+   * Auslöser in der Beschreibung von `transfer_call`.
+   */
+  when?: string;
 }
 
 export interface ResolvedCallerMemory {

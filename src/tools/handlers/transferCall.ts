@@ -8,6 +8,9 @@
  * daraus. Das Modell sieht die Bezeichnungen in der Beschreibung und im `enum`, gewählt wird
  * die Nummer aus der Liste, nie die Zeichenkette des Modells. Alles andere liefert
  * connected:false mit Grund, und das Gespräch geht weiter. Ohne Liste bleibt alles wie zuvor.
+ *
+ * Anlass je Ziel (0.21.12): Trägt ein Ziel `when`, bestimmen diese Anlässe, wann verbunden wird,
+ * nicht mehr die festen Auslöser. Das steuert nur das Modell, eine Schranke bleibt die Liste.
  */
 import { config } from "../../config.js";
 import type { ResolvedTransferTarget } from "../../types.js";
@@ -27,12 +30,15 @@ const log = logger.child({ mod: "transfer_call" });
 // führt zu Weiterleitungen mitten in einer laufenden Hilfestellung (live beobachtet
 // 2026-08-20: der Agent schlug bei einem Malware-Verdacht einen Spezialisten vor
 // und leitete im selben Zug weiter, ohne die Antwort des Anrufers abzuwarten).
+const WHAT = "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. ";
+const NOT_WHILE_HELPING =
+  "NICHT AUFRUFEN, solange du den Anrufer noch durch Schritte führst oder das Problem " +
+  "gerade eingrenzt — ein schwieriger Befund ist für sich noch kein Grund weiterzuleiten. ";
 const WHEN =
-  "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. " +
+  WHAT +
   "AUFRUFEN, wenn der Anrufer selbst nach einem Menschen verlangt, verärgert ist, oder " +
   "du bei seinem Anliegen nachweislich nicht weiterhelfen kannst. " +
-  "NICHT AUFRUFEN, solange du den Anrufer noch durch Schritte führst oder das Problem " +
-  "gerade eingrenzt — ein schwieriger Befund ist für sich noch kein Grund weiterzuleiten. " +
+  NOT_WHILE_HELPING +
   "Schlägst DU die Weiterleitung vor, ist das ein Vorschlag: sprich ihn aus und warte die " +
   "Antwort des Anrufers ab, bevor du dieses Tool aufrufst. Hat der Anrufer selbst darum " +
   "gebeten, verbinde direkt. ";
@@ -60,6 +66,33 @@ function targetNames(targets: ResolvedTransferTarget[]): string {
   return [...new Set(targets.map(transferTargetName))].join(", ");
 }
 
+/**
+ * Regeln, WANN verbunden wird, wenn mindestens ein Ziel einen Anlass hat (0.21.12); sonst
+ * `undefined`, dann gilt WHEN. Die Anlässe ersetzen alle festen Auslöser. Auch die beiden Sätze
+ * zu Vorschlag und Bitte des Anrufers entfallen: Mit „Hat der Anrufer selbst darum gebeten,
+ * verbinde direkt“ verbanden GPT-6.1 Terra und Haiku 4.5 jeden, der auf einem Menschen bestand,
+ * auch ohne Anlass. Stattdessen steht da, was in diesem Fall zu tun ist. Ziele ohne Anlass
+ * bleiben erlaubt; ohne den Verweis auf die Anweisungen wählte Terra sie nie.
+ * Der Wortlaut ist gegen drei Modelle gemessen, Änderungen daran gehören wieder gemessen.
+ */
+function occasionRules(targets: ResolvedTransferTarget[]): string | undefined {
+  const own = targets.filter((t) => t.when);
+  if (!own.length) return undefined;
+  const occasions = [...new Set(own.map((t) => `${transferTargetName(t)}, wenn ${t.when}`))].join("; ");
+  const ownNames = new Set(own.map(transferTargetName));
+  const others = targets.filter((t) => !ownNames.has(transferTargetName(t)));
+  return (
+    WHAT +
+    `AUFRUFEN nur, wenn einer dieser Anlässe vorliegt: ${occasions}. ` +
+    "Dann sag in einem Satz, dass du verbindest, und verbinde direkt. " +
+    `Liegt keiner davon vor, verbinde nicht${others.length ? ` mit ${targetNames(own)}` : ""}, auch nicht, ` +
+    "wenn der Anrufer darum bittet oder darauf besteht: Sag ihm dann, dass das gerade nicht geht, " +
+    "und hilf selbst weiter. " +
+    (others.length ? `Für ${targetNames(others)} gilt, was in deinen Anweisungen steht. ` : "") +
+    NOT_WHILE_HELPING
+  );
+}
+
 /** Rückfallziel ohne Angabe: `PASSTHROUGH_TARGET`, aber nur, wenn es in der Liste steht. */
 function listedFallback(targets: ResolvedTransferTarget[]): ResolvedTransferTarget | undefined {
   const fallback = config.transfer.passthroughTarget;
@@ -73,7 +106,7 @@ function listedDefinition(targets: ResolvedTransferTarget[]): ToolDefinitionPart
   const withoutTarget = fallback ? ` Ohne Angabe wird mit ${transferTargetName(fallback)} verbunden.` : "";
   return {
     description:
-      WHEN +
+      (occasionRules(targets) ?? WHEN) +
       `Erlaubt sind nur diese Ziele: ${targetNames(targets)}. ` +
       `Gib in 'target' genau eines davon an, andere werden abgelehnt.${withoutTarget} ` +
       RETURNS,

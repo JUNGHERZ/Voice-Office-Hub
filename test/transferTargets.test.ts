@@ -8,6 +8,7 @@ import { transferCall } from "../src/tools/handlers/transferCall.js";
 import { buildCallToolset, registerAllTools, type ToolContext } from "../src/tools/index.js";
 import {
   MAX_TRANSFER_TARGETS,
+  MAX_TRANSFER_WHEN,
   matchTransferTarget,
   parseTransferTarget,
   resolveTransferTargets,
@@ -107,6 +108,36 @@ test("sanitizeTransferTargets: ungültige Einträge entfallen, die gültigen ble
   const capped = sanitizeTransferTargets(many);
   assert.equal(capped.targets.length, MAX_TRANSFER_TARGETS);
   assert.deepEqual(capped.dropped, [20, 21, 22, 23, 24]);
+});
+
+// Anlass je Ziel (0.21.12): Er steuert nur das Modell. Ein Fehler darin darf deshalb weder das
+// Ziel noch die Beschränkung auf die Liste kosten.
+test("parseTransferTarget: Anlass bereinigt, ein ungültiger entfällt allein", () => {
+  const when = (value: unknown) => parseTransferTarget({ number: "101", label: "Empfang", when: value });
+  const ok = { number: "101", label: "Empfang", when: "jemand gerade auf dem Weg ist" };
+  assert.deepEqual(when("jemand gerade auf dem Weg ist"), ok);
+  assert.deepEqual(when("  Wenn jemand\ngerade  auf dem\u0007Weg ist. "), ok, "„wenn“ und Punkt stehen schon im Satz");
+  assert.deepEqual(parseTransferTarget(ok), ok, "zweimal prüfen ändert nichts (Auftrag: anlegen, dann wählen)");
+  const without = { number: "101", label: "Empfang" };
+  for (const empty of [undefined, null, "", "   ", " . "]) assert.deepEqual(when(empty), without);
+  for (const bad of [5, true, ["x"], { a: 1 }, "x".repeat(MAX_TRANSFER_WHEN + 1)]) {
+    assert.deepEqual(when(bad), without, `${JSON.stringify(bad).slice(0, 20)}: nur der Anlass entfällt`);
+  }
+  assert.equal(when("x".repeat(MAX_TRANSFER_WHEN))?.when?.length, MAX_TRANSFER_WHEN);
+  assert.equal(parseTransferTarget({ number: "abc", when: "jemand anruft" }), undefined, "ein Anlass rettet keine Nummer");
+});
+
+test("sanitizeTransferTargets: nennt Ziele, die ihren Anlass verloren haben, nach ihrem Platz in der Eingabe", () => {
+  const { targets, dropped, droppedWhen } = sanitizeTransferTargets([
+    { number: "abc", when: 5 },
+    { number: "101", when: 5 },
+    { number: "102", when: "jemand anruft" },
+    { number: "103", when: "x".repeat(MAX_TRANSFER_WHEN + 1) },
+    { number: "104", when: null },
+  ]);
+  assert.deepEqual(targets, [{ number: "101" }, { number: "102", when: "jemand anruft" }, { number: "103" }, { number: "104" }]);
+  assert.deepEqual(dropped, [0], "der ungültige Eintrag wird einmal gemeldet, nicht zweimal");
+  assert.deepEqual(droppedWhen, [{ index: 1, reason: "type" }, { index: 3, reason: "maxlength" }]);
 });
 
 test("resolveTransferTargets: fehlt = keine Liste, alles Ungültige = leere Liste", () => {
@@ -299,6 +330,74 @@ test("Definition mit Liste: nennt das Rückfallziel nur, wenn es in der Liste st
   assert.match(transferCall.definitionFor?.(testAgent({ transferTargets: LIST }))?.description ?? "", /Ohne Angabe wird mit Technik verbunden\./);
   config.transfer.passthroughTarget = "199";
   assert.doesNotMatch(transferCall.definitionFor?.(testAgent({ transferTargets: LIST }))?.description ?? "", /Ohne Angabe/);
+});
+
+// Der Wortlaut ist gegen Modelle gemessen. Ohne Anlass bleibt er Zeichen für Zeichen, wie er war.
+const FIXED_RULES =
+  "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. AUFRUFEN, wenn der Anrufer selbst nach einem Menschen " +
+  "verlangt, verärgert ist, oder du bei seinem Anliegen nachweislich nicht weiterhelfen kannst. NICHT AUFRUFEN, solange " +
+  "du den Anrufer noch durch Schritte führst oder das Problem gerade eingrenzt — ein schwieriger Befund ist für sich noch " +
+  "kein Grund weiterzuleiten. Schlägst DU die Weiterleitung vor, ist das ein Vorschlag: sprich ihn aus und warte die " +
+  "Antwort des Anrufers ab, bevor du dieses Tool aufrufst. Hat der Anrufer selbst darum gebeten, verbinde direkt. ";
+
+test("Definition ohne Anlass: Zeichen für Zeichen unverändert, mit und ohne Liste", () => {
+  assert.equal(
+    transferCall.definitionFor?.(testAgent())?.description,
+    FIXED_RULES +
+      "Gib in 'target' die Ziel-Durchwahl an (nur eine im System bekannte Durchwahl verwenden, keine erfundene Nummer). " +
+      "Nimmt niemand an, kehrt das Gespräch automatisch zum Assistenten zurück.",
+  );
+  assert.equal(
+    transferCall.definitionFor?.(testAgent({ transferTargets: LIST }))?.description,
+    FIXED_RULES +
+      "Erlaubt sind nur diese Ziele: Vertrieb, Technik, +49 221 9876543. Gib in 'target' genau eines davon an, andere werden abgelehnt. " +
+      "Nimmt niemand an, kehrt das Gespräch automatisch zum Assistenten zurück.",
+  );
+});
+
+const RECEPTION: ResolvedTransferTarget = { number: "101", label: "Empfang", when: "jemand gerade auf dem Weg in die Praxis ist" };
+
+test("Definition mit Anlass: Er ersetzt alle festen Auslöser, der Rest bleibt", () => {
+  const parts = transferCall.definitionFor?.(testAgent({ transferTargets: [RECEPTION] }));
+  assert.equal(
+    parts?.description,
+    "Verbindet den Anrufer mit einem Menschen/einer Durchwahl. AUFRUFEN nur, wenn einer dieser Anlässe vorliegt: " +
+      "Empfang, wenn jemand gerade auf dem Weg in die Praxis ist. Dann sag in einem Satz, dass du verbindest, und verbinde direkt. " +
+      "Liegt keiner davon vor, verbinde nicht, auch nicht, wenn der Anrufer darum bittet oder darauf besteht: Sag ihm dann, " +
+      "dass das gerade nicht geht, und hilf selbst weiter. NICHT AUFRUFEN, solange du den Anrufer noch durch Schritte führst " +
+      "oder das Problem gerade eingrenzt — ein schwieriger Befund ist für sich noch kein Grund weiterzuleiten. " +
+      "Erlaubt sind nur diese Ziele: Empfang. Gib in 'target' genau eines davon an, andere werden abgelehnt. " +
+      "Nimmt niemand an, kehrt das Gespräch automatisch zum Assistenten zurück.",
+  );
+  for (const fixed of [/verärgert/, /nach einem Menschen verlangt/, /nachweislich nicht weiterhelfen/, /selbst darum gebeten/, /Schlägst DU/]) {
+    assert.doesNotMatch(parts?.description ?? "", fixed);
+  }
+  const plain = transferCall.definitionFor?.(testAgent({ transferTargets: [{ number: "101", label: "Empfang" }] }));
+  assert.deepEqual(parts?.parameters, plain?.parameters, "der Anlass steht nur in der Beschreibung");
+});
+
+test("Definition mit Anlass bei einzelnen Zielen: Die übrigen bleiben erlaubt, sind aber kein Anlass", () => {
+  const targets = [RECEPTION, { number: "102", label: "Labor" }, { number: "0171 1234567", when: "es brennt" }, { number: "+49 221 9876543" }];
+  const text = transferCall.definitionFor?.(testAgent({ transferTargets: targets }))?.description ?? "";
+  assert.match(text, /Anlässe vorliegt: Empfang, wenn jemand gerade auf dem Weg in die Praxis ist; 0171 1234567, wenn es brennt\. Dann sag/);
+  assert.match(text, /verbinde nicht mit Empfang, 0171 1234567, auch nicht, wenn der Anrufer darum bittet/);
+  assert.match(text, /Für Labor, \+49 221 9876543 gilt, was in deinen Anweisungen steht\. NICHT AUFRUFEN/);
+  assert.match(text, /Erlaubt sind nur diese Ziele: Empfang, Labor, 0171 1234567, \+49 221 9876543\./);
+});
+
+test("Definition mit Anlass: Trägt eine Bezeichnung zwei Einträge, widerspricht sich der Text nicht", () => {
+  const text = transferCall.definitionFor?.(testAgent({ transferTargets: [RECEPTION, { number: "103", label: "Empfang" }] }))?.description ?? "";
+  assert.doesNotMatch(text, /Für Empfang gilt/, "gewählt wird nach Bezeichnung immer der erste Eintrag");
+  assert.match(text, /verbinde nicht, auch nicht/);
+});
+
+test("transfer_call mit Anlass: Er ist keine Schranke, gewählt wird weiter nach der Liste", async () => {
+  const { ctx, dialed } = ctxWith([RECEPTION, { number: "102", label: "Labor" }]);
+  assert.deepEqual(await transferCall.handler({ target: "Empfang" }, ctx), { connected: true, target: "101", label: "Empfang" });
+  assert.deepEqual(await transferCall.handler({ target: "Labor" }, ctx), { connected: true, target: "102", label: "Labor" });
+  const refused = (await transferCall.handler({ target: "+49 900 123456" }, ctx)) as { connected: boolean };
+  assert.equal(refused.connected, false);
+  assert.deepEqual(dialed, ["101", "102"]);
 });
 
 test("Toolset: leere Liste bietet transfer_call gar nicht an, ohne Liste wie bisher", async () => {

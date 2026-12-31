@@ -276,7 +276,7 @@ function toForm(a) {
     mcpServers: (a.mcpServers || []).map((s) => ({ ...s })),
     useTransferCallerId: !!a.useTransferCallerId,
     transferRestrict: Array.isArray(a.transferTargets),
-    transferTargets: (a.transferTargets || []).map((t) => ({ label: t.label || "", number: t.number || "" })),
+    transferTargets: (a.transferTargets || []).map((t) => ({ label: t.label || "", number: t.number || "", when: t.when || "" })),
     summaryEnabled: !!(a.summary && a.summary.enabled),
     // Fehlendes Feld = aufnehmen: Agents von vor 0.10.0 kennen es nicht.
     recordingEnabled: !(a.recording && a.recording.enabled === false),
@@ -555,14 +555,15 @@ function toggleBuiltinTool(host, name, checked) {
 /**
  * Erlaubte Weiterleitungsziele (0.19.7) für den Request-Body. Ohne Beschränkung `null`: So hebt
  * ein PATCH eine gespeicherte Liste auf. `[]` hieße „kein Ziel erlaubt“. Ganz leere Zeilen
- * entfallen; eine Zeile ohne Nummer geht mit und wird vom Server mit Grund abgelehnt.
+ * entfallen; eine Zeile ohne Nummer geht mit und wird vom Server mit Grund abgelehnt. Leere
+ * Bezeichnungen und Anlässe (0.21.12) werden nicht mitgeschickt.
  */
 function transferTargetsBody(f) {
   if (!f.transferRestrict) return null;
   return f.transferTargets
-    .map((row) => ({ label: row.label.trim(), number: row.number.trim() }))
-    .filter((row) => row.label || row.number)
-    .map((row) => (row.label ? row : { number: row.number }));
+    .map((row) => ({ label: row.label.trim(), number: row.number.trim(), when: row.when.trim() }))
+    .filter((row) => row.label || row.number || row.when)
+    .map(({ label, number, when }) => ({ ...(label ? { label } : {}), number, ...(when ? { when } : {}) }));
 }
 
 function setTransferRow(host, i, key, value) {
@@ -570,7 +571,7 @@ function setTransferRow(host, i, key, value) {
 }
 
 function addTransferRow(host) {
-  setField(host, "transferTargets", [...host.form.transferTargets, { label: "", number: "" }]);
+  setField(host, "transferTargets", [...host.form.transferTargets, { label: "", number: "", when: "" }]);
 }
 
 function removeTransferRow(host, i) {
@@ -1674,10 +1675,11 @@ function transferTargetsBlock(f) {
       ${f.transferRestrict &&
       html`<div class="vo-stack vo-stack--tight">
         ${f.transferTargets.map(
-          (row, i) => html`<div class="vo-hdr-row">
+          (row, i) => html`<div class="vo-hdr-row vo-target">
             <input class="glass-input" type="text" maxlength="80" placeholder="Bezeichnung, z. B. Vertrieb" aria-label="${`Ziel ${i + 1}: Bezeichnung`}" value="${row.label}" oninput="${(h, e) => setTransferRow(h, i, "label", e.target.value)}" />
             <input class="glass-input" type="tel" placeholder="Nummer oder Durchwahl" aria-label="${`Ziel ${i + 1}: Nummer`}" value="${row.number}" oninput="${(h, e) => setTransferRow(h, i, "number", e.target.value)}" />
             <button class="glass-btn glass-btn--tertiary glass-btn--sm glass-btn--icon" type="button" aria-label="${`Ziel ${i + 1} entfernen`}" onclick="${(h) => removeTransferRow(h, i)}">${icon(ICON.close)}</button>
+            <input class="glass-input vo-target__when" type="text" maxlength="200" placeholder="Anlass (optional): verbinden, wenn …" aria-label="${`Ziel ${i + 1}: Anlass, verbinden nur, wenn`}" aria-describedby="h-target-when" value="${row.when}" oninput="${(h, e) => setTransferRow(h, i, "when", e.target.value)}" />
           </div>`,
         )}
         ${!f.transferTargets.length &&
@@ -1686,6 +1688,8 @@ function transferTargetsBlock(f) {
           <button class="glass-btn glass-btn--secondary glass-btn--sm glass-btn--auto" type="button" onclick="${addTransferRow}">${icon(ICON.plus)}Ziel</button>
         </div>
         <p class="glass-hint">Das Modell sieht die Bezeichnungen und kann nur diese Ziele wählen. Die Schreibweise der Nummer ist egal: 0171 … und +49 171 … sind dasselbe Ziel.</p>
+        ${f.transferTargets.length > 0 &&
+        html`<p class="glass-hint" id="h-target-when">Mit Anlass, z. B. „jemand gerade auf dem Weg zu uns ist“, verbindet der Agent nur, wenn er zutrifft. Der Wunsch nach einem Menschen genügt dann nicht, außer er steht selbst im Anlass. Sobald ein Ziel einen Anlass hat, entfallen die üblichen Gründe (Wunsch, Ärger, kein Weiterkommen) für alle Ziele. Für Ziele ohne Anlass zählt dann der System-Prompt.</p>`}
       </div>`}
     </div>
   `;

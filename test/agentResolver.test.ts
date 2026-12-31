@@ -98,4 +98,9 @@ test("transferTargets: fehlt/null → kein Schlüssel, Liste geprüft, Unfug →
     [{ number: "101", label: "Technik" }],
   );
   assert.deepEqual(fromDoc(doc("101") as never).transferTargets, [], "kein Array → leer, nicht offen");
+  assert.deepEqual(
+    fromDoc(doc([{ number: "101", when: "Wenn jemand auf dem Weg ist." }, { number: "102", when: 5 }]) as never).transferTargets,
+    [{ number: "101", when: "jemand auf dem Weg ist" }, { number: "102" }],
+    "Anlass (0.21.12) bereinigt; ein ungültiger, am Schema vorbei gespeichert, entfällt allein",
+  );
 });

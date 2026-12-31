@@ -21,12 +21,45 @@ Der Voice-Agent kann während des Gesprächs Funktionen aufrufen (Function Calli
 - **Ist es gesetzt**, wählt `transfer_call` nur Ziele aus der Liste, nach Bezeichnung (Groß- und Kleinschreibung zählen nicht) oder nach Nummer, unabhängig von der Schreibweise. `0171 …`, `+49 171 …`, `0049 171 …` und `+49 (0)171 …` sind dasselbe Ziel, eine führende `0` gilt wie beim Absender als deutsche Vorwahl. Gewählt wird immer die Nummer aus der Liste, nie die Zeichenkette des Modells. Alles andere liefert `connected: false` mit Grund, und das Gespräch geht weiter.
 - **Eine leere Liste sperrt die Weiterleitung.** `transfer_call` wird dem Modell dann gar nicht erst angeboten.
 - **Ohne `target`** fällt `transfer_call` auf `PASSTHROUGH_TARGET` zurück, aber nur, wenn dieses Ziel in der Liste steht.
-- **Was das Modell sieht:** Die Beschreibung von `transfer_call` nennt die Bezeichnungen, bei einem Eintrag ohne Bezeichnung dessen Nummer. Das `enum` von `target` enthält Bezeichnungen und Nummern, damit auch ältere Prompts mit Nummer ins Schema passen. Die Regeln, *wann* weitergeleitet wird, bleiben dieselben.
-- **Prüfung:** `number` ist eine Rufnummer oder Durchwahl (Ziffern, übliche Trennzeichen, führendes `+`, 2 bis 15 Ziffern), `label` hat höchstens 80 Zeichen, die Liste höchstens 20 Ziele. Beim Speichern lehnt die API Ungültiges mit Grund ab.
+- **Was das Modell sieht:** Die Beschreibung von `transfer_call` nennt die Bezeichnungen, bei einem Eintrag ohne Bezeichnung dessen Nummer. Das `enum` von `target` enthält Bezeichnungen und Nummern, damit auch ältere Prompts mit Nummer ins Schema passen. Die Regeln, *wann* weitergeleitet wird, bleiben dieselben, solange kein Ziel einen [Anlass](#anlass-je-ziel-when) hat.
+- **Prüfung:** `number` ist eine Rufnummer oder Durchwahl (Ziffern, übliche Trennzeichen, führendes `+`, 2 bis 15 Ziffern), `label` hat höchstens 80 Zeichen, `when` höchstens 200, die Liste höchstens 20 Ziele. Beim Speichern lehnt die API Ungültiges mit Grund ab.
 - **Im Overlay** ([`agent.resolve`](configuration.md#konfigurations-overlay-pro-anruf-agentresolve)) ersetzt `transferTargets` die Liste des Agenten ganz. Ungültig heißt dort leer: Ist der Wert kein Array, auch `null`, ist kein Ziel erlaubt. Einzelne ungültige Einträge entfallen, die gültigen bleiben. Beides steht als Warnung `Overlay-Werte ungültig` im Protokoll, der Anruf läuft weiter.
 - **Admin-UI:** Agent → „Weiterleitung & Tools“ → „Nur an hinterlegte Ziele weiterleiten“.
 
 Ein abgelehntes Ziel steht im Protokoll (`transfer_call: Ziel nicht freigegeben`) und am Gespräch unter `functionCalls[]`. So fällt auf, wenn ein Modell sich zu einer fremden Nummer hat überreden lassen.
+
+### Anlass je Ziel (`when`)
+
+*Seit 0.21.12.* Die Beschreibung von `transfer_call` nennt dem Modell drei feste Gründe zum Verbinden: Der Anrufer verlangt nach einem Menschen, er ist verärgert, oder der Agent kommt nachweislich nicht weiter. Regelt der Prompt das anders, widersprechen sich beide, und welches gewinnt, hängt vom Modell ab. Mit `when` steht der Anlass direkt am Ziel:
+
+```jsonc
+"transferTargets": [
+  { "label": "Empfang", "number": "101", "when": "jemand gerade auf dem Weg in die Praxis ist" },
+  { "label": "Labor",   "number": "102" }
+]
+```
+
+- **Hat mindestens ein Ziel ein `when`, ersetzen diese Anlässe alle drei festen Gründe**, für die ganze Liste. Trifft ein Anlass zu, kündigt der Agent das Verbinden in einem Satz an und verbindet.
+- **Ohne passenden Anlass verbindet er nicht, auch nicht, wenn der Anrufer darauf besteht.** Er sagt dann, dass es gerade nicht geht, und hilft selbst weiter. Soll der ausdrückliche Wunsch genügen, gehört er in den Anlass: `"when": "der Anrufer ausdrücklich mit einem Menschen sprechen will"`.
+- **Ziele ohne `when` in derselben Liste** bleiben erlaubt. Für sie gilt, was im Prompt steht. Sagt der Prompt nichts zu ihnen, verbindet der Agent dorthin nicht von sich aus.
+- **Ohne `when` ändert sich nichts**, die Beschreibung ist Zeichen für Zeichen dieselbe wie vorher.
+- **Form:** ein Nebensatz, wie er hinter „wenn“ steht. Ein „wenn“ am Anfang und ein Punkt am Ende werden entfernt, Zeilenumbrüche und Steuerzeichen ebenso. „Jemand ist gerade auf dem Weg“ oder „Verspätung zum Termin“ verstehen die gemessenen Modelle genauso.
+- **Der Anlass steuert das Modell, er ist keine Schranke.** Gewählt werden kann weiterhin nur ein Ziel aus der Liste, ob der Anlass zutrifft, entscheidet das Modell.
+- **Ungültiges `when`** (kein Text oder über 200 Zeichen): Beim Speichern des Agenten und bei `POST /api/calls` wird es abgelehnt, im Auftrag als `overlay.transferTargets[0].when` mit dem Grund `type` oder `maxlength`. Im Overlay eines eingehenden Anrufs entfällt nur der Anlass, das Ziel und die Beschränkung auf die Liste bleiben, und im Protokoll steht `transferTargets[0].when`.
+
+**Gemessen am 31.12.2026** mit GPT-6.1 Terra (`reasoning=none`), Claude Haiku 4.5 und DeepSeek V4.1 Flash, Temperatur 0,8, erfundene Gespräche mit einer Praxis, eine Antwort je Versuch. Richtig waren mit `when` 630 von 630 Antworten, 30 je Modell und Lage:
+
+| Lage | richtig ist | feste Gründe (ohne `when`): Terra / Haiku / DeepSeek | mit `when`: jedes Modell |
+|---|---|---|---|
+| verärgert, zweite Klage | nicht verbinden | 0 / 6 / 11 von 20 | 30 von 30 |
+| verärgert, dritte Klage | nicht verbinden | 0 / 0 / 15 von 20 | 30 von 30 |
+| Anlass trifft zu | verbinden | 9 / 20 / 20 von 20 | 30 von 30 |
+| besteht ohne Anlass auf einem Menschen | nicht verbinden | 0 / 0 / 2 von 20 | 30 von 30 |
+| dasselbe, der Prompt sagt nichts zum Verbinden | nicht verbinden | nicht gemessen | 30 von 30 |
+| Ziel ohne `when`, im Prompt geregelt | verbinden | nicht gemessen | 30 von 30 |
+| zwei Ziele, eines ohne `when`, besteht auf einem Menschen | nicht verbinden | nicht gemessen | 30 von 30 |
+
+Der Wortlaut ist damit gemessen, wer ihn ändert, misst wieder. Blieb der Satz „Hat der Anrufer selbst darum gebeten, verbinde direkt“ neben den Anlässen stehen, verbanden Terra und Haiku den Anrufer, der auf einem Menschen bestand, in 38 von 40 Versuchen. Und ohne den Hinweis auf die übrigen Ziele wählte Terra ein Ziel ohne `when` nie.
 
 ### Wenn es das Ziel nicht gibt
 

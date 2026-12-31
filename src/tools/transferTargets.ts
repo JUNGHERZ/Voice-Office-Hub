@@ -13,39 +13,68 @@ import { isPhoneLike, normalizePhone, toSipgateCli } from "../util/phone.js";
 
 export const MAX_TRANSFER_TARGETS = 20;
 export const MAX_TRANSFER_LABEL = 80;
+export const MAX_TRANSFER_WHEN = 200;
 
-/** Steuerzeichen und mehrfachen Leerraum entfernen — die Bezeichnung landet im Prompt. */
-function cleanLabel(value: string): string {
+/** Steuerzeichen und mehrfachen Leerraum entfernen — Bezeichnung und Anlass landen im Prompt. */
+function cleanText(value: string): string {
   return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Prüft EINEN Eintrag. Liefert ihn bereinigt oder `undefined`, wenn er ungültig ist. */
+/** Warum ein Anlass nicht gilt — dieselben Kennungen wie bei der Prüfung der übrigen Overlay-Felder. */
+export type TransferWhenIssue = "type" | "maxlength";
+
+/**
+ * Anlass eines Ziels lesen (0.21.12). In der Beschreibung steht er hinter „wenn“; ein „wenn“ am
+ * Anfang und Satzzeichen am Ende entfallen deshalb, sonst hieße es „wenn wenn …“.
+ */
+function parseWhen(value: unknown): { when?: string; issue?: TransferWhenIssue } {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "string") return { issue: "type" };
+  const cleaned = cleanText(value);
+  if (cleaned.length > MAX_TRANSFER_WHEN) return { issue: "maxlength" };
+  const when = cleaned.replace(/^wenn\s+/i, "").replace(/[\s.,;:!]+$/, "");
+  return when ? { when } : {};
+}
+
+/**
+ * Prüft EINEN Eintrag. Liefert ihn bereinigt oder `undefined`, wenn er ungültig ist. Ein
+ * ungültiger Anlass macht den Eintrag nicht ungültig: Er entfällt allein, das Ziel bleibt.
+ */
 export function parseTransferTarget(value: unknown): ResolvedTransferTarget | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { number, label } = value as { number?: unknown; label?: unknown };
+  const { number, label, when: rawWhen } = value as { number?: unknown; label?: unknown; when?: unknown };
   if (!isPhoneLike(number)) return undefined;
   if (label !== undefined && label !== null && typeof label !== "string") return undefined;
-  const cleaned = typeof label === "string" ? cleanLabel(label) : "";
+  const cleaned = typeof label === "string" ? cleanText(label) : "";
   if (cleaned.length > MAX_TRANSFER_LABEL) return undefined;
-  return { number: (number as string).trim(), ...(cleaned ? { label: cleaned } : {}) };
+  const { when } = parseWhen(rawWhen);
+  return { number: (number as string).trim(), ...(cleaned ? { label: cleaned } : {}), ...(when ? { when } : {}) };
 }
 
 /**
  * Liste prüfen: Ungültige Einträge und alles über MAX_TRANSFER_TARGETS entfallen, die gültigen
- * bleiben in ihrer Reihenfolge. `dropped` nennt die Indizes der verworfenen Einträge.
+ * bleiben in ihrer Reihenfolge. `dropped` nennt die Indizes der verworfenen Einträge,
+ * `droppedWhen` die der Einträge, die ohne ihren ungültigen Anlass bleiben (0.21.12).
  */
 export function sanitizeTransferTargets(list: unknown[]): {
   targets: ResolvedTransferTarget[];
   dropped: number[];
+  droppedWhen: { index: number; reason: TransferWhenIssue }[];
 } {
   const targets: ResolvedTransferTarget[] = [];
   const dropped: number[] = [];
+  const droppedWhen: { index: number; reason: TransferWhenIssue }[] = [];
   list.forEach((item, i) => {
     const target = targets.length < MAX_TRANSFER_TARGETS ? parseTransferTarget(item) : undefined;
-    if (target) targets.push(target);
-    else dropped.push(i);
+    if (!target) {
+      dropped.push(i);
+      return;
+    }
+    targets.push(target);
+    const { issue } = parseWhen((item as { when?: unknown }).when);
+    if (issue) droppedWhen.push({ index: i, reason: issue });
   });
-  return { targets, dropped };
+  return { targets, dropped, droppedWhen };
 }
 
 /**
@@ -70,7 +99,7 @@ export function transferNumberKey(input: string): string {
 }
 
 function labelKey(value: string): string {
-  return cleanLabel(value.normalize("NFC")).toLowerCase();
+  return cleanText(value.normalize("NFC")).toLowerCase();
 }
 
 /**

@@ -182,7 +182,8 @@ const EMPTY_ONLY = new Set<string>(EMPTY_ONLY_OVERLAY_FIELDS);
  * Array (auch `null`), gilt eine LEERE Liste, also keine Weiterleitung. Einzelne ungültige
  * Einträge entfallen (gemeldet als `transferTargets[i]`), die gültigen bleiben. „Feld
  * verwerfen“ hieße hier, die gespeicherte Liste oder gar keine gelten zu lassen — genau die
- * offene Tür, die die Liste schließen soll.
+ * offene Tür, die die Liste schließen soll. Ein ungültiger Anlass (`transferTargets[i].when`,
+ * 0.21.12) entfällt allein, das Ziel bleibt erlaubt.
  */
 export function applyOverlay(
   doc: Record<string, any>,
@@ -215,8 +216,9 @@ export function applyOverlay(
         merged[key] = accepted[key] = [];
         continue;
       }
-      const { targets, dropped } = sanitizeTransferTargets(value);
+      const { targets, dropped, droppedWhen } = sanitizeTransferTargets(value);
       for (const i of dropped) reject(`${key}[${i}]`, "entry");
+      for (const { index, reason } of droppedWhen) reject(`${key}[${index}].when`, reason);
       merged[key] = accepted[key] = targets;
       continue;
     }
@@ -264,7 +266,7 @@ export interface OverlayResult {
   doc: Record<string, any>;
   /** Schlüssel, die ein Overlay nicht setzen darf. */
   ignored: string[];
-  /** Ungültige Werte als Feldnamen (`speak.provider`, `tools[0]`, `transferTargets[2]`). */
+  /** Ungültige Werte als Feldnamen (`speak.provider`, `tools[0]`, `transferTargets[2]`, `transferTargets[0].when`). */
   invalid: string[];
   /** Grund je Eintrag in `invalid`, ohne den Wert selbst: `type`, `enum`, `min`, `entry` … */
   reasons: Record<string, string>;

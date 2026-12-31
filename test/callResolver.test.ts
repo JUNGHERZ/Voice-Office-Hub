@@ -347,6 +347,31 @@ test("Overlay: ungültige Einträge in transferTargets entfallen, die gültigen 
   );
 });
 
+// 13b ─ Anlass je Ziel (0.21.12): Ein ungültiger kostet nur sich selbst, nie das Ziel oder die Liste.
+test("Overlay: transferTargets[].when wird übernommen, ein ungültiger entfällt allein und wird gemeldet", async () => {
+  const transferTargets = [
+    { number: "x", when: "jemand anruft" },
+    { number: "101", label: "Empfang", when: "wenn jemand auf dem Weg ist" },
+    { number: "102", label: "Labor", when: "x".repeat(201) },
+    { number: "103", when: 5 },
+  ];
+  const { doc, invalid, reasons } = applyOverlay(storedWithTargets(), { transferTargets });
+  assert.deepEqual(doc.transferTargets, [
+    { number: "101", label: "Empfang", when: "jemand auf dem Weg ist" },
+    { number: "102", label: "Labor" },
+    { number: "103" },
+  ]);
+  assert.deepEqual(invalid, ["transferTargets[0]", "transferTargets[2].when", "transferTargets[3].when"]);
+  assert.equal(reasons["transferTargets[2].when"], "maxlength");
+  assert.equal(reasons["transferTargets[3].when"], "type");
+
+  respond = () => ({ status: 200, body: JSON.stringify({ verdict: "allow", overlay: { transferTargets } }) });
+  const res = await resolveOverlay(testAgent({ id: AGENT_ID }), ctx, opts({ loadDoc: async () => storedWithTargets() }));
+  assert.equal(res.kind, "run", "der Anruf läuft");
+  if (res.kind !== "run") return;
+  assert.deepEqual(res.agent.transferTargets?.map((t) => t.number), ["101", "102", "103"]);
+});
+
 // 14 ─ Feldprüfung (0.19.8): Jeder Overlay-Wert wird gegen das Agent-Schema geprüft. Ein
 // ungültiger Wert verwirft nur sein Feld, es gilt der gespeicherte Wert, der Anruf läuft.
 test("Feldprüfung: ungültige Werte verwerfen ihr Feld, gültige bleiben", () => {

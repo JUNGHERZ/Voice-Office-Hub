@@ -4,6 +4,13 @@ Alle nennenswerten Änderungen an diesem Projekt werden hier dokumentiert. Das F
 
 ## [Unreleased]
 
+## [0.21.12] – 2026-12-31
+
+### Added
+
+- **Anlass je Weiterleitungsziel: `transferTargets[].when`.** Die Beschreibung von `transfer_call` nannte jedem Modell dieselben drei Gründe zum Verbinden, darunter „verärgert ist“, auch wenn der Prompt des Agenten es anders regelt. Welche Seite gewann, hing vom Modell ab: GPT-6.1 Terra verband verärgerte Anrufer, obwohl der Prompt es nicht vorsah. Jetzt kann der Anlass am Ziel stehen, z. B. `{ "label": "Empfang", "number": "101", "when": "jemand gerade auf dem Weg in die Praxis ist" }`. Hat mindestens ein Ziel einen, ersetzen die Anlässe die festen Gründe. Trifft einer zu, kündigt der Agent das Verbinden an und verbindet. Trifft keiner zu, verbindet er nicht, auch wenn der Anrufer darauf besteht. Ziele ohne Anlass bleiben erlaubt, für sie gilt der Prompt. Das Feld gibt es am Agenten, im Overlay pro Anruf, bei `POST /api/calls` und in der Oberfläche. Gemessen mit drei Modellen in sieben Lagen: 630 von 630 Antworten richtig. Ohne `when` ist die Beschreibung Zeichen für Zeichen dieselbe wie vorher. Details in [docs/tools.md](docs/tools.md#anlass-je-ziel-when).
+- Ein ungültiger Anlass (kein Text oder über 200 Zeichen) wird beim Speichern und bei `POST /api/calls` abgelehnt. Im Overlay eines eingehenden Anrufs entfällt nur er, das Ziel und die Beschränkung auf die Liste bleiben.
+
 ## [0.21.11] – 2026-12-28
 
 ### Fixed

@@ -247,6 +247,20 @@ test("Auftrag: Overlay wird angewendet und übernommen, ungültige Werte mit Pfa
     deps(),
   );
   assert.ok(!entry.ok && entry.errors[0]?.field === "overlay.transferTargets[0]", "ein ungültiger Eintrag lehnt ab");
+  // Anlass je Ziel (0.21.12): Anders als eingehend lehnt ein ungültiger den Auftrag ab, wie jedes Feld.
+  const withWhen = (when: unknown) =>
+    checkOrder(
+      { agentId: AGENT_ID, to: "+4915112345678", overlay: { transferTargets: [{ number: "+4930555666", label: "Zentrale", when }] } },
+      deps(),
+    );
+  const occasion = await withWhen("Wenn die Person den Termin absagen will.");
+  assert.ok(occasion.ok);
+  const expected = [{ number: "+4930555666", label: "Zentrale", when: "die Person den Termin absagen will" }];
+  assert.deepEqual(occasion.order.overlay?.transferTargets, expected, "so steht er im Auftrag");
+  assert.deepEqual(occasion.order.agent.transferTargets, expected, "und so gilt er im Gespräch");
+  const tooLong = await withWhen("x".repeat(201));
+  assert.ok(!tooLong.ok);
+  assert.deepEqual(tooLong.errors, [{ field: "overlay.transferTargets[0].when", reason: "maxlength" }]);
   const bad = await checkOrder({ agentId: AGENT_ID, to: "+4915112345678", overlay: { maxDurationSec: "lang" } }, deps());
   assert.ok(!bad.ok);
   assert.equal(bad.errors[0]?.field, "overlay.maxDurationSec");

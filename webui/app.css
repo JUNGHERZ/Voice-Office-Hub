@@ -323,6 +323,9 @@ app-root { display: block; }
   max-height: min(62dvh, 560px); overflow-y: auto;
 }
 .vo-hdr-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 8px; align-items: center; }
+/* Weiterleitungsziel: Bezeichnung und Nummer, darunter der Anlass über die volle Breite */
+.vo-target__when { grid-column: 1 / -1; }
+.vo-target + .vo-target { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--gl-border-subtle); }
 .vo-stack--tight { gap: 8px; }
 .vo-row--after { margin-top: 10px; }
 
